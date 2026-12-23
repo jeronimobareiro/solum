@@ -4,12 +4,14 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 mod balance;
+mod comparacion;
 mod explanacion;
 mod inglete;
 mod lineas;
 mod recortes;
 
 pub use balance::{control, equilibrio, se_superponen};
+pub use comparacion::{Comparacion, comparar};
 pub use explanacion::{Abierto, Explanacion, Pieza, Plataforma, Suelo, Talud, Volumen, explanar};
 pub use inglete::Distancias;
 pub use lineas::{Cruce, TOLERANCIA_CRUCE, cruce_propio, dentro};

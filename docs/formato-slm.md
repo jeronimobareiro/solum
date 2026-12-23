@@ -14,6 +14,7 @@ Guarda lo que la persona aportó o decidió. Los triángulos, las curvas y los v
 | `fuentes/<sha256>/puntos.bin` | Puntos leídos: todos los nortes, todos los estes y todas las cotas, en `f64` little-endian. |
 | `fuentes/<sha256>/fichas.json` | Línea del archivo, nombre y código de cada punto. |
 | `terreno.json` | Puntos excluidos, breaklines, contornos, huecos y datos de la superficie. |
+| `comparacion.json` y `comparacion/<sha256>/` | Opcional. Otro levantamiento de la misma obra, con los mismos tres miembros que una fuente. |
 | `explanacion.json` | Plataformas y factores de volumen. Versión 2. |
 
 ## Reglas

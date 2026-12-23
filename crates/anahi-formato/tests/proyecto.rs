@@ -5,7 +5,8 @@
 use std::io::{Cursor, Read, Write};
 
 use anahi_formato::slm::{
-    Ajeno, Clase, Documento, Factores, Fuente, Linea, Plataforma, Superficie, Vertice, abrir, escribir, guardar, leer,
+    Ajeno, Clase, Comparado, Documento, Factores, Fuente, Linea, Plataforma, Superficie, Vertice, abrir, escribir,
+    guardar, leer,
 };
 use anahi_formato::texto;
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
@@ -76,6 +77,7 @@ fn documento() -> Documento {
             esponjamiento: 1.25,
             compactacion: 1.1,
         },
+        comparado: None,
         ajeno: Ajeno::default(),
     }
 }
@@ -263,4 +265,19 @@ fn abre_un_rectangulo_de_la_version_1() {
     );
     let malo = String::from_utf8(viejo.to_vec()).unwrap().replace("26.0", "-26.0");
     assert!(leer(&con(malo.as_bytes())).is_err());
+}
+
+#[test]
+fn guarda_el_levantamiento_con_que_se_compara() {
+    let mut d = documento();
+    // El mismo archivo en los dos lugares no se pisa.
+    d.comparado = Some(Comparado {
+        fuente: d.fuente.clone(),
+        excluidos: vec![1],
+        duplicados: "ultimo".to_owned(),
+    });
+    let b = escribir(&d).unwrap();
+    assert_eq!(leer(&b).unwrap(), d);
+    let malo = editar(&b, "comparacion.json", "1\n", "9\n");
+    assert!(leer(&malo).unwrap_err().contains("no existen"));
 }

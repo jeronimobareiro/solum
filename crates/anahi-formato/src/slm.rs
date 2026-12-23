@@ -21,7 +21,13 @@ const FORMATO: &str = "solum.proyecto";
 const MIMETYPE: &str = "application/x-solum-proyecto";
 const ESQUEMA: u32 = 1;
 /// Módulos que esta versión entiende y hasta qué versión de cada uno.
-const PROPIOS: [(&str, u32); 4] = [("proyecto", 1), ("fuentes", 1), ("terreno", 1), ("explanacion", 2)];
+const PROPIOS: [(&str, u32); 5] = [
+    ("proyecto", 1),
+    ("fuentes", 1),
+    ("terreno", 1),
+    ("explanacion", 2),
+    ("comparacion", 1),
+];
 /// Tope de lo que se descomprime: un archivo hostil de pocos KB puede declarar terabytes.
 const TOPE: u64 = 1 << 30;
 
@@ -141,6 +147,14 @@ pub struct Ajeno {
     miembros: Vec<(String, Vec<u8>)>,
 }
 
+/// Otro levantamiento de la misma obra, para medir lo que se movió.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Comparado {
+    pub fuente: Fuente,
+    pub excluidos: Vec<usize>,
+    pub duplicados: String,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Documento {
     /// Sistema de coordenadas, como lo eligió la persona.
@@ -152,6 +166,7 @@ pub struct Documento {
     pub superficie: Superficie,
     pub plataformas: Vec<Plataforma>,
     pub factores: Factores,
+    pub comparado: Option<Comparado>,
     pub ajeno: Ajeno,
 }
 
@@ -187,6 +202,13 @@ struct DatosFuente {
     archivo: String,
     lectura: LecturaDe,
     puntos: Bloque,
+}
+
+#[derive(Serialize, Deserialize)]
+struct DatosComparado {
+    fuente: DatosFuente,
+    excluidos: Vec<usize>,
+    duplicados: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -247,11 +269,11 @@ fn huella(b: &[u8]) -> String {
     Sha256::digest(b).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Escribe el documento completo en memoria.
-pub fn escribir(d: &Documento) -> Result<Vec<u8>, String> {
-    let error = |e: &dyn std::fmt::Display| format!("No pude armar el archivo: {e}");
-    let json = |v: serde_json::Result<Vec<u8>>| v.map_err(|e| error(&e));
-    let f = &d.fuente;
+/// Nombre y contenido de un miembro del ZIP.
+type Miembro = (String, Vec<u8>);
+
+/// Descripción de una fuente y los miembros que van en `carpeta/<sha256>/`.
+fn escribir_fuente(f: &Fuente, carpeta: &str) -> Result<(DatosFuente, [Miembro; 3]), String> {
     let id = huella(&f.original);
     let columna = |eje: fn(&PuntoLeido) -> f64| f.puntos.iter().flat_map(move |p| eje(p).to_le_bytes());
     let puntos: Vec<u8> = columna(|p| p.norte)
@@ -263,27 +285,41 @@ pub fn escribir(d: &Documento) -> Result<Vec<u8>, String> {
         .iter()
         .map(|p| (p.linea, p.nombre.as_str(), p.codigo.as_str()))
         .collect();
-    let indice = IndiceFuentes {
-        fuentes: vec![DatosFuente {
-            sha256: id.clone(),
-            archivo: f.archivo.clone(),
-            lectura: match &f.ajuste {
-                Some(a) => LecturaDe::Texto {
-                    separador: a.separador.clave().to_owned(),
-                    decimal_coma: a.decimal_coma,
-                    encabezado: a.encabezado,
-                    columnas: columnas_a_letras(&a.columnas),
-                },
-                None => LecturaDe::Landxml,
+    let fichas = serde_json::to_vec(&fichas).map_err(|e| format!("No pude armar el archivo: {e}"))?;
+    let datos = DatosFuente {
+        sha256: id.clone(),
+        archivo: f.archivo.clone(),
+        lectura: match &f.ajuste {
+            Some(a) => LecturaDe::Texto {
+                separador: a.separador.clave().to_owned(),
+                decimal_coma: a.decimal_coma,
+                encabezado: a.encabezado,
+                columnas: columnas_a_letras(&a.columnas),
             },
-            puntos: Bloque {
-                tipo: "f64".to_owned(),
-                columnas: ["norte", "este", "cota"].map(str::to_owned).to_vec(),
-                cantidad: f.puntos.len(),
-                sha256: huella(&puntos),
-            },
-        }],
+            None => LecturaDe::Landxml,
+        },
+        puntos: Bloque {
+            tipo: "f64".to_owned(),
+            columnas: ["norte", "este", "cota"].map(str::to_owned).to_vec(),
+            cantidad: f.puntos.len(),
+            sha256: huella(&puntos),
+        },
     };
+    let miembros = [
+        (format!("{carpeta}/{id}/original"), f.original.clone()),
+        (format!("{carpeta}/{id}/puntos.bin"), puntos),
+        (format!("{carpeta}/{id}/fichas.json"), fichas),
+    ];
+    Ok((datos, miembros))
+}
+
+/// Escribe el documento completo en memoria.
+pub fn escribir(d: &Documento) -> Result<Vec<u8>, String> {
+    let error = |e: &dyn std::fmt::Display| format!("No pude armar el archivo: {e}");
+    let json = |v: serde_json::Result<Vec<u8>>| v.map_err(|e| error(&e));
+    let (datos, miembros_fuente) = escribir_fuente(&d.fuente, "fuentes")?;
+    let id = datos.sha256.clone();
+    let indice = IndiceFuentes { fuentes: vec![datos] };
     let terreno = Terreno {
         operaciones: if d.excluidos.is_empty() {
             Vec::new()
@@ -315,7 +351,8 @@ pub fn escribir(d: &Documento) -> Result<Vec<u8>, String> {
         serde_json::to_value(Modulo {
             version,
             miembros: miembros.iter().map(|m| (*m).to_owned()).collect(),
-            requerido: true,
+            // Sin la comparación, el proyecto se entiende igual.
+            requerido: !miembros.contains(&"comparacion.json"),
         })
         .map_err(|e| error(&e))
     };
@@ -324,6 +361,22 @@ pub fn escribir(d: &Documento) -> Result<Vec<u8>, String> {
     modulos.insert("fuentes".to_owned(), modulo(1, &["fuentes.json", "fuentes/"])?);
     modulos.insert("terreno".to_owned(), modulo(1, &["terreno.json"])?);
     modulos.insert("explanacion".to_owned(), modulo(2, &["explanacion.json"])?);
+    let comparado = match &d.comparado {
+        Some(c) => {
+            modulos.insert(
+                "comparacion".to_owned(),
+                modulo(1, &["comparacion.json", "comparacion/"])?,
+            );
+            let (fuente, miembros) = escribir_fuente(&c.fuente, "comparacion")?;
+            let datos = DatosComparado {
+                fuente,
+                excluidos: c.excluidos.clone(),
+                duplicados: c.duplicados.clone(),
+            };
+            Some((json(serde_json::to_vec_pretty(&datos))?, miembros))
+        }
+        None => None,
+    };
     let manifiesto = Manifiesto {
         formato: FORMATO.to_owned(),
         schema_version: ESQUEMA,
@@ -347,10 +400,12 @@ pub fn escribir(d: &Documento) -> Result<Vec<u8>, String> {
             "explanacion.json".to_owned(),
             json(serde_json::to_vec_pretty(&explanacion))?,
         ),
-        (format!("fuentes/{id}/original"), f.original.clone()),
-        (format!("fuentes/{id}/puntos.bin"), puntos),
-        (format!("fuentes/{id}/fichas.json"), json(serde_json::to_vec(&fichas))?),
     ];
+    miembros.extend(miembros_fuente);
+    if let Some((datos, suyos)) = comparado {
+        miembros.push(("comparacion.json".to_owned(), datos));
+        miembros.extend(suyos);
+    }
     miembros.extend(d.ajeno.miembros.iter().cloned());
 
     let mut z = ZipWriter::new(Cursor::new(Vec::new()));
@@ -448,10 +503,12 @@ pub fn leer(datos: &[u8]) -> Result<Documento, String> {
     }
     let mut ajeno = Ajeno::default();
     let mut version_explanacion = 1;
+    let mut hay_comparado = false;
     for (nombre, v) in manifiesto.modulos {
         let modulo: Modulo =
             serde_json::from_value(v.clone()).map_err(|e| format!("El módulo «{nombre}» está dañado: {e}"))?;
         if let Some((_, hasta)) = PROPIOS.iter().find(|(n, _)| *n == nombre) {
+            hay_comparado |= nombre == "comparacion";
             if nombre == "explanacion" {
                 version_explanacion = modulo.version;
             }
@@ -480,7 +537,7 @@ pub fn leer(datos: &[u8]) -> Result<Documento, String> {
         )
     })?;
     let id = df.sha256.clone();
-    let fuente = leer_fuente(&mut m, df)?;
+    let fuente = leer_fuente(&mut m, df, "fuentes")?;
 
     let terreno: Terreno = sacar_json(&mut m, "terreno.json")?;
     let mut excluidos = BTreeSet::new();
@@ -545,6 +602,20 @@ pub fn leer(datos: &[u8]) -> Result<Documento, String> {
     if !bien {
         return Err("El proyecto trae una medida que no es válida.".to_owned());
     }
+    let comparado = if hay_comparado {
+        let c: DatosComparado = sacar_json(&mut m, "comparacion.json")?;
+        let fuente = leer_fuente(&mut m, c.fuente, "comparacion")?;
+        if c.excluidos.iter().any(|i| *i >= fuente.puntos.len()) {
+            return Err("El proyecto excluye puntos que no existen.".to_owned());
+        }
+        Some(Comparado {
+            fuente,
+            excluidos: c.excluidos,
+            duplicados: c.duplicados,
+        })
+    } else {
+        None
+    };
     ajeno.miembros = m.into_iter().collect();
     Ok(Documento {
         sistema: proyecto.sistema,
@@ -554,15 +625,16 @@ pub fn leer(datos: &[u8]) -> Result<Documento, String> {
         superficie,
         plataformas: explanacion.plataformas,
         factores: explanacion.factores,
+        comparado,
         ajeno,
     })
 }
 
-fn leer_fuente(m: &mut BTreeMap<String, Vec<u8>>, d: DatosFuente) -> Result<Fuente, String> {
+fn leer_fuente(m: &mut BTreeMap<String, Vec<u8>>, d: DatosFuente, carpeta: &str) -> Result<Fuente, String> {
     let danado = || "Los puntos del proyecto están dañados.".to_owned();
-    let original = sacar(m, &format!("fuentes/{}/original", d.sha256))?;
-    let bloque = sacar(m, &format!("fuentes/{}/puntos.bin", d.sha256))?;
-    let fichas: Vec<(usize, String, String)> = sacar_json(m, &format!("fuentes/{}/fichas.json", d.sha256))?;
+    let original = sacar(m, &format!("{carpeta}/{}/original", d.sha256))?;
+    let bloque = sacar(m, &format!("{carpeta}/{}/puntos.bin", d.sha256))?;
+    let fichas: Vec<(usize, String, String)> = sacar_json(m, &format!("{carpeta}/{}/fichas.json", d.sha256))?;
     let n = d.puntos.cantidad;
     if huella(&original) != d.sha256
         || huella(&bloque) != d.puntos.sha256

@@ -127,6 +127,7 @@ mod pruebas {
             lado_maximo: None,
             plataformas: Vec::new(),
             factores: Default::default(),
+            comparado: None,
         }
     }
 
