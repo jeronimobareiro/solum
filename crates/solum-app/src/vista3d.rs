@@ -11,9 +11,9 @@ use eframe::egui_wgpu::{self, wgpu};
 
 use anahi_geom::Suelo;
 
-use crate::datos::Proyecto;
 use crate::estilo::Tema;
 use crate::planta::mezcla;
+use anahi_proyecto::Proyecto;
 
 pub const PROFUNDIDAD: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 pub const MUESTRAS: u32 = 4;
@@ -109,12 +109,17 @@ impl Malla {
                 }
             }
         };
-        for cara in &p.tin.caras {
-            let q = cara.map(|i| p.tin.vertices[i]);
-            if diseno {
-                p.plataforma.partir(q, &mut pieza);
-            } else {
-                pieza(Suelo::Natural, &q.map(|q| [q.x, q.y, q.z, q.z]));
+        let terreno = |i: &usize| p.tin.caras[*i].map(|v| p.tin.vertices[v]).map(|q| [q.x, q.y, q.z, q.z]);
+        if diseno {
+            for i in &p.explanacion.intactas {
+                pieza(Suelo::Natural, &terreno(i));
+            }
+            for q in &p.explanacion.piezas {
+                pieza(q.suelo, &q.vertices);
+            }
+        } else {
+            for i in 0..p.tin.caras.len() {
+                pieza(Suelo::Natural, &terreno(&i));
             }
         }
         m
