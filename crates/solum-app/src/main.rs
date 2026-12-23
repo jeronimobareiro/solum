@@ -4,6 +4,7 @@
 // En Windows, sin ventana de consola detrás.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod agua;
 mod archivo;
 mod calculos;
 mod codigos;

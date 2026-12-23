@@ -15,6 +15,10 @@ pub enum Que {
     Punto,
     /// Lado de triángulo que se voltea, con un clic.
     Lado,
+    /// Seguir el agua desde un lugar.
+    Gota,
+    /// Terreno que desagua por un lugar.
+    Cuenca,
 }
 
 /// Un lugar en coordenadas locales y, si se pegó a uno, el punto del levantamiento.
@@ -39,7 +43,7 @@ impl Trazo {
 
     pub fn completo(&self) -> bool {
         let hacen_falta = match self.que {
-            Que::Punto | Que::Lado => 1,
+            Que::Punto | Que::Lado | Que::Gota | Que::Cuenca => 1,
             _ if self.cerrado() => 3,
             _ => 2,
         };
@@ -48,7 +52,7 @@ impl Trazo {
 
     /// Se hace con un solo clic y la herramienta sigue lista para el próximo.
     pub fn de_un_clic(&self) -> bool {
-        matches!(self.que, Que::Punto | Que::Lado)
+        matches!(self.que, Que::Punto | Que::Lado | Que::Gota | Que::Cuenca)
     }
 
     pub fn ayuda(&self) -> &'static str {
@@ -61,6 +65,8 @@ impl Trazo {
             Que::Suavizar => "Marcá la zona que querés suavizar",
             Que::Punto => "Tocá dónde va el punto nuevo",
             Que::Lado => "Tocá el lado de triángulo que querés voltear",
+            Que::Gota => "Tocá dónde cae el agua",
+            Que::Cuenca => "Tocá el lugar por donde sale el agua",
         }
     }
 }

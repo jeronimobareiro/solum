@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+mod agua;
 mod balance;
 mod comparacion;
 mod explanacion;
@@ -13,6 +14,7 @@ mod recortes;
 mod simplificar;
 mod suavizar;
 
+pub use agua::{Agua, Cuenca, Fin, Recorrido};
 pub use balance::{control, equilibrio, se_superponen};
 pub use comparacion::{Comparacion, comparar};
 pub use explanacion::{Abierto, Explanacion, Pieza, Plataforma, Suelo, Talud, Volumen, explanar};

@@ -16,6 +16,7 @@ use anahi_formato::slm::{self, Clase, Linea};
 use anahi_formato::{PuntoLeido, texto};
 
 use crate::Opciones;
+use crate::agua::Marcado;
 use crate::archivo;
 use crate::archivo::{Accion, Archivo, Salidas};
 use crate::calculos::Calculos;
@@ -119,6 +120,7 @@ pub struct Ventana {
     /// Lo que sale de los códigos, con sus líneas para dibujar. Está mientras el panel está abierto.
     propuesta: Option<(Propuesta, Vec<Vec<[f64; 2]>>)>,
     retoques: Retoques,
+    agua: Marcado,
     /// Leyenda del color del terreno, con la versión de los datos.
     leyenda: Option<((u64, Color), Arc<Leyenda>)>,
     calculos: Calculos,
@@ -173,6 +175,7 @@ impl Ventana {
             biblioteca: Biblioteca::leer(),
             propuesta: None,
             retoques: Retoques::nuevo(),
+            agua: Marcado::default(),
             leyenda: None,
             calculos: Calculos::nuevo(),
             trazos: Vec::new(),
@@ -447,7 +450,7 @@ impl Ventana {
             Que::Plataforma => self.ver.plataforma = true,
             Que::Lado => self.ver.triangulos = true,
             Que::Punto => self.ver.puntos = true,
-            Que::Zona | Que::Suavizar => {}
+            Que::Zona | Que::Suavizar | Que::Gota | Que::Cuenca => {}
         }
         self.trazo = Some(Trazo::nuevo(que));
     }
@@ -486,6 +489,16 @@ impl Ventana {
             Que::Lado => {
                 if let Some(v) = z.marcas.first().and_then(|(q, _)| self.p.volteo(*q)) {
                     self.cambiar(self.p.voltear(&v));
+                }
+                self.trazo = Some(Trazo::nuevo(z.que));
+                return;
+            }
+            Que::Gota | Que::Cuenca => {
+                self.agua.revisar(&self.p);
+                if let Some((q, _)) = z.marcas.first()
+                    && let Err(e) = self.agua.marcar(&self.p, z.que, *q, 18.0 / self.camara.escala)
+                {
+                    self.aviso = Some(("No hay una cuenca ahí", e));
                 }
                 self.trazo = Some(Trazo::nuevo(z.que));
                 return;
@@ -1154,6 +1167,15 @@ impl Ventana {
                             if let Some(l) = &mut p.lado_maximo {
                                 limite |= campo(ui, t, "Lado máximo", l, " m", 1.0..=5000.0, 0.5);
                             }
+                            grupo(ui, "Agua");
+                            ui.horizontal(|ui| {
+                                for (texto, que) in [("Seguir el agua", Que::Gota), ("Marcar una cuenca", Que::Cuenca)] {
+                                    if ui.button(texto).clicked() {
+                                        pedido = Some(Pedido::Dibujar(que));
+                                    }
+                                }
+                            });
+                            self.agua.mostrar(ui, t);
                             grupo(ui, "Corregir a mano");
                             ui.horizontal(|ui| {
                                 for (texto, que) in [("Voltear lados", Que::Lado), ("Suavizar una zona", Que::Suavizar)] {
@@ -1538,6 +1560,7 @@ impl Ventana {
             }
             self.raton = None;
         } else {
+            self.agua.revisar(&self.p);
             let clave = (self.p.version, self.ver.color);
             if self.ver.color == Color::Ninguno {
                 self.leyenda = None;
@@ -1565,6 +1588,7 @@ impl Ventana {
                 trazando: self.trazando,
                 marca: self.marca,
                 leyenda: &leyenda,
+                agua: &self.agua,
             };
             let ev = planta::mostrar(ui, t, &self.p, &mut self.camara, &visibles, encima);
             self.raton = ev.raton;

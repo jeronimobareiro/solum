@@ -13,6 +13,7 @@ use anahi_geom::redondear;
 
 use anahi_geom::Suelo;
 
+use crate::agua::Marcado;
 use crate::estilo::{Tema, con_signo, corto, letra, media, num, semi};
 use crate::tematico::{self, Color};
 use crate::trazo::{Marca, Que, Trazo};
@@ -112,6 +113,7 @@ pub struct Encima<'a> {
     pub trazando: bool,
     /// Distancia señalada en el gráfico de la sección.
     pub marca: Option<f64>,
+    pub agua: &'a Marcado,
     pub leyenda: &'a [(Color32, String, Option<f64>)],
 }
 
@@ -320,6 +322,7 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, p: &Proyecto, cam: &mut Camara, ver: &Most
             g.circle_stroke(xy(c.lugar), 8.0, Stroke::new(2.0, t.corte));
         }
     }
+    encima.agua.dibujar(&g, t, &xy);
     if ver.puntos {
         puntos(&g, r, t, p, cam, encima.filtrados.unwrap_or(&[]), &mut ocupado);
     }
