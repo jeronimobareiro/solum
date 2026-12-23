@@ -18,6 +18,7 @@ use egui_extras::{Column, TableBuilder};
 
 use crate::estilo::{Tema, letra, media, num, semi};
 use crate::importar_dxf::Plano;
+use crate::importar_medicion::Libreta;
 use crate::importar_nube::Abierta;
 use crate::planta::mezcla;
 use anahi_proyecto::sistema;
@@ -43,7 +44,7 @@ pub enum Salida {
 enum De {
     Texto,
     LandXml,
-    Medicion,
+    Medicion(Box<Libreta>),
     Dxf(Box<Plano>),
     Nube(Box<Abierta>),
 }
@@ -122,7 +123,7 @@ impl Importar {
         } else if es_dxf {
             De::Dxf(Box::new(Plano::abrir(&datos)?))
         } else if anahi_crudos::reconocer(&contenido).is_some() {
-            De::Medicion
+            De::Medicion(Box::new(Libreta::abrir(&contenido)?))
         } else if landxml::es_landxml(&contenido) {
             De::LandXml
         } else {
@@ -200,14 +201,14 @@ impl Importar {
         let leida = match &self.de {
             De::Texto => texto::leer(&self.contenido, &self.ajuste),
             De::LandXml => landxml::leer(&self.contenido),
-            De::Medicion => anahi_crudos::leer(&self.contenido).map(|l| {
-                let c = anahi_crudos::calcular(&l, &anahi_crudos::Ajustes::default());
+            De::Medicion(l) => {
+                let c = l.calcular();
                 let texto = "Leer mediciones de la estación está en prueba: compará algunas coordenadas con las de tu \
                              programa.";
                 self.avisos.push((0, texto.to_owned()));
                 self.avisos.extend(c.avisos);
-                c.lectura
-            }),
+                Ok(c.lectura)
+            }
             De::Dxf(p) => {
                 let t = p.traer();
                 (self.lineas, self.avisos) = (t.lineas, t.avisos);
@@ -265,10 +266,12 @@ impl Importar {
                 De::Nube(n) => n.descripcion(&self.archivo),
                 _ => self.original.clone(),
             },
-            origen: match self.de {
+            origen: match &self.de {
                 De::Texto => Origen::Texto(self.ajuste.clone()),
                 De::LandXml => Origen::LandXml,
-                De::Medicion => Origen::Medicion,
+                De::Medicion(l) => Origen::Medicion {
+                    correcciones: l.correcciones(),
+                },
                 De::Dxf(_) => Origen::Dxf,
                 De::Nube(_) => Origen::Nube,
             },
@@ -468,6 +471,19 @@ impl Importar {
                 return;
             }
             De::Nube(n) => return n.mostrar(ui, t),
+            De::Medicion(l) => {
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut l.ver_mediciones, false, "Coordenadas");
+                    ui.selectable_value(&mut l.ver_mediciones, true, "Mediciones y alturas");
+                });
+                ui.add_space(4.0);
+                if l.ver_mediciones {
+                    if l.mostrar(ui, t) {
+                        self.leer();
+                    }
+                    return;
+                }
+            }
             _ => {}
         }
         if !matches!(self.de, De::Texto) {

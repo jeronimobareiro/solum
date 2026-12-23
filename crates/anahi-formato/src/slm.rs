@@ -38,7 +38,10 @@ pub enum Origen {
     LandXml,
     Dxf,
     /// Ángulos y distancias de una estación total.
-    Medicion,
+    Medicion {
+        /// Lo que se corrigió a mano antes de calcular, una por línea.
+        correcciones: Vec<String>,
+    },
     /// Nube de puntos aligerada. El original no se guarda, porque puede pesar gigabytes: en su lugar va
     /// una ficha en JSON.
     Nube,
@@ -259,7 +262,10 @@ enum LecturaDe {
     Landxml,
     // Desde la versión 3.
     Dxf,
-    Medicion,
+    Medicion {
+        #[serde(default)]
+        correcciones: Vec<String>,
+    },
     Nube,
 }
 
@@ -339,7 +345,9 @@ fn escribir_fuente(f: &Fuente, carpeta: &str) -> Result<(DatosFuente, Vec<Miembr
             },
             Origen::LandXml => LecturaDe::Landxml,
             Origen::Dxf => LecturaDe::Dxf,
-            Origen::Medicion => LecturaDe::Medicion,
+            Origen::Medicion { correcciones } => LecturaDe::Medicion {
+                correcciones: correcciones.clone(),
+            },
             Origen::Nube => LecturaDe::Nube,
         },
         puntos: Bloque {
@@ -722,7 +730,7 @@ fn leer_fuente(m: &mut BTreeMap<String, Vec<u8>>, d: DatosFuente, carpeta: &str)
     let origen = match d.lectura {
         LecturaDe::Landxml => Origen::LandXml,
         LecturaDe::Dxf => Origen::Dxf,
-        LecturaDe::Medicion => Origen::Medicion,
+        LecturaDe::Medicion { correcciones } => Origen::Medicion { correcciones },
         LecturaDe::Nube => Origen::Nube,
         LecturaDe::Texto {
             separador,

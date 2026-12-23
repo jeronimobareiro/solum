@@ -47,6 +47,17 @@ impl Proyecto {
         if let Some(c) = self.de_comparacion(&r) {
             capitulos.push(c);
         }
+        if !r.fuente.correcciones.is_empty() {
+            capitulos.push(Capitulo {
+                titulo: "Correcciones a la medición".to_owned(),
+                bloques: vec![Bloque::Tabla(Tabla {
+                    titulo: "Cambios sobre el archivo de la estación".to_owned(),
+                    columnas: columnas(["Cambio"]),
+                    filas: r.fuente.correcciones.iter().map(|c| vec![c.as_str().into()]).collect(),
+                    ..Tabla::default()
+                })],
+            });
+        }
         if c.con_puntos {
             capitulos.push(self.lista_de_puntos());
         }

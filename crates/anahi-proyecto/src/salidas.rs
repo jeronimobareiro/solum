@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 
 use anahi_dxf::{Coordenada, obra};
 use anahi_formato::landxml;
-use anahi_formato::slm::Clase;
+use anahi_formato::slm::{Clase, Origen};
 use anahi_geom::{Punto, Volumen};
 use serde::Serialize;
 
@@ -42,6 +42,8 @@ pub struct Fuente {
     pub puntos: usize,
     /// Nombre de cada punto que no se usa.
     pub excluidos: Vec<String>,
+    /// Alturas que se corrigieron en una medición de estación.
+    pub correcciones: Vec<String>,
     pub puntos_repetidos: &'static str,
 }
 
@@ -137,6 +139,10 @@ impl Proyecto {
                     .iter()
                     .map(|i| self.fuente.puntos[*i].nombre.clone())
                     .collect(),
+                correcciones: match &self.fuente.origen {
+                    Origen::Medicion { correcciones } => correcciones.clone(),
+                    _ => Vec::new(),
+                },
                 puntos_repetidos: self.repetidos.clave(),
             },
             parametros: Parametros {
