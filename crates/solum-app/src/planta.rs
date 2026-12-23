@@ -10,7 +10,9 @@ use eframe::egui::{
 
 use anahi_formato::slm::Clase;
 
-use crate::datos::{Mapa, Proyecto};
+use anahi_geom::Suelo;
+
+use crate::datos::{Proyecto, extremos};
 use crate::estilo::{Tema, con_signo, corto, letra, media, num, semi};
 use crate::trazo::{Marca, Que, Trazo};
 
@@ -66,7 +68,7 @@ pub struct Mostrar {
 pub enum Clic {
     Punto(usize),
     Linea(usize),
-    Plataforma,
+    Plataforma(usize),
     Vacio,
 }
 
@@ -76,11 +78,11 @@ pub struct Eventos {
     pub raton: Option<[f64; 2]>,
     /// Terminó de marcarse una sección nueva.
     pub seccion_lista: bool,
-    /// Metros que se arrastró la plataforma elegida.
+    /// Metros que lleva arrastrada la plataforma elegida desde que se la agarró.
     pub mover: Option<[f64; 2]>,
-    /// Se soltó un vértice de la línea elegida.
+    /// Se soltó un vértice de la línea o la plataforma elegida.
     pub vertice: Option<(Agarre, Marca)>,
-    /// Clic derecho sobre un vértice de la línea elegida.
+    /// Clic derecho sobre un vértice de lo elegido.
     pub borrar: Option<usize>,
     /// Terminó de dibujarse la línea.
     pub trazo_listo: bool,
@@ -88,7 +90,7 @@ pub struct Eventos {
 
 /// Lo que la planta resalta o dibuja encima de las capas.
 pub struct Encima<'a> {
-    pub plataforma: bool,
+    pub plataforma: Option<usize>,
     pub punto: Option<usize>,
     /// Línea elegida: muestra sus vértices y se puede editar.
     pub linea: Option<usize>,
@@ -112,13 +114,16 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, p: &Proyecto, cam: &mut Camara, ver: &Most
         cam.escala = (f64::from(r.width() - 90.0) / e[0].max(1.0)).min(f64::from(r.height() - 50.0) / e[1].max(1.0));
     }
     let mut seccion = encima.seccion;
-    let f = &p.plataforma;
-    let cuerpo = |cam: &Camara| {
-        Rect::from_two_pos(
-            cam.a_pantalla(r, [f.centro[0] - f.largo / 2.0, f.centro[1] - f.ancho / 2.0]),
-            cam.a_pantalla(r, [f.centro[0] + f.largo / 2.0, f.centro[1] + f.ancho / 2.0]),
-        )
+    // Lo que muestra vértices para agarrar: la línea o la plataforma elegida.
+    let editable: Option<(Lugares, Option<usize>)> = match (encima.linea, encima.plataforma) {
+        (Some(i), _) => Some((trazo_de(p, i), cierre(p, i))),
+        (_, Some(k)) if ver.plataforma => {
+            let v = &p.plataformas[k].forma.vertices;
+            Some((v.iter().copied().enumerate().collect(), Some(v.len())))
+        }
+        _ => None,
     };
+    let sobre_plataforma = |q: [f64; 2]| p.plataformas.iter().position(|o| o.forma.contiene(q));
     if !resp.dragged() && !resp.drag_stopped() {
         cam.agarre = None;
     }
@@ -126,7 +131,7 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, p: &Proyecto, cam: &mut Camara, ver: &Most
         let inicio = ui.input(|i| i.pointer.press_origin());
         cam.agarre = inicio.and_then(|m| {
             let cerca = |q: Pos2| q.distance(m) < 9.0;
-            let l = trazo_de(p, encima.linea?);
+            let (l, cierre) = editable.as_ref()?;
             let v = l.iter().find(|(_, q)| cerca(cam.a_pantalla(r, *q)));
             if let Some((i, _)) = v {
                 return Some(Agarre {
@@ -134,7 +139,7 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, p: &Proyecto, cam: &mut Camara, ver: &Most
                     nuevo: false,
                 });
             }
-            medios(r, cam, &l, cierre(p, encima.linea?))
+            medios(r, cam, l, *cierre)
                 .into_iter()
                 .find(|(_, q)| cerca(*q))
                 .map(|(i, _)| Agarre {
@@ -142,7 +147,9 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, p: &Proyecto, cam: &mut Camara, ver: &Most
                     nuevo: true,
                 })
         });
-        cam.moviendo = encima.plataforma && ver.plataforma && inicio.is_some_and(|m| cuerpo(cam).contains(m));
+        cam.moviendo = ver.plataforma
+            && encima.plataforma.is_some()
+            && inicio.is_some_and(|m| sobre_plataforma(cam.a_mundo(r, m)) == encima.plataforma);
     }
     if encima.trazando {
         ui.ctx().set_cursor_icon(eframe::egui::CursorIcon::Crosshair);
@@ -161,7 +168,11 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, p: &Proyecto, cam: &mut Camara, ver: &Most
         let m = [f64::from(d.x) / cam.escala, -f64::from(d.y) / cam.escala];
         if cam.agarre.is_some() {
         } else if cam.moviendo {
-            ev.mover = Some(m);
+            let inicio = ui.input(|i| i.pointer.press_origin());
+            ev.mover = inicio.zip(resp.interact_pointer_pos()).map(|(a, b)| {
+                let (a, b) = (cam.a_mundo(r, a), cam.a_mundo(r, b));
+                [b[0] - a[0], b[1] - a[1]]
+            });
         } else {
             cam.encuadrada = false;
             cam.centro[0] -= m[0];
@@ -184,7 +195,6 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, p: &Proyecto, cam: &mut Camara, ver: &Most
     let cam = &*cam;
     let xy = |q: [f64; 2]| cam.a_pantalla(r, q);
 
-    let cuerpo = cuerpo(cam);
     // Rectángulos ya escritos: un rótulo nuevo que los toque no se dibuja.
     let mut ocupado = vec![
         Rect::from_min_max(pos2(r.left(), r.bottom() - 20.0), r.max),
@@ -201,8 +211,14 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, p: &Proyecto, cam: &mut Camara, ver: &Most
         ocupado.extend(s.map(|q| Rect::from_center_size(xy(q), vec2(48.0, 48.0))));
     }
     if ver.plataforma || ver.mapa {
-        let pies = p.taludes.iter().filter_map(|s| s.pie);
-        ocupado.push(pies.fold(cuerpo, |c, q| c.union(Rect::from_pos(xy(q)))).expand(4.0));
+        for (k, o) in p.plataformas.iter().enumerate() {
+            let pies = p.taludes.iter().filter(|s| s.plataforma == k).map(|s| s.pie);
+            let todo = o.forma.vertices.iter().copied().chain(pies);
+            ocupado.push(
+                todo.fold(Rect::NOTHING, |c, q| c.union(Rect::from_pos(xy(q))))
+                    .expand(4.0),
+            );
+        }
     }
     if ver.triangulos {
         for c in &p.tin.caras {
@@ -245,16 +261,8 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, p: &Proyecto, cam: &mut Camara, ver: &Most
             continue;
         }
         let mut lugares = trazo_de(p, i);
-        if let Some((a, (q, _))) = suelta.filter(|_| elegida) {
-            let k = lugares
-                .iter()
-                .position(|(i, _)| *i >= a.vertice)
-                .unwrap_or(lugares.len());
-            if a.nuevo {
-                lugares.insert(k, (a.vertice, q));
-            } else if k < lugares.len() {
-                lugares[k].1 = q;
-            }
+        if elegida {
+            estirar(&mut lugares, suelta);
         }
         let mut v: Vec<Pos2> = lugares.iter().map(|(_, q)| xy(*q)).collect();
         if clase != Clase::Breakline {
@@ -268,21 +276,7 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, p: &Proyecto, cam: &mut Camara, ver: &Most
             g.add(Shape::line(v, Stroke::new(ancho, color)));
         }
         if elegida {
-            for (_, q) in medios(r, cam, &lugares, cierre(p, i))
-                .iter()
-                .filter(|_| suelta.is_none())
-            {
-                g.circle(*q, 2.5, t.panel, Stroke::new(1.0, t.acento));
-            }
-            for (_, q) in &lugares {
-                g.rect(
-                    Rect::from_center_size(xy(*q), vec2(7.0, 7.0)),
-                    1.0,
-                    t.panel,
-                    Stroke::new(1.5, t.acento),
-                    StrokeKind::Middle,
-                );
-            }
+            manijas(&g, r, t, cam, &lugares, cierre(p, i), suelta.is_none());
         }
     }
     if ver.breaklines {
@@ -294,14 +288,26 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, p: &Proyecto, cam: &mut Camara, ver: &Most
         puntos(&g, r, t, p, cam, encima.filtrados.unwrap_or(&[]), &mut ocupado);
     }
     if ver.mapa {
-        mapa(&g, r, t, &p.mapa, cam);
+        mapa(&g, t, p, &xy);
     }
     if ver.plataforma {
-        plataforma(&g, t, p, &xy, cuerpo, encima.plataforma, !ver.mapa);
+        taludes(&g, t, p, &xy, !ver.mapa);
+        for k in 0..p.plataformas.len() {
+            plataforma(&g, t, p, k, &xy, encima.plataforma == Some(k), !ver.mapa);
+        }
+        if let (Some(_), Some((lugares, cierre))) = (encima.plataforma, &editable) {
+            let mut lugares = lugares.clone();
+            if suelta.is_some() {
+                estirar(&mut lugares, suelta);
+                let v: Vec<Pos2> = lugares.iter().map(|(_, q)| xy(*q)).collect();
+                g.add(Shape::closed_line(v, Stroke::new(2.0, t.acento)));
+            }
+            manijas(&g, r, t, cam, &lugares, *cierre, suelta.is_none());
+        }
     }
     if ver.mapa {
         diferencias(&g, r, t, p, cam);
-        leyenda(&g, r, t, p.mapa.tope);
+        leyenda(&g, r, t, tope(p));
     }
     if let Some(i) = encima.punto {
         let q = p.puntos[i];
@@ -323,9 +329,8 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, p: &Proyecto, cam: &mut Camara, ver: &Most
         return ev;
     }
     if resp.secondary_clicked()
-        && let (Some(i), Some(m)) = (encima.linea, resp.interact_pointer_pos())
+        && let (Some((v, _)), Some(m)) = (&editable, resp.interact_pointer_pos())
     {
-        let v = trazo_de(p, i);
         ev.borrar = v.iter().find(|(_, q)| xy(*q).distance(m) < 9.0).map(|(k, _)| *k);
     }
 
@@ -358,15 +363,48 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, p: &Proyecto, cam: &mut Camara, ver: &Most
         ev.clic = Some(match cerca {
             Some((i, _)) => Clic::Punto(i),
             None if let Some(i) = linea() => Clic::Linea(i),
-            None if ver.plataforma && cuerpo.contains(m) => Clic::Plataforma,
+            None if let Some(k) = sobre_plataforma(cam.a_mundo(r, m)).filter(|_| ver.plataforma) => Clic::Plataforma(k),
             None => Clic::Vacio,
         });
     }
     ev
 }
 
+/// Vértices con su lugar en la línea o la plataforma.
+type Lugares = Vec<(usize, [f64; 2])>;
+
+/// Corre o agrega el vértice que se está arrastrando.
+fn estirar(lugares: &mut Lugares, suelta: Option<(Agarre, Marca)>) {
+    let Some((a, (q, _))) = suelta else { return };
+    let k = lugares
+        .iter()
+        .position(|(i, _)| *i >= a.vertice)
+        .unwrap_or(lugares.len());
+    if a.nuevo {
+        lugares.insert(k, (a.vertice, q));
+    } else if k < lugares.len() {
+        lugares[k].1 = q;
+    }
+}
+
+/// Cuadrados en los vértices y, si `con_medios`, círculos donde se puede agregar uno.
+fn manijas(g: &Painter, r: Rect, t: &Tema, cam: &Camara, v: &Lugares, cierre: Option<usize>, con_medios: bool) {
+    for (_, q) in medios(r, cam, v, cierre).iter().filter(|_| con_medios) {
+        g.circle(*q, 2.5, t.panel, Stroke::new(1.0, t.acento));
+    }
+    for (_, q) in v {
+        g.rect(
+            Rect::from_center_size(cam.a_pantalla(r, *q), vec2(7.0, 7.0)),
+            1.0,
+            t.panel,
+            Stroke::new(1.5, t.acento),
+            StrokeKind::Middle,
+        );
+    }
+}
+
 /// Vértices en uso de una línea, en planta.
-fn trazo_de(p: &Proyecto, i: usize) -> Vec<(usize, [f64; 2])> {
+fn trazo_de(p: &Proyecto, i: usize) -> Lugares {
     p.trazos[i].iter().map(|(k, q)| (*k, [q.x, q.y])).collect()
 }
 
@@ -578,42 +616,45 @@ fn color_dz(t: &Tema, dz: f64, tope: f64) -> Color32 {
     }
 }
 
-fn mapa(g: &Painter, r: Rect, t: &Tema, m: &Mapa, cam: &Camara) {
+/// Altura del color más intenso: la mayor de la obra, hasta el medio metro siguiente.
+fn tope(p: &Proyecto) -> f64 {
+    ((p.alturas[0].max(p.alturas[1]) * 2.0).ceil() / 2.0).max(0.5)
+}
+
+fn mapa(g: &Painter, t: &Tema, p: &Proyecto, xy: &impl Fn([f64; 2]) -> Pos2) {
     let mut malla = Mesh::default();
-    for (k, dz) in m.dz.iter().enumerate() {
-        let (i, j) = (k % m.columnas, k / m.columnas);
-        let q = [m.esquina[0] + i as f64 * m.paso, m.esquina[1] + j as f64 * m.paso];
-        malla.colored_vertex(cam.a_pantalla(r, q), color_dz(t, dz.unwrap_or(0.0), m.tope));
-    }
-    let movido = |k: usize| m.dz[k].is_some_and(|d| d.abs() > 1e-3);
-    for k in 0..m.dz.len().saturating_sub(m.columnas) {
-        let celda = [k, k + 1, k + m.columnas + 1, k + m.columnas];
-        if (k + 1) % m.columnas == 0 || celda.iter().any(|v| m.dz[*v].is_none()) || !celda.iter().any(|v| movido(*v)) {
-            continue;
-        }
-        let [a, b, c, d] = celda.map(|v| v as u32);
-        malla.add_triangle(a, b, c);
-        malla.add_triangle(a, c, d);
+    let tope = tope(p);
+    for q in p.explanacion.piezas.iter().filter(|q| q.suelo != Suelo::Natural) {
+        abanico(&mut malla, &q.vertices, xy, |v| color_dz(t, v[3] - v[2], tope));
     }
     g.add(Shape::mesh(malla));
 }
 
-/// Diferencia en metros, escrita en su lugar sobre una grilla centrada en la plataforma.
+/// Agrega un polígono convexo a la malla.
+fn abanico(m: &mut Mesh, v: &[[f64; 4]], xy: &impl Fn([f64; 2]) -> Pos2, color: impl Fn(&[f64; 4]) -> Color32) {
+    let k = m.vertices.len() as u32;
+    for q in v {
+        m.colored_vertex(xy([q[0], q[1]]), color(q));
+    }
+    for i in 2..v.len() as u32 {
+        m.add_triangle(k, k + i - 1, k + i);
+    }
+}
+
+/// Diferencia en metros, escrita en su lugar sobre una grilla.
 fn diferencias(g: &Painter, r: Rect, t: &Tema, p: &Proyecto, cam: &Camara) {
     let paso = paso_redondo(56.0 / cam.escala);
-    let m = &p.mapa;
-    let filas = m.dz.len() / m.columnas.max(1);
-    // Medio paso corrida, para que los números no caigan sobre los bordes.
-    let en_eje = |k: usize, n: usize| {
-        let (desde, hasta) = (m.esquina[k], m.esquina[k] + n as f64 * m.paso);
-        let c = p.plataforma.centro[k] + paso / 2.0;
-        let primero = ((desde - c) / paso).ceil() as i32;
-        (primero..)
-            .map(move |i| c + f64::from(i) * paso)
+    let (a, b) = (cam.a_mundo(r, r.left_bottom()), cam.a_mundo(r, r.right_top()));
+    // Medio paso corrida, para que los números no caigan sobre la cuadrícula.
+    let en_eje = |k: usize| {
+        let (desde, hasta) = (p.movido[k].max(a[k]), p.movido[k + 2].min(b[k]));
+        let primero = (desde / paso - 0.5).ceil();
+        (0..)
+            .map(move |i| (primero + f64::from(i) + 0.5) * paso)
             .take_while(move |v| *v < hasta)
     };
-    for y in en_eje(1, filas) {
-        for x in en_eje(0, m.columnas) {
+    for y in en_eje(1) {
+        for x in en_eje(0) {
             if let Some((z, fin)) = p.cotas(x, y)
                 && (fin - z).abs() > 1e-3
             {
@@ -783,70 +824,91 @@ fn rotulo(g: &Painter, r: Rect, t: &Tema, v: &[Pos2], ocupado: &mut Vec<Rect>, t
     g.add(epaint::TextShape::new(origen, galera, t.acento_texto).with_angle(dir.angle()));
 }
 
+/// Fondo, rayado y pie de todos los taludes, y los tramos donde no cierran.
+fn taludes(g: &Painter, t: &Tema, p: &Proyecto, xy: &impl Fn([f64; 2]) -> Pos2, con_fondo: bool) {
+    let color = |corte: bool| if corte { t.corte } else { t.relleno };
+    if con_fondo {
+        let mut tapa = Mesh::default();
+        let mesas: Vec<Color32> = [Suelo::Corte, Suelo::Relleno]
+            .map(|s| mezcla(t.panel, color(s == Suelo::Corte), 0.10))
+            .to_vec();
+        for q in p.explanacion.piezas.iter().filter(|q| q.suelo != Suelo::Natural) {
+            let c = if q.lado.is_none() {
+                mezcla(t.panel, t.acento, 0.07)
+            } else {
+                mesas[usize::from(q.suelo == Suelo::Relleno)]
+            };
+            abanico(&mut tapa, &q.vertices, xy, |_| c);
+        }
+        g.add(Shape::mesh(tapa));
+        // Rayado: arranca siempre del borde alto del talud y alterna largo y corto.
+        for (i, s) in p.taludes.iter().enumerate() {
+            let (alto, bajo) = if s.corte {
+                (xy(s.pie), xy(s.borde))
+            } else {
+                (xy(s.borde), xy(s.pie))
+            };
+            let fin = if i % 2 == 0 { bajo } else { alto.lerp(bajo, 0.45) };
+            g.line_segment([alto, fin], Stroke::new(0.9, color(s.corte)));
+        }
+    }
+    for (l, corte) in &p.pies {
+        g.line_segment(l.map(xy), Stroke::new(1.6, color(*corte)));
+    }
+    let aviso = Stroke::new(4.0, t.corte);
+    for a in &p.explanacion.abiertos {
+        g.line_segment(a.tramo.map(xy), aviso);
+    }
+    // Un solo cartel, en el medio del tramo más largo.
+    let largo = |a: &&anahi_geom::Abierto| xy(a.tramo[0]).distance(xy(a.tramo[1]));
+    let mayor = p
+        .explanacion
+        .abiertos
+        .iter()
+        .max_by(|a, b| largo(a).total_cmp(&largo(b)));
+    if let Some(a) = mayor {
+        let [u, v] = a.tramo.map(xy);
+        placa(g, t, u.lerp(v, 0.5), "El talud no cierra", t.corte);
+    }
+}
+
 fn plataforma(
     g: &Painter,
     t: &Tema,
     p: &Proyecto,
+    k: usize,
     xy: &impl Fn([f64; 2]) -> Pos2,
-    rect: Rect,
     elegida: bool,
     con_fondo: bool,
 ) {
-    let f = &p.plataforma;
-    let (a, b) = (f.largo / 2.0, f.ancho / 2.0);
-    let n = p.taludes.len();
-    let mut tapa = Mesh::default();
-    let mut pies = Vec::new();
-    for i in 0..n {
-        let (s, q) = (&p.taludes[i], &p.taludes[(i + 1) % n]);
-        if let (Some(sp), Some(qp)) = (s.pie, q.pie) {
-            let color = if s.corte { t.corte } else { t.relleno };
-            let k = tapa.vertices.len() as u32;
-            for v in [s.borde, sp, qp, q.borde] {
-                tapa.colored_vertex(xy(v), mezcla(t.panel, color, 0.10));
-            }
-            tapa.add_triangle(k, k + 1, k + 2);
-            tapa.add_triangle(k, k + 2, k + 3);
-            pies.push((xy(sp), xy(qp), color));
-        }
-    }
-    if con_fondo {
-        g.add(Shape::mesh(tapa));
-    }
-    // Rayado: arranca siempre del borde alto del talud y alterna largo y corto.
-    for (i, s) in p.taludes.iter().enumerate().filter(|_| con_fondo) {
-        let Some(pie) = s.pie else { continue };
-        let (alto, bajo) = if s.corte {
-            (xy(pie), xy(s.borde))
-        } else {
-            (xy(s.borde), xy(pie))
-        };
-        let fin = if i % 2 == 0 { bajo } else { alto.lerp(bajo, 0.45) };
-        g.line_segment([alto, fin], Stroke::new(0.9, if s.corte { t.corte } else { t.relleno }));
-    }
-    for (u, v, color) in pies {
-        g.line_segment([u, v], Stroke::new(1.6, color));
-    }
-    if con_fondo {
-        g.rect_filled(rect, 0.0, mezcla(t.panel, t.acento, 0.07));
-    }
-    g.rect_stroke(
-        rect,
-        0.0,
+    let o = &p.plataformas[k];
+    let f = &o.forma;
+    let v: Vec<Pos2> = f.vertices.iter().map(|q| xy(*q)).collect();
+    let caja = Rect::from_points(&v);
+    g.add(Shape::closed_line(
+        v,
         Stroke::new(if elegida { 2.6 } else { 1.6 }, t.acento),
-        StrokeKind::Middle,
-    );
+    ));
     if !con_fondo {
         return; // sobre el mapa van las diferencias, no los nombres
     }
-    if rect.width() > 70.0 {
-        // En el cuarto de arriba: por el centro suele pasar la sección.
-        let c = rect.center() - vec2(0.0, rect.height() * 0.25);
-        g.text(c - vec2(0.0, 9.0), Align2::CENTER_CENTER, "P1", semi(13.0), t.texto);
-        let nivel = num(f.cota, 2);
-        g.text(c + vec2(0.0, 9.0), Align2::CENTER_CENTER, nivel, letra(13.0), t.texto);
+    if caja.width() > 70.0 {
+        let c = xy(rotulo_en(&f.vertices));
+        g.text(
+            c - vec2(0.0, 9.0),
+            Align2::CENTER_CENTER,
+            &o.nombre,
+            semi(13.0),
+            t.texto,
+        );
+        g.text(
+            c + vec2(0.0, 9.0),
+            Align2::CENTER_CENTER,
+            num(f.cota, 2),
+            letra(13.0),
+            t.texto,
+        );
     }
-    let lejos_de_esquina = |q: [f64; 2]| (q[0] - f.centro[0]).abs() < a - 5.0 || (q[1] - f.centro[1]).abs() < b - 5.0;
     for (texto, color, corte) in [
         (rotulo_talud("Corte", f.talud_corte), t.corte, true),
         (rotulo_talud("Relleno", f.talud_relleno), t.relleno, false),
@@ -855,13 +917,39 @@ fn plataforma(
         let mejor = p
             .taludes
             .iter()
-            .filter(|s| s.corte == corte && lejos_de_esquina(s.borde))
-            .filter_map(|s| Some((xy(s.borde), xy(s.pie?))))
+            .filter(|s| s.plataforma == k && s.corte == corte)
+            .map(|s| (xy(s.borde), xy(s.pie)))
             .max_by(|a, b| a.0.distance(a.1).total_cmp(&b.0.distance(b.1)));
         if let Some((u, v)) = mejor.filter(|(u, v)| u.distance(*v) > 26.0) {
             placa(g, t, u.lerp(v, 0.5), &texto, color);
         }
     }
+}
+
+/// Lugar para el nombre: adentro, en el tramo más ancho del cuarto de arriba. Por el centro
+/// suele pasar la sección.
+fn rotulo_en(v: &[[f64; 2]]) -> [f64; 2] {
+    let (a, b) = extremos(v);
+    let tramo = |alto: f64| {
+        let y = a[1] + alto * (b[1] - a[1]);
+        let mut x: Vec<f64> = (0..v.len())
+            .map(|i| (v[i], v[(i + 1) % v.len()]))
+            .filter(|(p, q)| (p[1] > y) != (q[1] > y))
+            .map(|(p, q)| p[0] + (y - p[1]) / (q[1] - p[1]) * (q[0] - p[0]))
+            .collect();
+        x.sort_by(f64::total_cmp);
+        x.chunks_exact(2)
+            .map(|w| (w[1] - w[0], [f64::midpoint(w[0], w[1]), y]))
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+    };
+    // Se queda con el de arriba salvo que otro sea bastante más ancho.
+    let mut mejor = (0.0, a);
+    for alto in [0.75, 0.6, 0.35, 0.2] {
+        if let Some(t) = tramo(alto).filter(|t| t.0 > 1.3 * mejor.0) {
+            mejor = t;
+        }
+    }
+    mejor.1
 }
 
 /// `Corte 1,5:1`, sin decimales de más.

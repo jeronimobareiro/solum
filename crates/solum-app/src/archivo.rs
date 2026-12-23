@@ -125,7 +125,8 @@ mod pruebas {
             lineas: Vec::new(),
             equidistancia,
             lado_maximo: None,
-            plataforma: None,
+            plataformas: Vec::new(),
+            factores: Default::default(),
         }
     }
 
