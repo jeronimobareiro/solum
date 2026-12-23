@@ -87,3 +87,66 @@ pub(crate) fn en_convexo<const N: usize>(v: &[[f64; N]], convexo: &[Lugar]) -> V
     }
     v
 }
+
+/// Grilla para saber qué cajas pueden tocar un lugar sin recorrerlas todas.
+pub(crate) struct Casillas {
+    zona: [f64; 4],
+    lado: f64,
+    columnas: usize,
+    filas: usize,
+    dentro: Vec<Vec<usize>>,
+}
+
+impl Casillas {
+    pub fn nuevas(cajas: &[[f64; 4]]) -> Self {
+        let zona = cajas
+            .iter()
+            .copied()
+            .reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])
+            .unwrap_or_default();
+        let (dx, dy) = (zona[2] - zona[0], zona[3] - zona[1]);
+        // Del tamaño medio de una caja: cada una cae en pocas casillas.
+        let lado = (dx * dy / cajas.len().max(1) as f64)
+            .sqrt()
+            .max(dx.max(dy) / 2000.0)
+            .max(1e-3);
+        let mut s = Self {
+            zona,
+            lado,
+            columnas: 2001,
+            filas: 2001,
+            dentro: Vec::new(),
+        };
+        let [columnas, filas] = s.casilla([zona[2], zona[3]]).map(|k| k + 1);
+        (s.columnas, s.filas, s.dentro) = (columnas, filas, vec![Vec::new(); columnas * filas]);
+        for (i, c) in cajas.iter().enumerate() {
+            for k in s.rango(c) {
+                s.dentro[k].push(i);
+            }
+        }
+        s
+    }
+
+    fn casilla(&self, p: Lugar) -> [usize; 2] {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // acotado a la grilla
+        let en = |v: f64, desde: f64, n: usize| (((v - desde) / self.lado).max(0.0) as usize).min(n - 1);
+        [
+            en(p[0], self.zona[0], self.columnas),
+            en(p[1], self.zona[1], self.filas),
+        ]
+    }
+
+    fn rango(&self, c: &[f64; 4]) -> impl Iterator<Item = usize> + use<> {
+        let ([x0, y0], [x1, y1]) = (self.casilla([c[0], c[1]]), self.casilla([c[2], c[3]]));
+        let columnas = self.columnas;
+        (y0..=y1).flat_map(move |y| (x0..=x1).map(move |x| y * columnas + x))
+    }
+
+    /// Candidatas a tocar la caja; una puede salir más de una vez.
+    pub fn cerca(&self, c: &[f64; 4]) -> impl Iterator<Item = usize> + '_ {
+        let nada = !se_tocan(c, &self.zona);
+        self.rango(c)
+            .filter(move |_| !nada)
+            .flat_map(|k| self.dentro[k].iter().copied())
+    }
+}

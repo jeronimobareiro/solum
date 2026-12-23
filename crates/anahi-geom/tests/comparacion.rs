@@ -78,3 +78,47 @@ fn intercambiar_los_terrenos_intercambia_corte_y_relleno() {
     cerca(ida.volumen.corte, corte, 2e-3 * corte);
     cerca(ida.volumen.relleno, relleno, 2e-3 * relleno);
 }
+
+/// Grilla de 6 × 5 con todas las diagonales para el mismo lado, distinta de la que haría Delaunay,
+/// y un entrante sin triángulos.
+#[test]
+fn respeta_los_triangulos_que_vinieron_hechos() {
+    let en = |i: usize, j: usize| Punto {
+        x: i as f64 * 10.0 + if j % 2 == 0 { 3.0 } else { 0.0 },
+        y: j as f64 * 7.0,
+        z: ((i * 7 + j * 5) % 4) as f64,
+    };
+    let puntos: Vec<Punto> = (0..30).map(|k| en(k % 6, k / 6)).collect();
+    let mut caras = Vec::new();
+    for j in 0..4 {
+        for i in (0..5).filter(|i| (*i, j) != (4, 1)) {
+            let k = j * 6 + i;
+            caras.push([k, k + 1, k + 7]);
+            caras.push([k, k + 7, k + 6]);
+        }
+    }
+    let lugares: Vec<[[f64; 2]; 3]> = caras.iter().map(|c| c.map(|i| [puntos[i].x, puntos[i].y])).collect();
+    let mut t = Tin::nuevo(&puntos, &[]).unwrap().0;
+    t.respetar(&lugares).unwrap();
+    let orden = |v: &[[usize; 3]]| {
+        let mut v: Vec<[usize; 3]> = v
+            .iter()
+            .map(|c| {
+                let mut c = *c;
+                c.sort_unstable();
+                c
+            })
+            .collect();
+        v.sort_unstable();
+        v
+    };
+    assert_eq!(orden(&t.caras), orden(&caras));
+    assert!(t.cota(46.0, 10.5).is_none() && t.cota(36.0, 10.5).is_some());
+    // Sin un punto de adentro, el hueco se cierra y el entrante sigue afuera.
+    let area = t.estadisticas().area;
+    let menos: Vec<Punto> = (0..30).filter(|k| *k != 14).map(|k| puntos[k]).collect();
+    let mut u = Tin::nuevo(&menos, &[]).unwrap().0;
+    u.respetar(&lugares).unwrap();
+    cerca(u.estadisticas().area, area, 1e-9);
+    assert_eq!(u.caras.len(), t.caras.len() - 2);
+}

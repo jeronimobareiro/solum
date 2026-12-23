@@ -17,7 +17,7 @@ use anahi_formato::texto;
 
 use crate::Opciones;
 use crate::archivo;
-use crate::archivo::{Accion, Archivo};
+use crate::archivo::{Accion, Archivo, Salidas};
 use crate::controles::{dato, etapa, etiqueta, fila, grupo, grupo_sobre, icono, pestana, separador, titulo_grupo};
 use crate::estilo::{self, Tema, con_signo, corto, media, num, semi};
 use crate::iconos;
@@ -283,6 +283,16 @@ impl Ventana {
                 self.aviso = Some(("No se pudo guardar", e));
                 false
             }
+        }
+    }
+
+    fn exportar(&mut self, s: Salidas) {
+        let Some(ruta) = archivo::elegir_salida(&self.p.nombre, s) else {
+            return;
+        };
+        let datos = s.datos(&mut self.p);
+        if let Err(e) = datos.and_then(|d| std::fs::write(&ruta, d).map_err(|e| e.to_string())) {
+            self.aviso = Some(("No se pudo exportar", format!("{}: {e}", ruta.display())));
         }
     }
 
@@ -679,6 +689,14 @@ impl Ventana {
             if icono(ui, t, "abrir", "Abrir un proyecto (Ctrl+O)", false, 28.0).clicked() {
                 self.pedir(&ctx, Accion::Abrir(None));
             }
+            let exportar = icono(ui, t, "exportar", "Exportar", false, 28.0);
+            egui::Popup::menu(&exportar).show(|ui| {
+                for s in Salidas::TODAS {
+                    if ui.button(s.nombre()).on_hover_text(s.ayuda()).clicked() {
+                        self.exportar(s);
+                    }
+                }
+            });
             for (clave, nombre, adelante) in [
                 ("deshacer", "Deshacer (Ctrl+Z)", false),
                 ("rehacer", "Rehacer (Ctrl+Y)", true),
@@ -1278,15 +1296,14 @@ impl Ventana {
         let control = if quieto { self.p.control() } else { None };
         let p = &self.p;
         let n = p.plataformas.len();
-        let k = p.factores;
         let numeros = |v: anahi_geom::Volumen| {
-            let pide = v.relleno * k.compactacion;
+            let m = p.movimiento(v);
             [
-                num(v.corte, 1),
-                num(v.relleno, 1),
-                num(v.corte * k.esponjamiento, 1),
-                num(pide, 1),
-                con_signo(v.corte - pide, 1),
+                num(m.corte, 1),
+                num(m.relleno, 1),
+                num(m.corte_suelto, 1),
+                num(m.corte_para_relleno, 1),
+                con_signo(m.neto, 1),
             ]
         };
         let elegida = match self.eleccion {
@@ -1620,43 +1637,8 @@ fn volumenes(ui: &mut Ui, t: &Tema, p: &Proyecto, de: Option<usize>) {
     }
     let neto = v.corte - v.relleno * f.compactacion;
     dato(ui, t, if neto < 0.0 { "Falta" } else { "Sobra" }, &m3(neto.abs()));
-    let e = &p.explanacion;
-    let suyo = |k: usize| de.is_none_or(|d| d == k);
-    let abierto: f64 = e
-        .abiertos
-        .iter()
-        .filter(|a| suyo(a.plataforma))
-        .map(|a| (a.tramo[1][0] - a.tramo[0][0]).hypot(a.tramo[1][1] - a.tramo[0][1]))
-        .sum();
-    let aviso = |ui: &mut Ui, texto: String| {
+    for texto in p.avisos(de) {
         ui.label(RichText::new(texto).color(t.corte));
-    };
-    if abierto > 0.0 {
-        aviso(
-            ui,
-            format!(
-                "Volumen parcial: el talud no cierra en {} m del borde. Hace falta más terreno o un talud más empinado.",
-                num(abierto, 1)
-            ),
-        );
-    }
-    for (a, b) in e.apretadas.iter().filter(|(a, b)| suyo(*a) || suyo(*b)) {
-        let [a, b] = [a, b].map(|k| &p.plataformas[*k].nombre);
-        aviso(ui, format!("Entre {a} y {b} no entra el talud: queda un escalón."));
-    }
-    for (k, o) in p.plataformas.iter().enumerate().filter(|(k, _)| suyo(*k)) {
-        let punta = o.forma.punta();
-        // 4 es una esquina de 29°.
-        if punta > 4.0 && p.taludes.iter().any(|s| s.plataforma == k) {
-            aviso(
-                ui,
-                format!(
-                    "{} tiene una esquina muy aguda: ahí el talud se alarga {} veces.",
-                    o.nombre,
-                    num(punta, 1)
-                ),
-            );
-        }
     }
 }
 

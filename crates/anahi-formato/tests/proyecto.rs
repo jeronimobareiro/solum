@@ -34,6 +34,7 @@ fn documento() -> Documento {
         fuente: Fuente {
             archivo: "obra ñ.csv".to_owned(),
             original: t.as_bytes().to_vec(),
+            caras: Vec::new(),
             puntos: texto::leer(t, &ajuste).unwrap().puntos,
             ajuste: Some(ajuste),
         },
@@ -170,7 +171,7 @@ fn rechaza_versiones_nuevas_y_datos_falsos() {
             "\"schema_version\": 2",
             "más nueva",
         ),
-        ("solum.json", "\"version\": 1", "\"version\": 2", "más nueva"),
+        ("solum.json", "\"version\": 1", "\"version\": 9", "más nueva"),
         ("solum.json", "solum.proyecto", "otra.cosa", "no es un proyecto"),
         ("proyecto.json", "\"m\"", "\"pie\"", "metros"),
         (
@@ -272,12 +273,32 @@ fn guarda_el_levantamiento_con_que_se_compara() {
     let mut d = documento();
     // El mismo archivo en los dos lugares no se pisa.
     d.comparado = Some(Comparado {
-        fuente: d.fuente.clone(),
+        fuente: Fuente {
+            caras: vec![[0, 1, 2]],
+            ..d.fuente.clone()
+        },
         excluidos: vec![1],
         duplicados: "ultimo".to_owned(),
     });
     let b = escribir(&d).unwrap();
     assert_eq!(leer(&b).unwrap(), d);
-    let malo = editar(&b, "comparacion.json", "1\n", "9\n");
+    let malo = editar(
+        &b,
+        "comparacion.json",
+        "\"excluidos\": [\n    1",
+        "\"excluidos\": [\n    9",
+    );
     assert!(leer(&malo).unwrap_err().contains("no existen"));
+    let caras = cambiar(
+        &b,
+        |n, v| {
+            Some(if n.ends_with("caras.json") {
+                b"[[0,1,3]]".to_vec()
+            } else {
+                v
+            })
+        },
+        &[],
+    );
+    assert!(leer(&caras).unwrap_err().contains("dañados"));
 }

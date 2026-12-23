@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Diferencia exacta entre dos terrenos medidos en momentos distintos.
 
-use crate::recortes::{Lugar, caja, dividir, doble_area, en_convexo, se_tocan, vacia};
+use crate::recortes::{Casillas, Lugar, caja, dividir, doble_area, en_convexo, se_tocan, vacia};
 use crate::{Suelo, Tin, Volumen};
 
 /// Lo que cambió donde los dos terrenos se superponen.
@@ -42,40 +42,17 @@ pub fn comparar(antes: &Tin, despues: &Tin) -> Comparacion {
     if a.is_empty() || b.is_empty() {
         return s;
     }
-    // Casillas del tamaño medio de un triángulo: cada uno cae en pocas.
-    let puntos: Vec<Lugar> = b.iter().flatten().map(|p| [p[0], p[1]]).collect();
-    let zona = caja(&puntos);
-    let (dx, dy) = (zona[2] - zona[0], zona[3] - zona[1]);
-    let lado = (dx * dy / b.len() as f64).sqrt().max(dx.max(dy) / 2000.0).max(1e-3);
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // acotado a la grilla
-    let casilla = |v: f64, desde: f64, n: usize| (((v - desde) / lado).max(0.0) as usize).min(n - 1);
-    let (columnas, filas) = (casilla(zona[2], zona[0], 2001) + 1, casilla(zona[3], zona[1], 2001) + 1);
-    let rango = |c: &[f64; 4]| {
-        let (x0, x1) = (casilla(c[0], zona[0], columnas), casilla(c[2], zona[0], columnas));
-        let (y0, y1) = (casilla(c[1], zona[1], filas), casilla(c[3], zona[1], filas));
-        (y0..=y1).flat_map(move |y| (x0..=x1).map(move |x| y * columnas + x))
-    };
     let cajas: Vec<[f64; 4]> = b.iter().map(|t| caja(t)).collect();
-    let mut grilla: Vec<Vec<usize>> = vec![Vec::new(); columnas * filas];
-    for (i, c) in cajas.iter().enumerate() {
-        for k in rango(c) {
-            grilla[k].push(i);
-        }
-    }
+    let casillas = Casillas::nuevas(&cajas);
     let mut visto = vec![usize::MAX; b.len()];
     for (i, t) in a.iter().enumerate() {
         let c = caja(t);
-        if !se_tocan(&c, &zona) {
-            continue;
-        }
-        for k in rango(&c) {
-            for &j in &grilla[k] {
-                if visto[j] == i || !se_tocan(&c, &cajas[j]) {
-                    continue;
-                }
-                visto[j] = i;
-                s.sumar(t, &b[j]);
+        for j in casillas.cerca(&c) {
+            if visto[j] == i || !se_tocan(&c, &cajas[j]) {
+                continue;
             }
+            visto[j] = i;
+            s.sumar(t, &b[j]);
         }
     }
     s

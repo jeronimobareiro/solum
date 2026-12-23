@@ -11,3 +11,7 @@ workspace = true
 [dependencies]
 anahi-formato = { path = "../anahi-formato" }
 anahi-geom = { path = "../anahi-geom" }
+serde = { version = "1.0.230", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }

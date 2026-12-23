@@ -23,10 +23,10 @@ const ESQUEMA: u32 = 1;
 /// Módulos que esta versión entiende y hasta qué versión de cada uno.
 const PROPIOS: [(&str, u32); 5] = [
     ("proyecto", 1),
-    ("fuentes", 1),
+    ("fuentes", 2),
     ("terreno", 1),
     ("explanacion", 2),
-    ("comparacion", 1),
+    ("comparacion", 2),
 ];
 /// Tope de lo que se descomprime: un archivo hostil de pocos KB puede declarar terabytes.
 const TOPE: u64 = 1 << 30;
@@ -39,6 +39,8 @@ pub struct Fuente {
     /// `None` si es un LandXML.
     pub ajuste: Option<Ajuste>,
     pub puntos: Vec<PuntoLeido>,
+    /// Triángulos, si el archivo trae una superficie ya hecha.
+    pub caras: Vec<[usize; 3]>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -202,6 +204,9 @@ struct DatosFuente {
     archivo: String,
     lectura: LecturaDe,
     puntos: Bloque,
+    /// Cantidad de triángulos en `caras.json`. Desde la versión 2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    caras: Option<usize>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -273,7 +278,7 @@ fn huella(b: &[u8]) -> String {
 type Miembro = (String, Vec<u8>);
 
 /// Descripción de una fuente y los miembros que van en `carpeta/<sha256>/`.
-fn escribir_fuente(f: &Fuente, carpeta: &str) -> Result<(DatosFuente, [Miembro; 3]), String> {
+fn escribir_fuente(f: &Fuente, carpeta: &str) -> Result<(DatosFuente, Vec<Miembro>), String> {
     let id = huella(&f.original);
     let columna = |eje: fn(&PuntoLeido) -> f64| f.puntos.iter().flat_map(move |p| eje(p).to_le_bytes());
     let puntos: Vec<u8> = columna(|p| p.norte)
@@ -285,7 +290,8 @@ fn escribir_fuente(f: &Fuente, carpeta: &str) -> Result<(DatosFuente, [Miembro; 
         .iter()
         .map(|p| (p.linea, p.nombre.as_str(), p.codigo.as_str()))
         .collect();
-    let fichas = serde_json::to_vec(&fichas).map_err(|e| format!("No pude armar el archivo: {e}"))?;
+    let error = |e: serde_json::Error| format!("No pude armar el archivo: {e}");
+    let fichas = serde_json::to_vec(&fichas).map_err(error)?;
     let datos = DatosFuente {
         sha256: id.clone(),
         archivo: f.archivo.clone(),
@@ -304,12 +310,17 @@ fn escribir_fuente(f: &Fuente, carpeta: &str) -> Result<(DatosFuente, [Miembro; 
             cantidad: f.puntos.len(),
             sha256: huella(&puntos),
         },
+        caras: (!f.caras.is_empty()).then_some(f.caras.len()),
     };
-    let miembros = [
+    let mut miembros = vec![
         (format!("{carpeta}/{id}/original"), f.original.clone()),
         (format!("{carpeta}/{id}/puntos.bin"), puntos),
         (format!("{carpeta}/{id}/fichas.json"), fichas),
     ];
+    if !f.caras.is_empty() {
+        let caras = serde_json::to_vec(&f.caras).map_err(error)?;
+        miembros.push((format!("{carpeta}/{id}/caras.json"), caras));
+    }
     Ok((datos, miembros))
 }
 
@@ -356,16 +367,21 @@ pub fn escribir(d: &Documento) -> Result<Vec<u8>, String> {
         })
         .map_err(|e| error(&e))
     };
+    // Una versión anterior abre lo que no trae triángulos.
+    let con_caras = |f: &Fuente| if f.caras.is_empty() { 1 } else { 2 };
     let mut modulos = d.ajeno.modulos.clone();
     modulos.insert("proyecto".to_owned(), modulo(1, &["proyecto.json"])?);
-    modulos.insert("fuentes".to_owned(), modulo(1, &["fuentes.json", "fuentes/"])?);
+    modulos.insert(
+        "fuentes".to_owned(),
+        modulo(con_caras(&d.fuente), &["fuentes.json", "fuentes/"])?,
+    );
     modulos.insert("terreno".to_owned(), modulo(1, &["terreno.json"])?);
     modulos.insert("explanacion".to_owned(), modulo(2, &["explanacion.json"])?);
     let comparado = match &d.comparado {
         Some(c) => {
             modulos.insert(
                 "comparacion".to_owned(),
-                modulo(1, &["comparacion.json", "comparacion/"])?,
+                modulo(con_caras(&c.fuente), &["comparacion.json", "comparacion/"])?,
             );
             let (fuente, miembros) = escribir_fuente(&c.fuente, "comparacion")?;
             let datos = DatosComparado {
@@ -635,6 +651,10 @@ fn leer_fuente(m: &mut BTreeMap<String, Vec<u8>>, d: DatosFuente, carpeta: &str)
     let original = sacar(m, &format!("{carpeta}/{}/original", d.sha256))?;
     let bloque = sacar(m, &format!("{carpeta}/{}/puntos.bin", d.sha256))?;
     let fichas: Vec<(usize, String, String)> = sacar_json(m, &format!("{carpeta}/{}/fichas.json", d.sha256))?;
+    let caras: Vec<[usize; 3]> = match d.caras {
+        Some(_) => sacar_json(m, &format!("{carpeta}/{}/caras.json", d.sha256))?,
+        None => Vec::new(),
+    };
     let n = d.puntos.cantidad;
     if huella(&original) != d.sha256
         || huella(&bloque) != d.puntos.sha256
@@ -642,6 +662,8 @@ fn leer_fuente(m: &mut BTreeMap<String, Vec<u8>>, d: DatosFuente, carpeta: &str)
         || d.puntos.columnas != ["norte", "este", "cota"]
         || n.checked_mul(24) != Some(bloque.len())
         || fichas.len() != n
+        || caras.len() != d.caras.unwrap_or(0)
+        || caras.iter().flatten().any(|i| *i >= n)
     {
         return Err(danado());
     }
@@ -684,5 +706,6 @@ fn leer_fuente(m: &mut BTreeMap<String, Vec<u8>>, d: DatosFuente, carpeta: &str)
         original,
         ajuste,
         puntos,
+        caras,
     })
 }

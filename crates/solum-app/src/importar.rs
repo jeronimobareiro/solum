@@ -152,7 +152,15 @@ impl Importar {
         let origen = origen_de(&l.puntos);
         self.puntos = l.puntos.iter().map(|p| local(p, origen)).collect();
         self.errores = l.errores.iter().cloned().collect();
-        self.usar = vec![true; self.puntos.len()];
+        self.usar = match &l.superficie {
+            // Los puntos que la superficie no usa estaban descartados en el programa de origen.
+            Some(s) => {
+                let mut v = vec![false; self.puntos.len()];
+                s.caras.iter().flatten().for_each(|i| v[*i] = true);
+                v
+            }
+            None => vec![true; self.puntos.len()],
+        };
         self.atipicos = atipicos(&self.puntos);
         let grupos = repetidos(&self.puntos, TOLERANCIA);
         self.lugares_repetidos = grupos.len();
@@ -173,6 +181,11 @@ impl Importar {
             original: self.original.clone(),
             ajuste: (!self.es_xml).then(|| self.ajuste.clone()),
             puntos: self.lectura.puntos.clone(),
+            caras: self
+                .lectura
+                .superficie
+                .as_ref()
+                .map_or_else(Vec::new, |s| s.caras.clone()),
         };
         let excluidos = (0..self.puntos.len()).filter(|i| !self.usar[*i]).collect();
         if self.comparar {
@@ -468,6 +481,19 @@ impl Importar {
                     }
                     self.leer();
                 }
+                ui.add_space(8.0);
+            }
+            if let Some(s) = &self.lectura.superficie {
+                let n = |v: usize| num(v as f64, 0);
+                let mut texto = format!(
+                    "Trae la superficie «{}» con {} triángulos: se usa tal cual.",
+                    s.nombre,
+                    n(s.caras.len())
+                );
+                if s.otras > 0 {
+                    texto += &format!(" Hay {} más en el archivo, que no se leen.", n(s.otras));
+                }
+                aviso(ui, t, &texto);
                 ui.add_space(8.0);
             }
             if !self.atipicos.is_empty() {

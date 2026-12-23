@@ -66,6 +66,8 @@ version = "0.0.0"
 dependencies = [
  "anahi-formato",
  "anahi-geom",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -2548,6 +2550,16 @@ dependencies = [
  "eframe",
  "egui_extras",
  "rfd",
+ "serde_json",
+]
+
+[[package]]
+name = "solum-consola"
+version = "0.0.0"
+dependencies = [
+ "anahi-formato",
+ "anahi-proyecto",
+ "serde_json",
 ]
 
 [[package]]

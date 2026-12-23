@@ -11,8 +11,10 @@ use anahi_geom::{
     control, cruce_propio, explanar, se_superponen, unificar,
 };
 
+pub mod fecha;
 pub mod historial;
 pub mod numeros;
+pub mod salidas;
 
 use numeros::num;
 
@@ -249,6 +251,7 @@ impl Proyecto {
         let fuente = Fuente {
             archivo: EJEMPLO.to_owned(),
             puntos: texto::leer(&csv, &ajuste)?.puntos,
+            caras: Vec::new(),
             ajuste: Some(ajuste),
             original: csv.into_bytes(),
         };
@@ -501,12 +504,16 @@ impl Proyecto {
         if tin.caras.is_empty() {
             return Err("Todos los puntos están sobre una misma recta: no forman una superficie.".to_owned());
         }
+        if !fuente.caras.is_empty() {
+            tin.respetar(&en_planta(&fuente, &puntos)).map_err(|e| e.to_string())?;
+        }
         tin.recortar(contornos, huecos).map_err(|e| e.to_string())?;
         if tin.caras.is_empty() {
             return Err("Así no queda nada de terreno: revisá el contorno y los huecos.".to_owned());
         }
-        let lado = lado_propuesto(&tin);
-        tin.limitar(Some(lado));
+        // Una superficie que vino hecha ya dice hasta dónde llega.
+        let lado = fuente.caras.is_empty().then(|| lado_propuesto(&tin));
+        tin.limitar(lado);
         let caja = |eje: fn(&Punto) -> f64| {
             tin.vertices
                 .iter()
@@ -537,7 +544,7 @@ impl Proyecto {
             cruces,
             tin,
             resumen: Estadisticas::default(),
-            lado_maximo: Some(lado),
+            lado_maximo: lado,
             curvas: Vec::new(),
             equidistancia,
             cota_min,
@@ -586,8 +593,13 @@ impl Proyecto {
         if tin.caras.is_empty() {
             return Err("Con esos puntos no se forma una superficie.".to_owned());
         }
-        let lado = lado_propuesto(&tin);
-        tin.limitar(Some(lado));
+        if c.fuente.caras.is_empty() {
+            let lado = lado_propuesto(&tin);
+            tin.limitar(Some(lado));
+        } else {
+            let todos: Vec<Punto> = c.fuente.puntos.iter().map(|p| local(p, self.origen)).collect();
+            tin.respetar(&en_planta(&c.fuente, &todos)).map_err(|e| e.to_string())?;
+        }
         Ok(tin)
     }
 
@@ -845,6 +857,12 @@ impl Proyecto {
     }
 }
 
+/// Triángulos de la fuente, en coordenadas locales.
+fn en_planta(f: &Fuente, puntos: &[Punto]) -> Vec<[[f64; 2]; 3]> {
+    let caras = f.caras.iter();
+    caras.map(|c| c.map(|i| [puntos[i].x, puntos[i].y])).collect()
+}
+
 /// Cuatro lados típicos, redondeados a 5 m: deja pasar los huecos normales y corta los
 /// entrantes del borde.
 pub fn lado_propuesto(tin: &Tin) -> f64 {
@@ -965,6 +983,7 @@ mod pruebas {
             original: Vec::new(),
             ajuste: None,
             puntos,
+            caras: Vec::new(),
         };
         Proyecto::importado(fuente, Vec::new(), Repetidos::Promedio, "")
     }

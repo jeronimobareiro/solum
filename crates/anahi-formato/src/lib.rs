@@ -26,6 +26,17 @@ pub struct Lectura {
     pub puntos: Vec<PuntoLeido>,
     /// Línea y motivo de cada fila que no se pudo leer. Nunca se saltea una sin decirlo.
     pub errores: Vec<(usize, String)>,
+    /// Triángulos, si el archivo trae una superficie ya hecha.
+    pub superficie: Option<Triangulos>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Triangulos {
+    pub nombre: String,
+    /// Tres lugares en la lista de puntos.
+    pub caras: Vec<[usize; 3]>,
+    /// Superficies del archivo que no se leyeron: se toma la primera.
+    pub otras: usize,
 }
 
 /// Texto de un archivo en UTF-8, UTF-16 con marca o Windows-1252, que es lo que usan los equipos.

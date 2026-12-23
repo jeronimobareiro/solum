@@ -49,6 +49,8 @@ pub struct Tin {
     /// Triángulos que forman la superficie, sin los que quitó [`Tin::limitar`].
     pub caras: Vec<[usize; 3]>,
     quitadas: BTreeSet<usize>,
+    /// Caras de la malla fuera de una superficie que vino con sus triángulos.
+    ajenas: BTreeSet<usize>,
     /// Lados con una sola cara.
     borde: HashSet<(usize, usize)>,
 }
@@ -85,10 +87,50 @@ impl Tin {
             vertices: Vec::new(),
             caras: Vec::new(),
             quitadas: BTreeSet::new(),
+            ajenas: BTreeSet::new(),
             borde: HashSet::new(),
         };
         tin.recortar(Vec::new(), Vec::new())?;
         Ok((tin, cruces))
+    }
+
+    /// Usa los triángulos de una superficie ya hecha, donde los puntos y las breaklines lo permitan.
+    ///
+    /// Los lados se fijan en la malla y lo que esa superficie no cubría queda afuera. Si después se
+    /// quita un punto, su hueco se cierra con los vecinos.
+    pub fn respetar(&mut self, caras: &[[[f64; 2]; 3]]) -> Result<(), InsertionError> {
+        let mut cerca = FixedVertexHandle::from_index(0);
+        let mut nudo = |m: &Malla, p: [f64; 2]| match m.locate_with_hint(Point2::new(p[0], p[1]), cerca) {
+            PositionInTriangulation::OnVertex(v) => {
+                cerca = v;
+                Some(v)
+            }
+            _ => None,
+        };
+        for c in caras {
+            let v = c.map(|p| nudo(&self.malla, p));
+            for k in 0..3 {
+                if let (Some(a), Some(b)) = (v[k], v[(k + 1) % 3])
+                    && a != b
+                    && self.malla.can_add_constraint(a, b)
+                {
+                    self.malla.add_constraint(a, b);
+                }
+            }
+        }
+        let cajas: Vec<[f64; 4]> = caras.iter().map(|c| recortes::caja(c)).collect();
+        let casillas = recortes::Casillas::nuevas(&cajas);
+        self.ajenas = self
+            .malla
+            .inner_faces()
+            .filter(|f| {
+                let c = f.center();
+                let c = [c.x, c.y];
+                !casillas.cerca(&[c[0], c[1], c[0], c[1]]).any(|i| dentro(&caras[i], c))
+            })
+            .map(|f| f.fix().index())
+            .collect();
+        self.recortar(Vec::new(), Vec::new())
     }
 
     /// Deja la superficie dentro de los contornos y fuera de los huecos, sin cambiarle la forma.
@@ -125,7 +167,7 @@ impl Tin {
             .map(|f| (f.fix().index(), f.vertices().map(|v| v.index())))
             .collect();
         let par = |a: usize, b: usize| (a.min(b), a.max(b));
-        let mut quitada = vec![false; caras.len()];
+        let mut quitada: Vec<bool> = caras.iter().map(|(i, _)| self.ajenas.contains(i)).collect();
         if let Some(lado) = lado {
             let fijas: BTreeSet<_> = self
                 .malla
@@ -144,7 +186,8 @@ impl Tin {
                 let [p, q] = [a, b].map(|i| self.malla.vertex(FixedVertexHandle::from_index(i)).position());
                 (p.x - q.x).hypot(p.y - q.y) > lado && !fijas.contains(&(a, b))
             };
-            let mut borde: Vec<_> = vecinas.iter().filter(|(_, v)| v.len() == 1).map(|(l, _)| *l).collect();
+            let queda = |v: &[usize]| v.iter().filter(|i| !quitada[**i]).count();
+            let mut borde: Vec<_> = vecinas.iter().filter(|(_, v)| queda(v) == 1).map(|(l, _)| *l).collect();
             while let Some(l) = borde.pop() {
                 let Some(i) = vecinas[&l].iter().copied().find(|i| !quitada[*i]).filter(|_| sale(l)) else {
                     continue;
