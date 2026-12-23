@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Lo que Solum calcula, repartido en capas con nombres fijos.
+
+use crate::Coordenada;
+use crate::escribir::Dibujo;
+
+pub const CURVAS: &str = "SOLUM-CURVAS";
+pub const CURVAS_MAESTRAS: &str = "SOLUM-CURVAS-MAESTRAS";
+pub const CURVAS_COTA: &str = "SOLUM-CURVAS-COTA";
+pub const TRIANGULOS: &str = "SOLUM-TRIANGULOS";
+pub const PLATAFORMAS: &str = "SOLUM-PLATAFORMAS";
+pub const PIE_CORTE: &str = "SOLUM-PIE-CORTE";
+pub const PIE_RELLENO: &str = "SOLUM-PIE-RELLENO";
+pub const BREAKLINES: &str = "SOLUM-BREAKLINES";
+pub const CONTORNOS: &str = "SOLUM-CONTORNOS";
+pub const HUECOS: &str = "SOLUM-HUECOS";
+pub const PUNTOS: &str = "SOLUM-PUNTOS";
+pub const PUNTOS_NOMBRE: &str = "SOLUM-PUNTOS-NOMBRE";
+pub const PUNTOS_COTA: &str = "SOLUM-PUNTOS-COTA";
+pub const PUNTOS_CODIGO: &str = "SOLUM-PUNTOS-CODIGO";
+
+// Los de la ventana de Solum en tema claro, que se distinguen también sobre fondo negro.
+const MAESTRA: [u8; 3] = [0xB4, 0x53, 0x2F];
+const GRIS: [u8; 3] = [0x8C; 3];
+
+/// Curva de nivel: todos los tramos que tiene una misma cota.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Curva {
+    pub maestra: bool,
+    pub tramos: Vec<Vec<Coordenada>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Punto {
+    pub lugar: Coordenada,
+    pub nombre: String,
+    pub codigo: String,
+}
+
+/// Todo lo que se puede exportar. Lo que queda vacío no crea su capa.
+#[derive(Clone, Debug, Default)]
+pub struct Obra {
+    pub curvas: Vec<Curva>,
+    pub triangulos: Vec<[Coordenada; 3]>,
+    /// Borde de cada plataforma; se cierra solo.
+    pub plataformas: Vec<Vec<Coordenada>>,
+    /// Tramos del pie de talud, separados en corte y relleno. Van abiertos: si un tramo
+    /// no llega a cerrar contra el terreno, el dibujo no tiene que taparlo.
+    pub pie_corte: Vec<Vec<Coordenada>>,
+    pub pie_relleno: Vec<Vec<Coordenada>>,
+    pub breaklines: Vec<Vec<Coordenada>>,
+    /// Polígonos que se cierran solos.
+    pub contornos: Vec<Vec<Coordenada>>,
+    pub huecos: Vec<Vec<Coordenada>>,
+    pub puntos: Vec<Punto>,
+    /// Altura de los textos, en metros. Cero o menos exporta sin textos.
+    pub altura_texto: f64,
+}
+
+/// Con coma y sin ceros de más: 102,5. Tres decimales, que es el milímetro.
+fn cota_escrita(z: f64) -> String {
+    let s = format!("{z:.3}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s == "-0" { "0" } else { s }.replace('.', ",")
+}
+
+/// Sin el último punto, si solo repite al primero para cerrar.
+fn sin_repetir(l: &[Coordenada]) -> &[Coordenada] {
+    match l {
+        [a, resto @ .., b] if resto.len() >= 2 && a == b => &l[..l.len() - 1],
+        _ => l,
+    }
+}
+
+impl Obra {
+    pub fn dibujo(&self) -> Result<Dibujo, String> {
+        let mut d = Dibujo::default();
+        let con_textos = self.altura_texto > 0.0;
+        for c in &self.curvas {
+            let (nombre, color) = if c.maestra {
+                (CURVAS_MAESTRAS, MAESTRA)
+            } else {
+                (CURVAS, [0xD9, 0x9A, 0x80])
+            };
+            for tramo in &c.tramos {
+                // Una curva que vuelve a su comienzo es cerrada.
+                let puntos = sin_repetir(tramo);
+                let cerrada = puntos.len() < tramo.len();
+                let medio = puntos.get(puntos.len() / 2).copied();
+                let capa = d.capa(nombre, color)?;
+                d.polilinea(capa, puntos.to_vec(), cerrada);
+                if let Some(p) = medio.filter(|_| c.maestra && con_textos) {
+                    let capa = d.capa(CURVAS_COTA, MAESTRA)?;
+                    d.texto(capa, p, self.altura_texto, &cota_escrita(p.cota));
+                }
+            }
+        }
+        for t in &self.triangulos {
+            let capa = d.capa(TRIANGULOS, GRIS)?;
+            d.cara(capa, *t);
+        }
+        for (lineas, nombre, color, cerrada) in [
+            (&self.plataformas, PLATAFORMAS, [0xC2, 0x59, 0x34], true),
+            (&self.pie_corte, PIE_CORTE, [0xC0, 0x39, 0x2B], false),
+            (&self.pie_relleno, PIE_RELLENO, [0x26, 0x79, 0x9E], false),
+            (&self.breaklines, BREAKLINES, [0x4C, 0xA0, 0x5C], false),
+            (&self.contornos, CONTORNOS, [0xA0, 0x60, 0xC0], true),
+            (&self.huecos, HUECOS, [0xC0, 0x50, 0x90], true),
+        ] {
+            for l in lineas {
+                let capa = d.capa(nombre, color)?;
+                let puntos = if cerrada { sin_repetir(l) } else { l };
+                d.polilinea(capa, puntos.to_vec(), cerrada);
+            }
+        }
+        for p in &self.puntos {
+            let capa = d.capa(PUNTOS, GRIS)?;
+            d.punto(capa, p.lugar);
+            if !con_textos {
+                continue;
+            }
+            // Nombre, cota y código en tres renglones a la derecha del punto.
+            let cota = cota_escrita(p.lugar.cota);
+            for (renglon, nombre, texto) in [
+                (0.5, PUNTOS_NOMBRE, &p.nombre),
+                (-0.8, PUNTOS_COTA, &cota),
+                (-2.1, PUNTOS_CODIGO, &p.codigo),
+            ] {
+                if texto.trim().is_empty() {
+                    continue;
+                }
+                let h = self.altura_texto;
+                let lugar = Coordenada::nueva(p.lugar.norte + renglon * h, p.lugar.este + 0.7 * h, p.lugar.cota);
+                let capa = d.capa(nombre, GRIS)?;
+                d.texto(capa, lugar, h, texto);
+            }
+        }
+        Ok(d)
+    }
+}
