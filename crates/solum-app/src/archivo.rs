@@ -165,6 +165,7 @@ mod pruebas {
             plataformas: Vec::new(),
             factores: Default::default(),
             comparado: None,
+            sistema: String::new(),
         }
     }
 

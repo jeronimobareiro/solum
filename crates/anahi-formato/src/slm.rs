@@ -23,21 +23,35 @@ const ESQUEMA: u32 = 1;
 /// Módulos que esta versión entiende y hasta qué versión de cada uno.
 const PROPIOS: [(&str, u32); 5] = [
     ("proyecto", 1),
-    ("fuentes", 2),
+    ("fuentes", 3),
     ("terreno", 1),
     ("explanacion", 2),
-    ("comparacion", 2),
+    ("comparacion", 3),
 ];
 /// Tope de lo que se descomprime: un archivo hostil de pocos KB puede declarar terabytes.
 const TOPE: u64 = 1 << 30;
+
+/// De qué clase de archivo salió una fuente.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Origen {
+    Texto(Ajuste),
+    LandXml,
+    Dxf,
+    /// Ángulos y distancias de una estación total.
+    Medicion,
+    /// Nube de puntos aligerada. El original no se guarda, porque puede pesar gigabytes: en su lugar va
+    /// una ficha en JSON.
+    Nube,
+}
 
 /// Archivo importado, con sus bytes y lo que se leyó de él.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fuente {
     pub archivo: String,
     pub original: Vec<u8>,
-    /// `None` si es un LandXML.
-    pub ajuste: Option<Ajuste>,
+    pub origen: Origen,
+    /// Sistema en que venía, si los puntos se convirtieron al del proyecto.
+    pub sistema_original: Option<String>,
     pub puntos: Vec<PuntoLeido>,
     /// Triángulos, si el archivo trae una superficie ya hecha.
     pub caras: Vec<[usize; 3]>,
@@ -207,6 +221,9 @@ struct DatosFuente {
     /// Cantidad de triángulos en `caras.json`. Desde la versión 2.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     caras: Option<usize>,
+    /// Desde la versión 3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sistema_original: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -226,6 +243,10 @@ enum LecturaDe {
         columnas: String,
     },
     Landxml,
+    // Desde la versión 3.
+    Dxf,
+    Medicion,
+    Nube,
 }
 
 /// Bloque binario: columnas seguidas, en little-endian.
@@ -295,14 +316,17 @@ fn escribir_fuente(f: &Fuente, carpeta: &str) -> Result<(DatosFuente, Vec<Miembr
     let datos = DatosFuente {
         sha256: id.clone(),
         archivo: f.archivo.clone(),
-        lectura: match &f.ajuste {
-            Some(a) => LecturaDe::Texto {
+        lectura: match &f.origen {
+            Origen::Texto(a) => LecturaDe::Texto {
                 separador: a.separador.clave().to_owned(),
                 decimal_coma: a.decimal_coma,
                 encabezado: a.encabezado,
                 columnas: columnas_a_letras(&a.columnas),
             },
-            None => LecturaDe::Landxml,
+            Origen::LandXml => LecturaDe::Landxml,
+            Origen::Dxf => LecturaDe::Dxf,
+            Origen::Medicion => LecturaDe::Medicion,
+            Origen::Nube => LecturaDe::Nube,
         },
         puntos: Bloque {
             tipo: "f64".to_owned(),
@@ -311,6 +335,7 @@ fn escribir_fuente(f: &Fuente, carpeta: &str) -> Result<(DatosFuente, Vec<Miembr
             sha256: huella(&puntos),
         },
         caras: (!f.caras.is_empty()).then_some(f.caras.len()),
+        sistema_original: f.sistema_original.clone(),
     };
     let mut miembros = vec![
         (format!("{carpeta}/{id}/original"), f.original.clone()),
@@ -367,13 +392,16 @@ pub fn escribir(d: &Documento) -> Result<Vec<u8>, String> {
         })
         .map_err(|e| error(&e))
     };
-    // Una versión anterior abre lo que no trae triángulos.
-    let con_caras = |f: &Fuente| if f.caras.is_empty() { 1 } else { 2 };
+    // Una versión anterior de Solum abre lo que no usa nada nuevo.
+    let version = |f: &Fuente| match f.origen {
+        Origen::Texto(_) | Origen::LandXml if f.sistema_original.is_none() => 1 + u32::from(!f.caras.is_empty()),
+        _ => 3,
+    };
     let mut modulos = d.ajeno.modulos.clone();
     modulos.insert("proyecto".to_owned(), modulo(1, &["proyecto.json"])?);
     modulos.insert(
         "fuentes".to_owned(),
-        modulo(con_caras(&d.fuente), &["fuentes.json", "fuentes/"])?,
+        modulo(version(&d.fuente), &["fuentes.json", "fuentes/"])?,
     );
     modulos.insert("terreno".to_owned(), modulo(1, &["terreno.json"])?);
     modulos.insert("explanacion".to_owned(), modulo(2, &["explanacion.json"])?);
@@ -381,7 +409,7 @@ pub fn escribir(d: &Documento) -> Result<Vec<u8>, String> {
         Some(c) => {
             modulos.insert(
                 "comparacion".to_owned(),
-                modulo(con_caras(&c.fuente), &["comparacion.json", "comparacion/"])?,
+                modulo(version(&c.fuente), &["comparacion.json", "comparacion/"])?,
             );
             let (fuente, miembros) = escribir_fuente(&c.fuente, "comparacion")?;
             let datos = DatosComparado {
@@ -675,14 +703,17 @@ fn leer_fuente(m: &mut BTreeMap<String, Vec<u8>>, d: DatosFuente, carpeta: &str)
     if numeros.iter().any(|v| !v.is_finite()) {
         return Err(danado());
     }
-    let ajuste = match d.lectura {
-        LecturaDe::Landxml => None,
+    let origen = match d.lectura {
+        LecturaDe::Landxml => Origen::LandXml,
+        LecturaDe::Dxf => Origen::Dxf,
+        LecturaDe::Medicion => Origen::Medicion,
+        LecturaDe::Nube => Origen::Nube,
         LecturaDe::Texto {
             separador,
             decimal_coma,
             encabezado,
             columnas,
-        } => Some(Ajuste {
+        } => Origen::Texto(Ajuste {
             separador: Separador::de_clave(&separador).ok_or_else(danado)?,
             decimal_coma,
             encabezado,
@@ -704,7 +735,8 @@ fn leer_fuente(m: &mut BTreeMap<String, Vec<u8>>, d: DatosFuente, carpeta: &str)
     Ok(Fuente {
         archivo: d.archivo,
         original,
-        ajuste,
+        origen,
+        sistema_original: d.sistema_original,
         puntos,
         caras,
     })

@@ -14,6 +14,8 @@ pub enum Uso {
     Contorno,
     Hueco,
     Puntos,
+    /// Caras 3D de una superficie ya hecha.
+    Triangulos,
 }
 
 /// Datos de una superficie, en coordenadas absolutas.
@@ -26,6 +28,7 @@ pub struct Terreno {
     /// Polígonos que se cierran solos.
     pub contornos: Vec<Vec<Coordenada>>,
     pub huecos: Vec<Vec<Coordenada>>,
+    pub caras: Vec<[Coordenada; 3]>,
     /// Línea del archivo y qué se dejó afuera o se cambió.
     pub avisos: Vec<(usize, String)>,
 }
@@ -46,6 +49,8 @@ pub fn proponer(capa: &str) -> Uso {
         Uso::Curvas
     } else if tiene(&["CONTORNO", "BOUNDARY", "LIMITE", "LÍMITE", "PERIMETRO", "PERÍMETRO"]) {
         Uso::Contorno
+    } else if tiene(&["TRIANG", "SUPERFICIE", "SURFACE", "3DFACE"]) {
+        Uso::Triangulos
     } else if tiene(&["PUNTO", "POINT", "PTO"]) {
         Uso::Puntos
     } else {
@@ -99,8 +104,9 @@ pub fn reunir(lectura: &Lectura, uso: impl Fn(&str) -> Uso) -> Terreno {
                 }
                 .push(puntos);
             }
-            Uso::Puntos => {
-                let aviso = format!("La capa «{}» se usa para puntos y esta línea quedó afuera.", l.capa);
+            Uso::Puntos | Uso::Triangulos => {
+                let para = if u == Uso::Puntos { "puntos" } else { "triángulos" };
+                let aviso = format!("La capa «{}» se usa para {para} y esta línea quedó afuera.", l.capa);
                 t.avisos.push((l.linea, aviso));
             }
         }
@@ -110,6 +116,10 @@ pub fn reunir(lectura: &Lectura, uso: impl Fn(&str) -> Uso) -> Terreno {
         t.puntos.push(p.lugar);
     }
     for c in lectura.caras.iter().filter(|c| uso(&c.capa) != Uso::Ignorar) {
+        if uso(&c.capa) == Uso::Triangulos {
+            t.caras.push(c.vertices);
+            continue;
+        }
         let aviso = format!("Un triángulo de la capa «{}» quedó afuera: no es una línea.", c.capa);
         t.avisos.push((c.linea, aviso));
     }

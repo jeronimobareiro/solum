@@ -133,6 +133,9 @@ pub fn describir(a: &Estado, b: &Estado) -> String {
             )
         };
     }
+    if a.sistema != b.sistema {
+        return format!("Coordenadas en {}", b.sistema);
+    }
     if a.factores != b.factores {
         let f = b.factores;
         return format!(
@@ -171,6 +174,7 @@ mod pruebas {
             plataformas: Vec::new(),
             factores: Default::default(),
             comparado: None,
+            sistema: String::new(),
         }
     }
 

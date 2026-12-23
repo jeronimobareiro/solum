@@ -5,8 +5,8 @@
 use std::io::{Cursor, Read, Write};
 
 use anahi_formato::slm::{
-    Ajeno, Clase, Comparado, Documento, Factores, Fuente, Linea, Plataforma, Superficie, Vertice, abrir, escribir,
-    guardar, leer,
+    Ajeno, Clase, Comparado, Documento, Factores, Fuente, Linea, Origen, Plataforma, Superficie, Vertice, abrir,
+    escribir, guardar, leer,
 };
 use anahi_formato::texto;
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
@@ -36,7 +36,8 @@ fn documento() -> Documento {
             original: t.as_bytes().to_vec(),
             caras: Vec::new(),
             puntos: texto::leer(t, &ajuste).unwrap().puntos,
-            ajuste: Some(ajuste),
+            origen: Origen::Texto(ajuste),
+            sistema_original: None,
         },
         excluidos: vec![1],
         lineas: vec![
@@ -275,6 +276,8 @@ fn guarda_el_levantamiento_con_que_se_compara() {
     d.comparado = Some(Comparado {
         fuente: Fuente {
             caras: vec![[0, 1, 2]],
+            origen: Origen::Dxf,
+            sistema_original: Some("SIRGAS 2000 / UTM 20S".to_owned()),
             ..d.fuente.clone()
         },
         excluidos: vec![1],

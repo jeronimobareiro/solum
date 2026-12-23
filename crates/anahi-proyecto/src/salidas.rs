@@ -4,12 +4,15 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
+use anahi_dxf::{Coordenada, obra};
 use anahi_formato::landxml;
+use anahi_formato::slm::Clase;
 use anahi_geom::{Punto, Volumen};
 use serde::Serialize;
 
 use crate::Proyecto;
 use crate::numeros::num;
+use crate::sistema::Cuadricula;
 
 /// Todos los números de un proyecto, con sus cifras completas. Es lo que imprime la consola y de
 /// donde sale la memoria.
@@ -17,6 +20,8 @@ use crate::numeros::num;
 pub struct Resultados {
     pub proyecto: String,
     pub sistema: String,
+    /// De la cuadrícula al terreno. `None` si el sistema no es UTM.
+    pub cuadricula: Option<Cuadricula>,
     pub version_solum: &'static str,
     pub fuente: Fuente,
     pub parametros: Parametros,
@@ -32,6 +37,8 @@ pub struct Resultados {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Fuente {
     pub archivo: String,
+    /// Sistema en que venía, si se convirtió.
+    pub sistema_original: Option<String>,
     pub puntos: usize,
     /// Nombre de cada punto que no se usa.
     pub excluidos: Vec<String>,
@@ -119,9 +126,11 @@ impl Proyecto {
         Resultados {
             proyecto: self.nombre.clone(),
             sistema: self.sistema.clone(),
+            cuadricula: self.cuadricula(),
             version_solum: env!("CARGO_PKG_VERSION"),
             fuente: Fuente {
                 archivo: self.fuente.archivo.clone(),
+                sistema_original: self.fuente.sistema_original.clone(),
                 puntos: self.puntos.len(),
                 excluidos: self
                     .excluidos
@@ -213,6 +222,75 @@ impl Proyecto {
             }
         }
         v
+    }
+
+    /// Curvas, triángulos, plataformas, taludes, líneas y puntos, por capas y en coordenadas del sistema.
+    pub fn dxf(&self) -> Result<Vec<u8>, String> {
+        let en = |x: f64, y: f64, z: f64| Coordenada::nueva(self.origen[1] + y, self.origen[0] + x, z);
+        let punto = |p: &Punto| en(p.x, p.y, p.z);
+        let de = |clase: Clase| {
+            (self.lineas.iter().zip(&self.trazos))
+                .filter(move |(l, _)| l.clase == clase)
+                .map(|(_, t)| t.iter().map(|(_, p)| punto(p)).collect::<Vec<_>>())
+                .filter(|l| l.len() > 1)
+                .collect::<Vec<_>>()
+        };
+        let pie = |corte: bool| {
+            (self.pies.iter())
+                .filter(|(_, c)| *c == corte)
+                .filter_map(|(s, _)| {
+                    let v: Vec<_> = s
+                        .iter()
+                        .filter_map(|[x, y]| Some(en(*x, *y, self.tin.cota(*x, *y)?)))
+                        .collect();
+                    (v.len() == 2).then_some(v)
+                })
+                .collect()
+        };
+        obra::Obra {
+            curvas: (self.curvas.iter())
+                .map(|c| obra::Curva {
+                    maestra: c.maestra,
+                    tramos: (c.lineas.iter())
+                        .map(|l| l.iter().map(|[x, y]| en(*x, *y, c.cota)).collect())
+                        .collect(),
+                })
+                .collect(),
+            triangulos: (self.tin.caras.iter())
+                .map(|c| c.map(|i| punto(&self.tin.vertices[i])))
+                .collect(),
+            plataformas: (self.plataformas.iter())
+                .map(|o| o.forma.vertices.iter().map(|[x, y]| en(*x, *y, o.forma.cota)).collect())
+                .collect(),
+            pie_corte: pie(true),
+            pie_relleno: pie(false),
+            breaklines: de(Clase::Breakline),
+            contornos: de(Clase::Contorno),
+            huecos: de(Clase::Hueco),
+            puntos: (self.fuente.puntos.iter().zip(&self.usado))
+                .filter(|(_, u)| **u)
+                .map(|(p, _)| obra::Punto {
+                    lugar: Coordenada::nueva(p.norte, p.este, p.cota),
+                    nombre: p.nombre.clone(),
+                    codigo: p.codigo.clone(),
+                })
+                .collect(),
+            altura_texto: self.altura_de_texto(),
+        }
+        .dibujo()?
+        .a_dxf()
+    }
+
+    /// Un tercio de la separación típica entre puntos: así los nombres no se pisan.
+    fn altura_de_texto(&self) -> f64 {
+        let n = self.usado.iter().filter(|u| **u).count().max(1);
+        let h = (self.resumen.area / n as f64).sqrt() / 3.0;
+        // En valores que alguien elegiría a mano.
+        [0.1, 0.2, 0.5, 1.0, 2.0, 5.0]
+            .into_iter()
+            .rev()
+            .find(|v| *v <= h)
+            .unwrap_or(0.1)
     }
 
     /// Puntos en uso, separados por comas y con punto decimal, sin redondear.
@@ -388,11 +466,12 @@ mod pruebas {
         let fuente = slm::Fuente {
             archivo: "vuelta.xml".to_owned(),
             original: t.into_bytes(),
-            ajuste: None,
+            origen: slm::Origen::LandXml,
+            sistema_original: None,
             puntos: l.puntos,
             caras: s.caras,
         };
-        let mut q = Proyecto::importado(fuente, Vec::new(), Repetidos::Promedio, "UTM 21S").unwrap();
+        let mut q = Proyecto::importado(fuente, Vec::new(), Vec::new(), Repetidos::Promedio, "UTM 21S").unwrap();
         assert_eq!(q.tin.caras.len(), p.tin.caras.len());
         assert!((q.resumen.area - p.resumen.area).abs() < 1e-6);
         assert!((q.resumen.area_real - p.resumen.area_real).abs() < 1e-6);

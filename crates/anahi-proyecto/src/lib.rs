@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use anahi_formato::slm::{self, Ajeno, Clase, Documento, Factores, Fuente, Linea, Vertice};
+use anahi_formato::slm::{self, Ajeno, Clase, Documento, Factores, Fuente, Linea, Origen, Vertice};
 use anahi_formato::{PuntoLeido, texto};
 use anahi_geom::{
     Comparacion, Cruce, Estadisticas, Explanacion, Plataforma, Punto, Repetidos, Suelo, Talud, Tin, Volumen, comparar,
@@ -13,8 +13,10 @@ use anahi_geom::{
 
 pub mod fecha;
 pub mod historial;
+pub mod importacion;
 pub mod numeros;
 pub mod salidas;
+pub mod sistema;
 
 use numeros::num;
 
@@ -86,6 +88,8 @@ pub struct Estado {
     pub plataformas: Vec<Obra>,
     pub factores: Factores,
     pub comparado: Option<Comparado>,
+    /// Nombre del sistema de coordenadas. Cambiarlo no mueve nada.
+    pub sistema: String,
 }
 
 /// Nombre de la fuente generada: así un ejemplo guardado sigue diciendo que no es real.
@@ -252,7 +256,8 @@ impl Proyecto {
             archivo: EJEMPLO.to_owned(),
             puntos: texto::leer(&csv, &ajuste)?.puntos,
             caras: Vec::new(),
-            ajuste: Some(ajuste),
+            origen: Origen::Texto(ajuste),
+            sistema_original: None,
             original: csv.into_bytes(),
         };
         let mut p = Self::armar(Arc::new(fuente), Vec::new(), lineas, Repetidos::Promedio)?;
@@ -276,10 +281,11 @@ impl Proyecto {
     pub fn importado(
         fuente: Fuente,
         excluidos: Vec<usize>,
+        lineas: Vec<Linea>,
         repetidos: Repetidos,
         sistema: &str,
     ) -> Result<Self, String> {
-        let mut p = Self::armar(Arc::new(fuente), excluidos, Vec::new(), repetidos)?;
+        let mut p = Self::armar(Arc::new(fuente), excluidos, lineas, repetidos)?;
         sistema.clone_into(&mut p.sistema);
         p.limitar();
         Ok(p)
@@ -291,7 +297,6 @@ impl Proyecto {
             .ok_or_else(|| format!("Regla de puntos repetidos desconocida: «{}».", d.superficie.duplicados))?;
         let mut p = Self::armar(Arc::new(d.fuente), d.excluidos, d.lineas, repetidos)?;
         nombre.clone_into(&mut p.nombre);
-        p.sistema = d.sistema;
         p.ajeno = d.ajeno;
         let plataformas: Vec<Obra> = d
             .plataformas
@@ -340,6 +345,7 @@ impl Proyecto {
             plataformas,
             factores: d.factores,
             comparado,
+            sistema: d.sistema,
         })?;
         Ok(p)
     }
@@ -390,6 +396,7 @@ impl Proyecto {
             plataformas: self.plataformas.clone(),
             factores: self.factores,
             comparado: self.comparado.clone(),
+            sistema: self.sistema.clone(),
         }
     }
 
@@ -413,10 +420,10 @@ impl Proyecto {
             };
             let anterior = std::mem::replace(self, nuevo);
             self.nombre = anterior.nombre;
-            self.sistema = anterior.sistema;
             self.ajeno = anterior.ajeno;
             self.version = anterior.version;
         }
+        self.sistema = e.sistema;
         self.equidistancia = e.equidistancia;
         self.lado_maximo = e.lado_maximo;
         self.plataformas = e.plataformas;
@@ -981,11 +988,12 @@ mod pruebas {
         let fuente = Fuente {
             archivo: "prueba.csv".to_owned(),
             original: Vec::new(),
-            ajuste: None,
+            origen: Origen::LandXml,
+            sistema_original: None,
             puntos,
             caras: Vec::new(),
         };
-        Proyecto::importado(fuente, Vec::new(), Repetidos::Promedio, "")
+        Proyecto::importado(fuente, Vec::new(), Vec::new(), Repetidos::Promedio, "")
     }
 
     /// Las del ejemplo, una breakline por puntos, un contorno y un hueco.

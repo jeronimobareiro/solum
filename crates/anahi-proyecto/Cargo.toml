@@ -9,8 +9,11 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+anahi-coord = { path = "../anahi-coord" }
+anahi-dxf = { path = "../anahi-dxf" }
 anahi-formato = { path = "../anahi-formato" }
 anahi-geom = { path = "../anahi-geom" }
+anahi-nube = { path = "../anahi-nube" }
 serde = { version = "1.0.230", features = ["derive"] }
 
 [dev-dependencies]

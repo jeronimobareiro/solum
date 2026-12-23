@@ -88,8 +88,11 @@ dependencies = [
 name = "anahi-proyecto"
 version = "0.0.0"
 dependencies = [
+ "anahi-coord",
+ "anahi-dxf",
  "anahi-formato",
  "anahi-geom",
+ "anahi-nube",
  "serde",
  "serde_json",
 ]
