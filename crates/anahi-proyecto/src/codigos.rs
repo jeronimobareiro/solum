@@ -9,7 +9,7 @@ use crate::Proyecto;
 impl Proyecto {
     /// Los puntos en uso, en el orden del archivo, y su lugar en la fuente.
     fn codificados(&self) -> (Vec<usize>, Vec<Punto<'_>>) {
-        (self.fuente.puntos.iter().enumerate())
+        (self.fichas.iter().enumerate())
             .filter(|(i, _)| self.usado[*i])
             .map(|(i, p)| {
                 (
@@ -98,7 +98,7 @@ mod pruebas {
             original: Vec::new(),
             origen: Origen::LandXml,
             sistema_original: None,
-            puntos,
+            puntos: puntos.into(),
             caras: Vec::new(),
         };
         let mut p = Proyecto::importado(fuente, vec![2], Vec::new(), Repetidos::Promedio, "").unwrap();

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Pasos de un proyecto: se puede volver a cualquiera y se ve qué se hizo en cada uno.
 
-use anahi_formato::slm::Clase;
+use anahi_formato::slm::{Clase, Edicion};
 
 use crate::Estado;
 use crate::numeros::{corto, num};
@@ -87,6 +87,9 @@ pub fn describir(a: &Estado, b: &Estado) -> String {
             std::cmp::Ordering::Equal => "Cambiar los puntos en uso".to_owned(),
         };
     }
+    if a.edicion != b.edicion {
+        return edicion(&a.edicion, &b.edicion);
+    }
     if a.lineas != b.lineas {
         let nombre = |c: Clase| match c {
             Clase::Breakline => "una breakline",
@@ -162,6 +165,40 @@ pub fn describir(a: &Estado, b: &Estado) -> String {
     }
 }
 
+fn edicion(a: &Edicion, b: &Edicion) -> String {
+    let cuantos = |n: usize, uno: &str, varios: &str| {
+        if n == 1 {
+            uno.to_owned()
+        } else {
+            format!("{} {varios}", num(n as f64, 0))
+        }
+    };
+    if a.simplificados != b.simplificados {
+        return match b.error_simplificado {
+            Some(e) => format!("Simplificar con {} m de error", corto(e)),
+            None => "Volver a usar los puntos simplificados".to_owned(),
+        };
+    }
+    if a.desplazamiento != b.desplazamiento {
+        let d = b.desplazamiento - a.desplazamiento;
+        let verbo = if d > 0.0 { "Subir" } else { "Bajar" };
+        return format!("{verbo} el terreno {} m", num(d.abs(), 3));
+    }
+    if a.agregados.len() < b.agregados.len() {
+        let n = b.agregados.len() - a.agregados.len();
+        return format!("Agregar {}", cuantos(n, "un punto", "puntos"));
+    }
+    if a.cotas != b.cotas {
+        let n = b
+            .cotas
+            .iter()
+            .filter(|c| a.cotas.binary_search_by_key(&c.0, |c| c.0).map(|k| a.cotas[k].1) != Ok(c.1))
+            .count();
+        return format!("Cambiar {}", cuantos(n, "una cota", "cotas"));
+    }
+    "Voltear un lado".to_owned()
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod pruebas {
@@ -170,6 +207,7 @@ mod pruebas {
 
     fn e(equidistancia: f64) -> Estado {
         Estado {
+            edicion: Default::default(),
             excluidos: Vec::new(),
             lineas: Vec::new(),
             equidistancia,

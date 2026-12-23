@@ -335,7 +335,7 @@ mod pruebas {
             original: Vec::new(),
             origen: Origen::Dxf,
             sistema_original: None,
-            puntos: t.lectura.puntos,
+            puntos: t.lectura.puntos.into(),
             caras: t.lectura.superficie.map_or_else(Vec::new, |s| s.caras),
         };
         Proyecto::importado(fuente, Vec::new(), t.lineas, Repetidos::Promedio, "").unwrap()

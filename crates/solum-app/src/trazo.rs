@@ -9,6 +9,12 @@ pub enum Que {
     Plataforma,
     /// Zona para filtrar puntos: no queda en el proyecto.
     Zona,
+    /// Zona del terreno que se suaviza.
+    Suavizar,
+    /// Punto nuevo sobre el terreno, con un clic.
+    Punto,
+    /// Lado de triángulo que se voltea, con un clic.
+    Lado,
 }
 
 /// Un lugar en coordenadas locales y, si se pegó a uno, el punto del levantamiento.
@@ -32,7 +38,17 @@ impl Trazo {
     }
 
     pub fn completo(&self) -> bool {
-        self.marcas.len() >= if self.cerrado() { 3 } else { 2 }
+        let hacen_falta = match self.que {
+            Que::Punto | Que::Lado => 1,
+            _ if self.cerrado() => 3,
+            _ => 2,
+        };
+        self.marcas.len() >= hacen_falta
+    }
+
+    /// Se hace con un solo clic y la herramienta sigue lista para el próximo.
+    pub fn de_un_clic(&self) -> bool {
+        matches!(self.que, Que::Punto | Que::Lado)
     }
 
     pub fn ayuda(&self) -> &'static str {
@@ -42,6 +58,9 @@ impl Trazo {
             Que::Linea(Clase::Hueco) => "Marcá la zona sin terreno, como un edificio",
             Que::Plataforma => "Marcá los vértices de la plataforma",
             Que::Zona => "Marcá la zona de los puntos que buscás",
+            Que::Suavizar => "Marcá la zona que querés suavizar",
+            Que::Punto => "Tocá dónde va el punto nuevo",
+            Que::Lado => "Tocá el lado de triángulo que querés voltear",
         }
     }
 }

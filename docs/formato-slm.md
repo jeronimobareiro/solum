@@ -29,6 +29,7 @@ Guarda lo que la persona aportó o decidió. Los triángulos, las curvas y los v
 - Cada plataforma es un polígono: `vertices` trae norte y este de cada esquina y se cierra solo. `factores` trae `esponjamiento` (volumen suelto de cada m³ cortado) y `compactacion` (corte que pide cada m³ de relleno); los dos multiplican.
 - La versión 1 de `explanacion` guardaba rectángulos con `norte` y `este` del centro, `largo` (hacia el este) y `ancho`. Se sigue leyendo.
 - Las clases de línea que no se conocen impiden abrir.
+- `terreno.json` puede traer `edicion`, y entonces `terreno` pasa a la versión 2: `agregados` (puntos nuevos), `cotas` (lugar y cota corregida), `desplazamiento` (lo que subió cada punto de la fuente sin cota corregida), `lados` (norte y este de las puntas de cada lado de triángulo elegido a mano), `simplificados` y `error_simplificado`. Los puntos agregados se cuentan después de los de la fuente.
 - Los puntos excluidos se nombran por su lugar en la fuente. La fuente no cambia nunca.
 - Cada módulo del manifiesto declara `version`, `miembros` y `requerido`. Un módulo desconocido y no requerido se conserva al guardar. Uno requerido, o de una versión más nueva, impide abrir.
 - Una `schema_version` más nueva impide abrir.

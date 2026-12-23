@@ -297,7 +297,7 @@ impl Proyecto {
             bloques: vec![Bloque::Tabla(Tabla {
                 titulo: "Coordenadas".to_owned(),
                 columnas: columnas(["Punto", "Norte (m)", "Este (m)", "Cota (m)", "Código"]),
-                filas: (self.fuente.puntos.iter().zip(&self.usado))
+                filas: (self.fichas.iter().zip(&self.usado))
                     .filter(|(_, u)| **u)
                     .map(|(p, _)| {
                         let mut v = vec![Celda::from(p.nombre.as_str())];
@@ -416,6 +416,31 @@ fn parametros(r: &Resultados) -> Vec<Dato> {
         otro => otro,
     };
     v.push(dato("Puntos en el mismo lugar", repetidos, ""));
+    let c = &r.fuente.cambios;
+    if !c.agregados.is_empty() {
+        v.push(dato("Puntos agregados a mano", nombrar(&c.agregados), ""));
+    }
+    if !c.cotas_corregidas.is_empty() {
+        v.push(dato("Puntos con la cota corregida", nombrar(&c.cotas_corregidas), ""));
+    }
+    if c.desplazamiento_vertical != 0.0 {
+        v.push(numero(
+            "Desplazamiento vertical del terreno",
+            c.desplazamiento_vertical,
+            3,
+            "m",
+        ));
+    }
+    if c.lados_volteados > 0 {
+        v.push(numero("Lados volteados a mano", c.lados_volteados as f64, 0, ""));
+    }
+    if c.simplificados > 0 {
+        v.push(numero("Puntos quitados al simplificar", c.simplificados as f64, 0, ""));
+        v.extend(
+            c.error_al_simplificar
+                .map(|e| numero("Error máximo al simplificar", e, 3, "m")),
+        );
+    }
     v.push(match r.parametros.lado_maximo {
         Some(l) => numero("Lado máximo en el borde", l, 2, "m"),
         None => dato("Lado máximo en el borde", "Sin límite", ""),
@@ -429,20 +454,25 @@ fn parametros(r: &Resultados) -> Vec<Dato> {
     v
 }
 
+/// Los primeros nombres y cuántos más hay.
+fn nombrar(nombres: &[String]) -> String {
+    let mut s = nombres[..nombres.len().min(NOMBRADOS)].join(", ");
+    if nombres.len() > NOMBRADOS {
+        s += &format!(" y {} más", num((nombres.len() - NOMBRADOS) as f64, 0));
+    }
+    s
+}
+
 fn excluidos(r: &Resultados) -> Vec<Excluida> {
     let nombres = &r.fuente.excluidos;
     if nombres.is_empty() {
         return Vec::new();
     }
-    let mut detalle = nombres[..nombres.len().min(NOMBRADOS)].join(", ");
-    if nombres.len() > NOMBRADOS {
-        detalle += &format!(" y {} más", num((nombres.len() - NOMBRADOS) as f64, 0));
-    }
     vec![Excluida {
         entrada: "Puntos".to_owned(),
         cantidad: nombres.len(),
         motivo: "Quien hizo el proyecto eligió no usarlos".to_owned(),
-        detalle,
+        detalle: nombrar(nombres),
     }]
 }
 

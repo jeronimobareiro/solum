@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Read, Write};
 use std::path::Path;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -24,7 +25,7 @@ const ESQUEMA: u32 = 1;
 const PROPIOS: [(&str, u32); 5] = [
     ("proyecto", 1),
     ("fuentes", 4),
-    ("terreno", 1),
+    ("terreno", 2),
     ("explanacion", 2),
     ("comparacion", 4),
 ];
@@ -57,7 +58,7 @@ pub struct Fuente {
     pub origen: Origen,
     /// Sistema en que venía, si los puntos se convirtieron al del proyecto.
     pub sistema_original: Option<String>,
-    pub puntos: Vec<PuntoLeido>,
+    pub puntos: Arc<Vec<PuntoLeido>>,
     /// Triángulos, si el archivo trae una superficie ya hecha.
     pub caras: Vec<[usize; 3]>,
 }
@@ -161,6 +162,25 @@ pub struct Linea {
     pub vertices: Vec<Vertice>,
 }
 
+/// Lo que se cambió a mano sobre los puntos importados.
+///
+/// Un punto se nombra por su lugar: primero los de la fuente y después los agregados.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Edicion {
+    pub agregados: Vec<PuntoLeido>,
+    /// Cotas corregidas, en orden de punto.
+    pub cotas: Vec<(usize, f64)>,
+    /// Lo que se subió o bajó cada punto de la fuente que no tiene una cota corregida.
+    pub desplazamiento: f64,
+    /// Lados de triángulo elegidos a mano: norte y este de cada punta.
+    pub lados: Vec<[[f64; 2]; 2]>,
+    /// Puntos que se dejaron de usar al simplificar, en orden.
+    pub simplificados: Vec<usize>,
+    /// Error vertical que se aceptó al simplificar.
+    pub error_simplificado: Option<f64>,
+}
+
 /// Contenido de otros programas o de versiones futuras: se conserva sin interpretarlo.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Ajeno {
@@ -193,7 +213,8 @@ pub struct Documento {
     pub sistema: String,
     pub caratula: Caratula,
     pub fuente: Fuente,
-    /// Índices de los puntos de la fuente que no se usan.
+    pub edicion: Arc<Edicion>,
+    /// Lugar de los puntos que no se usan.
     pub excluidos: Vec<usize>,
     pub lineas: Vec<Linea>,
     pub superficie: Superficie,
@@ -287,6 +308,9 @@ struct Terreno {
     operaciones: Vec<Operacion>,
     lineas: Vec<DatosLinea>,
     superficies: Vec<Superficie>,
+    /// Desde la versión 2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    edicion: Option<Edicion>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -409,6 +433,7 @@ pub fn escribir(d: &Documento) -> Result<Vec<u8>, String> {
             })
             .collect(),
         superficies: vec![d.superficie.clone()],
+        edicion: (*d.edicion != Edicion::default()).then(|| Edicion::clone(&d.edicion)),
     };
     let modulo = |version: u32, miembros: &[&str]| {
         serde_json::to_value(Modulo {
@@ -431,7 +456,10 @@ pub fn escribir(d: &Documento) -> Result<Vec<u8>, String> {
         "fuentes".to_owned(),
         modulo(version(&d.fuente), &["fuentes.json", "fuentes/"])?,
     );
-    modulos.insert("terreno".to_owned(), modulo(1, &["terreno.json"])?);
+    modulos.insert(
+        "terreno".to_owned(),
+        modulo(1 + u32::from(terreno.edicion.is_some()), &["terreno.json"])?,
+    );
     modulos.insert("explanacion".to_owned(), modulo(2, &["explanacion.json"])?);
     let comparado = match &d.comparado {
         Some(c) => {
@@ -613,9 +641,14 @@ pub fn leer(datos: &[u8]) -> Result<Documento, String> {
     let fuente = leer_fuente(&mut m, df, "fuentes")?;
 
     let terreno: Terreno = sacar_json(&mut m, "terreno.json")?;
+    let edicion = terreno.edicion.unwrap_or_default();
+    let cantidad = fuente.puntos.len() + edicion.agregados.len();
+    if !edicion_valida(&edicion, cantidad) {
+        return Err("Los cambios hechos a mano en el terreno están dañados.".to_owned());
+    }
     let mut excluidos = BTreeSet::new();
     for Operacion::Excluir { fuente: de, puntos } in terreno.operaciones {
-        if de != id || puntos.iter().any(|i| *i >= fuente.puntos.len()) {
+        if de != id || puntos.iter().any(|i| *i >= cantidad) {
             return Err("El proyecto excluye puntos que no existen.".to_owned());
         }
         excluidos.extend(puntos);
@@ -628,9 +661,7 @@ pub fn leer(datos: &[u8]) -> Result<Documento, String> {
             return Err(format!("{nueva} Trae líneas de clase «{}».", l.clase));
         };
         let sin_puntos = l.puntos.is_empty();
-        if !sin_puntos && l.puntos.len() != l.vertices.len()
-            || l.puntos.iter().flatten().any(|i| *i >= fuente.puntos.len())
-        {
+        if !sin_puntos && l.puntos.len() != l.vertices.len() || l.puntos.iter().flatten().any(|i| *i >= cantidad) {
             return Err("El proyecto trae una línea que usa puntos que no existen.".to_owned());
         }
         let punto = |i: usize| if sin_puntos { None } else { l.puntos[i] };
@@ -694,6 +725,7 @@ pub fn leer(datos: &[u8]) -> Result<Documento, String> {
         sistema: proyecto.sistema,
         caratula: proyecto.caratula,
         fuente,
+        edicion: Arc::new(edicion),
         excluidos: excluidos.into_iter().collect(),
         lineas,
         superficie,
@@ -702,6 +734,18 @@ pub fn leer(datos: &[u8]) -> Result<Documento, String> {
         comparado,
         ajeno,
     })
+}
+
+fn edicion_valida(e: &Edicion, cantidad: usize) -> bool {
+    e.cotas.is_sorted_by(|a, b| a.0 < b.0)
+        && e.cotas.last().is_none_or(|(i, _)| *i < cantidad)
+        && e.simplificados.is_sorted_by(|a, b| a < b)
+        && e.simplificados.last().is_none_or(|i| *i < cantidad)
+        && (e.agregados.iter().flat_map(|p| [p.norte, p.este, p.cota]))
+            .chain(e.cotas.iter().map(|(_, z)| *z))
+            .chain(e.lados.iter().flatten().flatten().copied())
+            .chain([e.desplazamiento, e.error_simplificado.unwrap_or(0.0)])
+            .all(f64::is_finite)
 }
 
 fn leer_fuente(m: &mut BTreeMap<String, Vec<u8>>, d: DatosFuente, carpeta: &str) -> Result<Fuente, String> {
@@ -768,7 +812,7 @@ fn leer_fuente(m: &mut BTreeMap<String, Vec<u8>>, d: DatosFuente, carpeta: &str)
         original,
         origen,
         sistema_original: d.sistema_original,
-        puntos,
+        puntos: Arc::new(puntos),
         caras,
     })
 }

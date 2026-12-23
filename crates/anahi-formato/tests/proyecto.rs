@@ -5,10 +5,10 @@
 use std::io::{Cursor, Read, Write};
 
 use anahi_formato::slm::{
-    Ajeno, Caratula, Clase, Comparado, Documento, Factores, Fuente, Linea, Origen, Plataforma, Superficie, Vertice,
-    abrir, escribir, guardar, leer,
+    Ajeno, Caratula, Clase, Comparado, Documento, Edicion, Factores, Fuente, Linea, Origen, Plataforma, Superficie,
+    Vertice, abrir, escribir, guardar, leer,
 };
-use anahi_formato::texto;
+use anahi_formato::{PuntoLeido, texto};
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 fn linea(clase: Clase, v: &[([f64; 3], Option<usize>)]) -> Linea {
@@ -40,10 +40,11 @@ fn documento() -> Documento {
             archivo: "obra ñ.csv".to_owned(),
             original: t.as_bytes().to_vec(),
             caras: Vec::new(),
-            puntos: texto::leer(t, &ajuste).unwrap().puntos,
+            puntos: texto::leer(t, &ajuste).unwrap().puntos.into(),
             origen: Origen::Texto(ajuste),
             sistema_original: None,
         },
+        edicion: Default::default(),
         excluidos: vec![1],
         lineas: vec![
             linea(
@@ -309,6 +310,39 @@ fn guarda_el_levantamiento_con_que_se_compara() {
         &[],
     );
     assert!(leer(&caras).unwrap_err().contains("dañados"));
+}
+
+#[test]
+fn los_cambios_a_mano_vuelven_iguales() {
+    let mut d = documento();
+    let nuevo = PuntoLeido {
+        linea: 0,
+        nombre: "4 bis".to_owned(),
+        norte: 7_240_115.123_456_789,
+        este: 435_106.1,
+        cota: 0.1 + 0.2,
+        codigo: "ÁRBOL".to_owned(),
+    };
+    d.edicion = Edicion {
+        agregados: vec![nuevo],
+        cotas: vec![(0, 104.9), (3, 105.1)],
+        desplazamiento: -0.35,
+        lados: vec![[[7_240_112.1, 435_102.3], [7_240_130.0, 435_100.0]]],
+        simplificados: vec![2],
+        error_simplificado: Some(0.05),
+    }
+    .into();
+    d.excluidos = vec![1, 3];
+    let b = escribir(&d).unwrap();
+    assert_eq!(leer(&b).unwrap(), d);
+    // Los lugares se controlan contra los puntos que hay.
+    for (de, a) in [
+        ("\"simplificados\": [\n      2", "\"simplificados\": [\n      7"),
+        ("0,\n        104.9", "4,\n        104.9"),
+    ] {
+        let malo = editar(&b, "terreno.json", de, a);
+        assert!(leer(&malo).unwrap_err().contains("a mano"), "{a}");
+    }
 }
 
 #[test]

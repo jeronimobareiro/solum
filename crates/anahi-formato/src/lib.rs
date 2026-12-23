@@ -9,10 +9,13 @@ pub mod landxml;
 pub mod slm;
 pub mod texto;
 
+use serde::{Deserialize, Serialize};
+
 /// Punto tal como viene en el archivo, sin restarle ningún origen.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PuntoLeido {
-    /// Línea del archivo, desde 1; en LandXML, número de orden del punto.
+    /// Línea del archivo, desde 1; en LandXML, número de orden del punto. 0 si se agregó a mano.
+    #[serde(skip)]
     pub linea: usize,
     pub nombre: String,
     pub norte: f64,

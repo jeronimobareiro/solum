@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 anahi-codigos = { path = "../anahi-codigos" }
+anahi-cogo = { path = "../anahi-cogo" }
 anahi-coord = { path = "../anahi-coord" }
 anahi-crudos = { path = "../anahi-crudos" }
 anahi-dxf = { path = "../anahi-dxf" }

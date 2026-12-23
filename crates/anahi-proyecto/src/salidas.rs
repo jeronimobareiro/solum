@@ -45,6 +45,20 @@ pub struct Fuente {
     /// Alturas que se corrigieron en una medición de estación.
     pub correcciones: Vec<String>,
     pub puntos_repetidos: &'static str,
+    pub cambios: Cambios,
+}
+
+/// Lo que se cambió a mano sobre los puntos importados.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Cambios {
+    /// Nombre de cada punto agregado.
+    pub agregados: Vec<String>,
+    /// Nombre de cada punto con la cota corregida.
+    pub cotas_corregidas: Vec<String>,
+    pub desplazamiento_vertical: f64,
+    pub lados_volteados: usize,
+    pub simplificados: usize,
+    pub error_al_simplificar: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -118,6 +132,18 @@ impl Proyecto {
         }
     }
 
+    fn cambios(&self) -> Cambios {
+        let e = &self.edicion;
+        Cambios {
+            agregados: e.agregados.iter().map(|p| p.nombre.clone()).collect(),
+            cotas_corregidas: e.cotas.iter().map(|(i, _)| self.fichas[*i].nombre.clone()).collect(),
+            desplazamiento_vertical: e.desplazamiento,
+            lados_volteados: e.lados.len(),
+            simplificados: e.simplificados.len(),
+            error_al_simplificar: e.error_simplificado,
+        }
+    }
+
     pub fn resultados(&mut self) -> Resultados {
         let control = self.control().map(|c| Control {
             celda: c.paso,
@@ -134,16 +160,13 @@ impl Proyecto {
                 archivo: self.fuente.archivo.clone(),
                 sistema_original: self.fuente.sistema_original.clone(),
                 puntos: self.puntos.len(),
-                excluidos: self
-                    .excluidos
-                    .iter()
-                    .map(|i| self.fuente.puntos[*i].nombre.clone())
-                    .collect(),
+                excluidos: self.excluidos.iter().map(|i| self.fichas[*i].nombre.clone()).collect(),
                 correcciones: match &self.fuente.origen {
                     Origen::Medicion { correcciones } => correcciones.clone(),
                     _ => Vec::new(),
                 },
                 puntos_repetidos: self.repetidos.clave(),
+                cambios: self.cambios(),
             },
             parametros: Parametros {
                 equidistancia: self.equidistancia,
@@ -273,7 +296,7 @@ impl Proyecto {
             breaklines: de(Clase::Breakline),
             contornos: de(Clase::Contorno),
             huecos: de(Clase::Hueco),
-            puntos: (self.fuente.puntos.iter().zip(&self.usado))
+            puntos: (self.fichas.iter().zip(&self.usado))
                 .filter(|(_, u)| **u)
                 .map(|(p, _)| obra::Punto {
                     lugar: Coordenada::nueva(p.norte, p.este, p.cota),
@@ -309,7 +332,7 @@ impl Proyecto {
             }
         };
         let mut s = "Punto,Norte,Este,Cota,Código\n".to_owned();
-        for (p, _) in self.fuente.puntos.iter().zip(&self.usado).filter(|(_, u)| **u) {
+        for (p, _) in self.fichas.iter().zip(&self.usado).filter(|(_, u)| **u) {
             // Escribir en un String no falla.
             let _ = writeln!(
                 s,
@@ -422,7 +445,7 @@ impl Proyecto {
                 caras,
             });
         }
-        let puntos = self.fuente.puntos.iter().zip(&self.usado).filter(|(_, u)| **u);
+        let puntos = self.fichas.iter().zip(&self.usado).filter(|(_, u)| **u);
         landxml::escribir(&self.nombre, &self.sistema, puntos.map(|(p, _)| p), &superficies, fecha)
     }
 }
@@ -474,7 +497,7 @@ mod pruebas {
             original: t.into_bytes(),
             origen: slm::Origen::LandXml,
             sistema_original: None,
-            puntos: l.puntos,
+            puntos: Arc::new(l.puntos),
             caras: s.caras,
         };
         let mut q = Proyecto::importado(fuente, Vec::new(), Vec::new(), Repetidos::Promedio, "UTM 21S").unwrap();

@@ -295,7 +295,7 @@ impl Importar {
                 De::Grilla(_) => Origen::Grilla,
             },
             sistema_original: conversion.is_some().then(|| self.sistema.clone()),
-            puntos,
+            puntos: puntos.into(),
             caras: self
                 .lectura
                 .superficie
@@ -906,7 +906,7 @@ mod pruebas {
         assert!((p.tin.estadisticas().area - 8100.0).abs() < 1e-6);
         assert!((p.tin.cota(845.0, 395.0).unwrap() - 102.25).abs() < 1e-9);
         assert!((p.tin.cota(800.0, 350.0).unwrap() - 100.05).abs() < 1e-9);
-        assert_eq!(p.fuente.puntos[102].codigo, "BASE");
+        assert_eq!(p.fichas[102].codigo, "BASE");
     }
 
     #[test]
@@ -919,11 +919,11 @@ mod pruebas {
             (p.sistema.as_str(), p.fuente.sistema_original.as_ref()),
             (a.as_str(), Some(&de))
         );
-        assert!(p.fuente.puntos[0].este > 1.1e6, "{:?}", p.fuente.puntos[0]);
+        assert!(p.fichas[0].este > 1.1e6, "{:?}", p.fichas[0]);
         // Sin elegir destino queda como vino.
         i.destino = None;
         let Ok(Salida::Listo(p)) = i.armar() else { panic!() };
-        assert_eq!((p.sistema, p.fuente.puntos[0].este), (de, 561_800.0));
+        assert_eq!((p.sistema, p.fichas[0].este), (de, 561_800.0));
         // Para comparar se pasa al del proyecto.
         i.para_comparar(&a);
         assert!(matches!(i.armar(), Ok(Salida::Comparado(c)) if c.fuente.puntos[0].este > 1.1e6));
@@ -935,7 +935,7 @@ mod pruebas {
         let i = abrir("grilla.asc", texto).unwrap();
         let Ok(Salida::Listo(p)) = i.armar() else { panic!() };
         assert_eq!((p.fuente.origen.clone(), p.tin.caras.len()), (Origen::Grilla, 8));
-        assert_eq!(p.fuente.puntos[0].norte, 7_240_012.5);
+        assert_eq!(p.fichas[0].norte, 7_240_012.5);
         assert!(String::from_utf8_lossy(&p.fuente.original).contains("nodo_noroeste"));
     }
 

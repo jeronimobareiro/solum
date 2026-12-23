@@ -5,6 +5,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod archivo;
+mod calculos;
 mod codigos;
 mod config;
 mod controles;
@@ -17,7 +18,9 @@ mod importar_grilla;
 mod importar_medicion;
 mod importar_nube;
 mod planta;
+mod retoques;
 mod seccion;
+mod tematico;
 mod trazo;
 mod ventana;
 mod vista3d;
@@ -31,6 +34,8 @@ pub struct Opciones {
     pub en_3d: bool,
     pub etapa: usize,
     pub medir: Option<u32>,
+    /// Lugar en la lista de colores del terreno.
+    pub color: Option<usize>,
     pub importar: Option<std::path::PathBuf>,
     pub comparar: Option<std::path::PathBuf>,
     /// Proyecto pasado por el sistema al abrirlo con doble clic.
@@ -57,6 +62,7 @@ fn opciones() -> Opciones {
             }
             "--comparar" => o.comparar = Some(v.into()),
             "--importar" => o.importar = Some(v.into()),
+            "--color" => o.color = v.parse().ok(),
             "--medir" => o.medir = v.parse().ok(),
             _ => eprintln!("opción desconocida: {a}"),
         }

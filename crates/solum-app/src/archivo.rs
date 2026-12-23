@@ -185,6 +185,7 @@ mod pruebas {
 
     fn e(equidistancia: f64) -> Estado {
         Estado {
+            edicion: Default::default(),
             excluidos: Vec::new(),
             lineas: Vec::new(),
             equidistancia,

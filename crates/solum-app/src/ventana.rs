@@ -13,18 +13,21 @@ use egui_extras::{Column, TableBuilder};
 
 use anahi_formato::filtro::Filtro;
 use anahi_formato::slm::{self, Clase, Linea};
-use anahi_formato::texto;
+use anahi_formato::{PuntoLeido, texto};
 
 use crate::Opciones;
 use crate::archivo;
 use crate::archivo::{Accion, Archivo, Salidas};
+use crate::calculos::Calculos;
 use crate::codigos::{Biblioteca, Propuesta};
 use crate::controles::{dato, etapa, etiqueta, fila, grupo, grupo_sobre, icono, pestana, separador, titulo_grupo};
 use crate::estilo::{self, Tema, con_signo, corto, media, num, semi};
 use crate::iconos;
 use crate::importar::{self, Importar, Salida};
 use crate::planta::{self, Camara, Clic, Encima, Mostrar};
+use crate::retoques::Retoques;
 use crate::seccion;
+use crate::tematico::{self, Color};
 use crate::trazo::{Que, Trazo};
 use crate::vista3d::{self, Malla, Orbita};
 use anahi_proyecto::sistema;
@@ -49,6 +52,8 @@ enum Eleccion {
     Memoria,
     /// Unir puntos por su código.
     Codigos,
+    /// Distancias, intersecciones y puntos nuevos.
+    Calculos,
 }
 
 /// Capas de cada etapa al entrar: cada una muestra lo suyo sin tapar el resto.
@@ -56,6 +61,8 @@ fn capas(etapa: usize) -> Mostrar {
     Mostrar {
         puntos: etapa == 0,
         triangulos: false,
+        color: Color::Ninguno,
+        redondas: false,
         curvas: true,
         breaklines: etapa == 0,
         contornos: true,
@@ -111,7 +118,15 @@ pub struct Ventana {
     biblioteca: Biblioteca,
     /// Lo que sale de los códigos, con sus líneas para dibujar. Está mientras el panel está abierto.
     propuesta: Option<(Propuesta, Vec<Vec<[f64; 2]>>)>,
+    retoques: Retoques,
+    /// Leyenda del color del terreno, con la versión de los datos.
+    leyenda: Option<((u64, Color), Arc<Leyenda>)>,
+    calculos: Calculos,
+    /// Lo que dibuja el panel de cálculos.
+    trazos: Vec<Vec<[f64; 2]>>,
 }
+
+type Leyenda = [(egui::Color32, String, Option<f64>)];
 
 struct Medicion {
     cuadros: u32,
@@ -157,12 +172,19 @@ impl Ventana {
             rechazo: None,
             biblioteca: Biblioteca::leer(),
             propuesta: None,
+            retoques: Retoques::nuevo(),
+            leyenda: None,
+            calculos: Calculos::nuevo(),
+            trazos: Vec::new(),
             medicion: o.medir.map(|n| Medicion {
                 cuadros: n,
                 hechos: 0,
                 inicio: Instant::now(),
             }),
         };
+        if let Some((c, _)) = o.color.and_then(|k| Color::TODOS.get(k)) {
+            v.ver.color = *c;
+        }
         if let Some(ruta) = o.importar {
             v.abrir_puntos(&ruta);
         }
@@ -423,7 +445,9 @@ impl Ventana {
                 self.eleccion = Eleccion::Contornos;
             }
             Que::Plataforma => self.ver.plataforma = true,
-            Que::Zona => {}
+            Que::Lado => self.ver.triangulos = true,
+            Que::Punto => self.ver.puntos = true,
+            Que::Zona | Que::Suavizar => {}
         }
         self.trazo = Some(Trazo::nuevo(que));
     }
@@ -449,6 +473,38 @@ impl Ventana {
                 }
                 return;
             }
+            Que::Suavizar => {
+                let zona: Vec<_> = z.marcas.iter().map(|(q, _)| *q).collect();
+                match self.p.suavizar(&zona) {
+                    Ok(e) => {
+                        self.cambiar(e);
+                    }
+                    Err(e) => self.aviso = Some(("No se pudo suavizar", e)),
+                }
+                return;
+            }
+            Que::Lado => {
+                if let Some(v) = z.marcas.first().and_then(|(q, _)| self.p.volteo(*q)) {
+                    self.cambiar(self.p.voltear(&v));
+                }
+                self.trazo = Some(Trazo::nuevo(z.que));
+                return;
+            }
+            Que::Punto => {
+                let v = z.marcas.first().and_then(|(q, _)| self.p.vertice(*q, None));
+                if let Some(v) = v {
+                    self.agregar_punto(PuntoLeido {
+                        linea: 0,
+                        nombre: self.p.nombre_libre(),
+                        norte: (v.norte * 1000.0).round() / 1000.0,
+                        este: (v.este * 1000.0).round() / 1000.0,
+                        cota: v.cota,
+                        codigo: String::new(),
+                    });
+                }
+                self.trazo = Some(Trazo::nuevo(z.que));
+                return;
+            }
             Que::Linea(c) => c,
         };
         let vertices = z
@@ -469,9 +525,21 @@ impl Ventana {
         }
     }
 
+    /// Suma un punto al terreno y lo deja elegido, para corregirle la cota.
+    fn agregar_punto(&mut self, p: PuntoLeido) {
+        if self.cambiar(self.p.agregar_puntos([p])) {
+            self.ver.puntos = true;
+            let nuevo = self.p.puntos.len() - 1;
+            self.ir_a_fila = Some(nuevo);
+            if self.eleccion != Eleccion::Calculos {
+                self.eleccion = Eleccion::Puntos(Some(nuevo));
+            }
+        }
+    }
+
     fn filtrar(&mut self) {
         self.filtrados = self.filtro.activo().then(|| {
-            let puntos = self.p.fuente.puntos.iter().enumerate();
+            let puntos = self.p.fichas.iter().enumerate();
             puntos.filter(|(_, p)| self.filtro.incluye(p)).map(|(i, _)| i).collect()
         });
         self.tabla = 0;
@@ -486,18 +554,7 @@ impl Ventana {
     /// Deja de usar los puntos que pasan el filtro, o vuelve a usarlos.
     fn usar_filtrados(&mut self, usar: bool) {
         let filtrados = self.filtrados.as_deref().unwrap_or_default();
-        let mut quitar: Vec<bool> = self.p.usado.iter().map(|u| !u).collect();
-        for i in filtrados {
-            quitar[*i] = !usar;
-        }
-        self.excluir(quitar);
-    }
-
-    fn excluir(&mut self, quitar: Vec<bool>) {
-        self.cambiar(Estado {
-            excluidos: (0..quitar.len()).filter(|i| quitar[*i]).collect(),
-            ..self.p.estado()
-        });
+        self.cambiar(self.p.usar(filtrados, usar));
     }
 
     /// Atajos, historial, cierre de la ventana y pregunta por cambios sin guardar.
@@ -579,7 +636,10 @@ impl Ventana {
         self.etapa = etapa;
         self.tabla = etapa.min(2);
         self.eleccion = eleccion(etapa);
-        self.ver = capas(etapa);
+        self.ver = Mostrar {
+            redondas: self.ver.redondas,
+            ..capas(etapa)
+        };
         self.trazando = false;
         self.trazo = None;
     }
@@ -977,7 +1037,7 @@ impl Ventana {
     fn propiedades(&mut self, ui: &mut Ui) {
         let t = self.t();
         let titulo = match self.eleccion {
-            Eleccion::Puntos(Some(i)) => format!("Punto {}", self.p.fuente.puntos[i].nombre),
+            Eleccion::Puntos(Some(i)) => format!("Punto {}", self.p.fichas[i].nombre),
             Eleccion::Puntos(None) => "Puntos".to_owned(),
             Eleccion::Superficie => "Triángulos".to_owned(),
             Eleccion::Curvas => "Curvas de nivel".to_owned(),
@@ -997,10 +1057,11 @@ impl Ventana {
             Eleccion::Comparacion => "Movido entre levantamientos".to_owned(),
             Eleccion::Memoria => "Memoria".to_owned(),
             Eleccion::Codigos => "Unir por código".to_owned(),
+            Eleccion::Calculos => "Cálculos con puntos".to_owned(),
         };
         Self::cabecera(ui, &titulo);
         let (mut curvas, mut limite, mut agregar) = (false, false, false);
-        let (mut pedido, mut unir) = (None, false);
+        let (mut pedido, mut unir, mut calcular) = (None, false, false);
         let rechazo = self.rechazo.clone();
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             Frame::new()
@@ -1019,10 +1080,10 @@ impl Ventana {
                     let p = &mut self.p;
                     match self.eleccion {
                         Eleccion::Puntos(Some(i)) => {
-                            let (q, f) = (p.puntos[i], &p.fuente.puntos[i]);
+                            let (q, f) = (p.puntos[i], &p.fichas[i]);
                             dato(ui, t, "Norte", &num(p.origen[1] + q.y, 3));
                             dato(ui, t, "Este", &num(p.origen[0] + q.x, 3));
-                            dato(ui, t, "Cota", &num(q.z, 3));
+                            pedido = self.retoques.cota(ui, t, p, i).map(|e| Pedido::Estado(Box::new(e)));
                             dato(ui, t, "Código", &f.codigo);
                             if let Some(d) = self.biblioteca.descripcion(&f.codigo) {
                                 dato(ui, t, "Es", d);
@@ -1040,9 +1101,24 @@ impl Ventana {
                         Eleccion::Puntos(None) => {
                             dato(ui, t, "En uso", &num(p.en_uso() as f64, 0));
                             dato(ui, t, "Sin usar", &num(p.excluidos.len() as f64, 0));
+                            if !p.edicion.simplificados.is_empty() {
+                                dato(ui, t, "Simplificados", &num(p.edicion.simplificados.len() as f64, 0));
+                            }
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                if ui.button("Agregar un punto").clicked() {
+                                    pedido = Some(Pedido::Dibujar(Que::Punto));
+                                }
+                                calcular = ui
+                                    .button("Calcular…")
+                                    .on_hover_text("Distancia, rumbo, intersecciones y cotas entre puntos")
+                                    .clicked();
+                            });
                             grupo(ui, "Buscar puntos");
                             let filtro = (&mut self.filtro, &mut self.cotas_filtro, &self.filtrados);
-                            pedido = buscar_puntos(ui, t, p, filtro);
+                            if let Some(b) = buscar_puntos(ui, t, p, filtro) {
+ pedido = Some(b);
+ }
                         }
                         Eleccion::Superficie => {
                             let e = p.resumen;
@@ -1055,6 +1131,20 @@ impl Ventana {
                             dato(ui, t, "Cota mínima", &format!("{} m", num(p.cota_min, 2)));
                             dato(ui, t, "Cota máxima", &format!("{} m", num(p.cota_max, 2)));
                             dato(ui, t, "Desnivel", &format!("{} m", num(p.cota_max - p.cota_min, 2)));
+                            ui.horizontal(|ui| {
+                                etiqueta(ui, t, "Color por");
+                                let nombre = Color::TODOS.iter().find(|(c, _)| *c == self.ver.color);
+                                egui::ComboBox::from_id_salt("color")
+                                    .width(130.0)
+                                    .selected_text(nombre.map_or("", |(_, n)| n))
+                                    .show_ui(ui, |ui| {
+                                        for (c, n) in Color::TODOS {
+                                            if ui.selectable_value(&mut self.ver.color, c, n).changed() {
+                                                self.en_3d = false;
+                                            }
+                                        }
+                                    });
+                            });
                             grupo(ui, "Borde del terreno");
                             let mut con_limite = p.lado_maximo.is_some();
                             if ui.checkbox(&mut con_limite, "Quitar triángulos largos").changed() {
@@ -1063,6 +1153,22 @@ impl Ventana {
                             }
                             if let Some(l) = &mut p.lado_maximo {
                                 limite |= campo(ui, t, "Lado máximo", l, " m", 1.0..=5000.0, 0.5);
+                            }
+                            grupo(ui, "Corregir a mano");
+                            ui.horizontal(|ui| {
+                                for (texto, que) in [("Voltear lados", Que::Lado), ("Suavizar una zona", Que::Suavizar)] {
+                                    if ui.button(texto).clicked() {
+                                        pedido = Some(Pedido::Dibujar(que));
+                                    }
+                                }
+                            });
+                            let subido = self.retoques.subir(ui, t, p);
+                            grupo(ui, "Simplificar");
+                            let simple = self.retoques.simplificar(ui, t, p);
+                            match simple.or(subido.map(Ok)) {
+                                Some(Ok(e)) => pedido = Some(Pedido::Estado(Box::new(e))),
+                                Some(Err(e)) => self.aviso = Some(("No se pudo simplificar", e)),
+                                None => {}
                             }
                         }
                         Eleccion::Curvas => {
@@ -1080,6 +1186,8 @@ impl Ventana {
                             });
                             dato(ui, t, "Maestras", &format!("cada {} m", corto(5.0 * p.equidistancia)));
                             dato(ui, t, "Cotas", &num(p.curvas.len() as f64, 0));
+                            ui.checkbox(&mut self.ver.redondas, "Redondear al dibujar")
+                                .on_hover_text("Solo cambia cómo se ven acá. Lo que se exporta sigue siendo la curva exacta.");
                         }
                         Eleccion::Breaklines => {
                             let nota = "Marcan bordes, cunetas y pies de talud: ningún triángulo las cruza.";
@@ -1141,6 +1249,11 @@ impl Ventana {
                                 self.propuesta = None;
                             }
                         }
+                        Eleccion::Calculos => {
+                            let s = self.calculos.mostrar(ui, t, p);
+                            self.trazos = s.trazos;
+                            pedido = s.agregar.map(Pedido::Punto);
+                        }
                         Eleccion::Diferencias => {
                             volumenes(ui, t, p, None);
                             grupo(ui, "Factores");
@@ -1158,6 +1271,13 @@ impl Ventana {
                     }
                 });
         });
+        if calcular {
+            self.en_3d = false;
+            self.eleccion = Eleccion::Calculos;
+        }
+        if self.eleccion != Eleccion::Calculos {
+            self.trazos.clear();
+        }
         if unir {
             self.unir_por_codigo();
         }
@@ -1173,11 +1293,13 @@ impl Ventana {
         }
         match pedido {
             Some(Pedido::Alternar(i)) => {
-                let mut quitar: Vec<bool> = self.p.usado.iter().map(|u| !u).collect();
-                quitar[i] = !quitar[i];
-                self.excluir(quitar);
+                self.cambiar(self.p.usar(&[i], !self.p.usado[i]));
             }
             Some(Pedido::Dibujar(que)) => self.empezar(que),
+            Some(Pedido::Estado(e)) => {
+                self.cambiar(*e);
+            }
+            Some(Pedido::Punto(p)) => self.agregar_punto(p),
             Some(Pedido::Memoria) => self.exportar(Salidas::Memoria),
             Some(Pedido::Mirar(lugar)) => {
                 self.en_3d = false;
@@ -1290,6 +1412,7 @@ impl Ventana {
             _ => None,
         };
         let (p, filtrados) = (&self.p, self.filtrados.as_deref());
+        let todos = p.excluidos.is_empty() && p.edicion.simplificados.is_empty();
         // La de uso solo si hay algo que decir.
         let columnas = ["Punto", "Norte (m)", "Este (m)", "Cota (m)", "Código", "Uso"];
         // Con filtro, la fila y el punto no coinciden.
@@ -1301,13 +1424,13 @@ impl Ventana {
         let clic = tabla(
             ui,
             t,
-            &columnas[..columnas.len() - usize::from(p.excluidos.is_empty())],
+            &columnas[..columnas.len() - usize::from(todos)],
             filtrados.map_or(p.puntos.len(), <[usize]>::len),
             elegido.and_then(fila),
             self.ir_a_fila.take().and_then(fila),
             |k| {
                 let i = punto(k);
-                let (q, f) = (p.puntos[i], &p.fuente.puntos[i]);
+                let (q, f) = (p.puntos[i], &p.fichas[i]);
                 let mut celdas = vec![
                     f.nombre.clone(),
                     num(p.origen[1] + q.y, 3),
@@ -1315,14 +1438,23 @@ impl Ventana {
                     num(q.z, 3),
                     f.codigo.clone(),
                 ];
-                if !p.excluidos.is_empty() {
-                    celdas.push(if p.usado[i] { "" } else { "Sin usar" }.to_owned());
+                if !todos {
+                    let uso = match (p.usado[i], p.a_la_vista(i)) {
+                        (true, _) => "",
+                        (_, true) => "Sin usar",
+                        _ => "Simplificado",
+                    };
+                    celdas.push(uso.to_owned());
                 }
                 celdas
             },
         );
         let clic = clic.map(|k| (punto(k), p.puntos[punto(k)]));
         if let Some((i, q)) = clic {
+            if self.eleccion == Eleccion::Calculos {
+                self.calculos.tomar(&self.p, i);
+                return;
+            }
             self.eleccion = Eleccion::Puntos(Some(i));
             self.ver.puntos = true;
             self.camara.centro = [q.x, q.y];
@@ -1406,6 +1538,13 @@ impl Ventana {
             }
             self.raton = None;
         } else {
+            let clave = (self.p.version, self.ver.color);
+            if self.ver.color == Color::Ninguno {
+                self.leyenda = None;
+            } else if self.leyenda.as_ref().is_none_or(|(k, _)| *k != clave) {
+                self.leyenda = Some((clave, tematico::clases(&self.p, self.ver.color).into()));
+            }
+            let leyenda = self.leyenda.as_ref().map_or_else(Default::default, |(_, l)| l.clone());
             let encima = Encima {
                 plataforma: match self.eleccion {
                     Eleccion::Plataforma(k) if self.trazo.is_none() && k < self.p.plataformas.len() => Some(k),
@@ -1420,11 +1559,12 @@ impl Ventana {
                     _ => None,
                 },
                 trazo: self.trazo.as_mut(),
-                propuestas: self.propuesta.as_ref().map_or(&[], |(_, v)| v),
+                propuestas: self.propuesta.as_ref().map_or(&self.trazos, |(_, v)| v),
                 filtrados: self.filtrados.as_deref(),
                 seccion: (self.tabla == 1).then_some(&mut self.seccion),
                 trazando: self.trazando,
                 marca: self.marca,
+                leyenda: &leyenda,
             };
             let ev = planta::mostrar(ui, t, &self.p, &mut self.camara, &visibles, encima);
             self.raton = ev.raton;
@@ -1451,6 +1591,9 @@ impl Ventana {
                 self.rechazo = None;
             }
             match ev.clic {
+                Some(Clic::Punto(i)) if self.eleccion == Eleccion::Calculos => self.calculos.tomar(&self.p, i),
+                // Tocar el terreno no cierra los cálculos.
+                Some(_) if self.eleccion == Eleccion::Calculos => {}
                 Some(Clic::Punto(i)) => {
                     self.eleccion = Eleccion::Puntos(Some(i));
                     self.tabla = 0;
@@ -1585,6 +1728,7 @@ impl Ventana {
             });
         });
         let ayuda = match &self.trazo {
+            Some(z) if z.de_un_clic() => Some(format!("{}. Esc sale", z.ayuda())),
             Some(z) if z.completo() => Some(format!("{}. Enter o doble clic termina", z.ayuda())),
             Some(z) if !z.marcas.is_empty() => Some(format!("{}. Retroceso borra el último", z.ayuda())),
             Some(z) => Some(format!("{}. Esc sale", z.ayuda())),
@@ -1961,6 +2105,8 @@ enum Pedido {
     Limpiar,
     Memoria,
     UsarFiltrados(bool),
+    Estado(Box<Estado>),
+    Punto(PuntoLeido),
 }
 
 fn clase_de(p: &Proyecto, i: usize) -> Eleccion {
@@ -2016,7 +2162,7 @@ fn editar_linea(ui: &mut Ui, t: &Tema, p: &Proyecto, i: usize) -> Option<Pedido>
     for (k, v) in l.vertices.iter().enumerate() {
         if let Some(punto) = v.punto {
             let uso = if p.usado[punto] { "" } else { ", sin usar" };
-            let texto = format!("{} m (punto {}{uso})", num(v.cota, 3), p.fuente.puntos[punto].nombre);
+            let texto = format!("{} m (punto {}{uso})", num(v.cota, 3), p.fichas[punto].nombre);
             dato(ui, t, &format!("{}", k + 1), &texto);
             continue;
         }
@@ -2076,7 +2222,7 @@ fn buscar_puntos(
             .selected_text(f.codigo.as_deref().map_or_else(|| "Todos".to_owned(), nombre))
             .show_ui(ui, |ui| {
                 let mut codigos = std::collections::BTreeMap::<&str, usize>::new();
-                for q in &p.fuente.puntos {
+                for q in p.fichas.iter() {
                     *codigos.entry(&q.codigo).or_default() += 1;
                 }
                 cambio |= ui.selectable_value(&mut f.codigo, None, "Todos").changed();

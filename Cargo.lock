@@ -59,15 +59,19 @@ checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 
 [[package]]
 name = "anahi-codigos"
-version = "0.6.0"
+version = "0.7.0"
+
+[[package]]
+name = "anahi-cogo"
+version = "0.7.0"
 
 [[package]]
 name = "anahi-coord"
-version = "0.6.0"
+version = "0.7.0"
 
 [[package]]
 name = "anahi-crudos"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anahi-formato",
  "quick-xml 0.43.0",
@@ -75,7 +79,7 @@ dependencies = [
 
 [[package]]
 name = "anahi-dxf"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anahi-geom",
  "dxf",
@@ -83,7 +87,7 @@ dependencies = [
 
 [[package]]
 name = "anahi-formato"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anahi-geom",
  "quick-xml 0.43.0",
@@ -95,21 +99,21 @@ dependencies = [
 
 [[package]]
 name = "anahi-geom"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "spade",
 ]
 
 [[package]]
 name = "anahi-grilla"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "tiff",
 ]
 
 [[package]]
 name = "anahi-memoria"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "harfrust",
  "krilla",
@@ -118,7 +122,7 @@ dependencies = [
 
 [[package]]
 name = "anahi-nube"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "e57",
  "las",
@@ -126,7 +130,7 @@ dependencies = [
 
 [[package]]
 name = "anahi-proyecto"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anahi-codigos",
  "anahi-coord",
@@ -3201,9 +3205,10 @@ dependencies = [
 
 [[package]]
 name = "solum-app"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anahi-codigos",
+ "anahi-cogo",
  "anahi-coord",
  "anahi-crudos",
  "anahi-dxf",
@@ -3221,7 +3226,7 @@ dependencies = [
 
 [[package]]
 name = "solum-consola"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anahi-formato",
  "anahi-memoria",

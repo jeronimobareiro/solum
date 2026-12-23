@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use anahi_formato::slm::{self, Ajeno, Caratula, Clase, Documento, Factores, Fuente, Linea, Origen, Vertice};
+use anahi_formato::slm::{self, Ajeno, Caratula, Clase, Documento, Edicion, Factores, Fuente, Linea, Origen, Vertice};
 use anahi_formato::{PuntoLeido, texto};
 use anahi_geom::{
     Comparacion, Cruce, Estadisticas, Explanacion, Plataforma, Punto, Repetidos, Suelo, Talud, Tin, Volumen, comparar,
@@ -12,6 +12,7 @@ use anahi_geom::{
 };
 
 pub mod codigos;
+pub mod edicion;
 pub mod fecha;
 pub mod historial;
 pub mod importacion;
@@ -83,6 +84,7 @@ impl PartialEq for Comparado {
 /// Lo que la persona puede cambiar después de importar. Deshacer vuelve a uno anterior.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Estado {
+    pub edicion: Arc<Edicion>,
     pub excluidos: Vec<usize>,
     pub lineas: Vec<Linea>,
     pub equidistancia: f64,
@@ -126,7 +128,10 @@ pub struct Proyecto {
     pub ejemplo: bool,
     /// Archivo importado, que no cambia nunca.
     pub fuente: Arc<Fuente>,
-    /// Puntos de la fuente que no se usan.
+    pub edicion: Arc<Edicion>,
+    /// Los de la fuente con sus cambios y después los agregados: es lo que se muestra y se exporta.
+    pub fichas: Arc<Vec<PuntoLeido>>,
+    /// Puntos que se eligió no usar.
     pub excluidos: Vec<usize>,
     /// Breaklines, contornos y huecos, como se guardan.
     pub lineas: Vec<Linea>,
@@ -135,7 +140,7 @@ pub struct Proyecto {
     pub origen: [f64; 2],
     pub esquina: [f64; 2],
     pub extension: [f64; 2],
-    /// Todos los de la fuente, en el mismo orden, y cuáles se usan.
+    /// Los de `fichas`, en el mismo orden, y cuáles se usan.
     pub puntos: Vec<Punto>,
     pub usado: Vec<bool>,
     /// Vértices de cada línea que están en uso, con su lugar en la línea.
@@ -258,13 +263,19 @@ impl Proyecto {
         let ajuste = texto::detectar(&csv).ajuste;
         let fuente = Fuente {
             archivo: EJEMPLO.to_owned(),
-            puntos: texto::leer(&csv, &ajuste)?.puntos,
+            puntos: Arc::new(texto::leer(&csv, &ajuste)?.puntos),
             caras: Vec::new(),
             origen: Origen::Texto(ajuste),
             sistema_original: None,
             original: csv.into_bytes(),
         };
-        let mut p = Self::armar(Arc::new(fuente), Vec::new(), lineas, Repetidos::Promedio)?;
+        let mut p = Self::armar(
+            Arc::new(fuente),
+            Arc::default(),
+            Vec::new(),
+            lineas,
+            Repetidos::Promedio,
+        )?;
         p.nombre = "Terreno de ejemplo".to_owned();
         p.sistema = "WGS 84 / UTM 21S".to_owned();
         p.lado_maximo = None;
@@ -289,7 +300,7 @@ impl Proyecto {
         repetidos: Repetidos,
         sistema: &str,
     ) -> Result<Self, String> {
-        let mut p = Self::armar(Arc::new(fuente), excluidos, lineas, repetidos)?;
+        let mut p = Self::armar(Arc::new(fuente), Arc::default(), excluidos, lineas, repetidos)?;
         sistema.clone_into(&mut p.sistema);
         p.limitar();
         Ok(p)
@@ -299,7 +310,7 @@ impl Proyecto {
     pub fn desde(d: Documento, nombre: &str) -> Result<Self, String> {
         let repetidos = Repetidos::de_clave(&d.superficie.duplicados)
             .ok_or_else(|| format!("Regla de puntos repetidos desconocida: «{}».", d.superficie.duplicados))?;
-        let mut p = Self::armar(Arc::new(d.fuente), d.excluidos, d.lineas, repetidos)?;
+        let mut p = Self::armar(Arc::new(d.fuente), d.edicion, d.excluidos, d.lineas, repetidos)?;
         nombre.clone_into(&mut p.nombre);
         p.ajeno = d.ajeno;
         let plataformas: Vec<Obra> = d
@@ -342,6 +353,7 @@ impl Proyecto {
             return Err("El proyecto trae medidas fuera de lo razonable.".to_owned());
         }
         p.aplicar(Estado {
+            edicion: p.edicion.clone(),
             excluidos: p.excluidos.clone(),
             lineas: p.lineas.clone(),
             equidistancia: d.superficie.equidistancia,
@@ -360,6 +372,7 @@ impl Proyecto {
             sistema: self.sistema.clone(),
             caratula: self.caratula.clone(),
             fuente: Fuente::clone(&self.fuente),
+            edicion: self.edicion.clone(),
             excluidos: self.excluidos.clone(),
             lineas: self.lineas.clone(),
             superficie: slm::Superficie {
@@ -395,6 +408,7 @@ impl Proyecto {
 
     pub fn estado(&self) -> Estado {
         Estado {
+            edicion: self.edicion.clone(),
             excluidos: self.excluidos.clone(),
             lineas: self.lineas.clone(),
             equidistancia: self.equidistancia,
@@ -415,8 +429,8 @@ impl Proyecto {
             Some(_) => self.otro.take(),
             None => None,
         };
-        if e.excluidos != self.excluidos || e.lineas != self.lineas {
-            let nuevo = match Self::armar(self.fuente.clone(), e.excluidos, e.lineas, self.repetidos) {
+        if e.edicion != self.edicion || e.excluidos != self.excluidos || e.lineas != self.lineas {
+            let nuevo = match Self::armar(self.fuente.clone(), e.edicion, e.excluidos, e.lineas, self.repetidos) {
                 Ok(n) => n,
                 Err(m) => {
                     if self.comparado == e.comparado {
@@ -444,6 +458,7 @@ impl Proyecto {
     /// Triangula y propone la equidistancia y el límite de lado según los datos.
     fn armar(
         fuente: Arc<Fuente>,
+        edicion: Arc<Edicion>,
         mut excluidos: Vec<usize>,
         lineas: Vec<Linea>,
         repetidos: Repetidos,
@@ -451,9 +466,10 @@ impl Proyecto {
         excluidos.sort_unstable();
         excluidos.dedup();
         let origen = origen_de(&fuente.puntos);
-        let puntos: Vec<Punto> = fuente.puntos.iter().map(|p| local(p, origen)).collect();
+        let fichas = edicion::fichas(&fuente, &edicion);
+        let puntos: Vec<Punto> = fichas.iter().map(|p| local(p, origen)).collect();
         let mut usado = vec![true; puntos.len()];
-        for i in &excluidos {
+        for i in excluidos.iter().chain(&edicion.simplificados) {
             usado[*i] = false;
         }
         let en_uso: Vec<Punto> = (0..puntos.len()).filter(|i| usado[*i]).map(|i| puntos[i]).collect();
@@ -519,6 +535,9 @@ impl Proyecto {
         if tin.caras.is_empty() {
             return Err("Todos los puntos están sobre una misma recta: no forman una superficie.".to_owned());
         }
+        let lados = |[a, b]: [[f64; 2]; 2]| [a, b].map(|[n, e]| [e - origen[0], n - origen[1]]);
+        let lados: Vec<_> = edicion.lados.iter().map(|l| lados(*l)).collect();
+        tin.fijar(&lados).map_err(|e| e.to_string())?;
         if !fuente.caras.is_empty() {
             tin.respetar(&en_planta(&fuente, &puntos)).map_err(|e| e.to_string())?;
         }
@@ -547,6 +566,8 @@ impl Proyecto {
             caratula: Caratula::default(),
             ejemplo: fuente.archivo == EJEMPLO,
             fuente,
+            edicion,
+            fichas,
             excluidos,
             repetidos,
             lineas,
@@ -843,7 +864,7 @@ impl Proyecto {
     }
 
     pub fn en_uso(&self) -> usize {
-        self.puntos.len() - self.excluidos.len()
+        self.usado.iter().filter(|u| **u).count()
     }
 
     /// Vértice de breakline en un punto o en un lugar del terreno; `None` si ahí no hay cota.
@@ -999,7 +1020,7 @@ mod pruebas {
             original: Vec::new(),
             origen: Origen::LandXml,
             sistema_original: None,
-            puntos,
+            puntos: Arc::new(puntos),
             caras: Vec::new(),
         };
         Proyecto::importado(fuente, Vec::new(), Vec::new(), Repetidos::Promedio, "")

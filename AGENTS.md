@@ -28,6 +28,7 @@ Solum: topografía, superficies y movimiento de tierras. Todo en Rust. El núcle
 | `anahi-nube` | Nubes LAS, LAZ y E57, por bloques, y su aligerado |
 | `anahi-crudos` | Mediciones de estación total GSI, SDR y JobXML, y su cálculo |
 | `anahi-codigos` | Líneas a partir de los códigos de campo |
+| `anahi-cogo` | Distancias, rumbos, intersecciones y cotas entre puntos |
 | `anahi-coord` | UTM en WGS 84 y SIRGAS 2000, conversión y factor de cuadrícula |
 | `anahi-memoria` | El PDF de la memoria |
 | `anahi-proyecto` | Un proyecto abierto: junta lo anterior, recalcula y lleva el historial |

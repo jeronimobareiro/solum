@@ -6,15 +6,21 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 mod balance;
 mod comparacion;
 mod explanacion;
+mod inclinacion;
 mod inglete;
 mod lineas;
 mod recortes;
+mod simplificar;
+mod suavizar;
 
 pub use balance::{control, equilibrio, se_superponen};
 pub use comparacion::{Comparacion, comparar};
 pub use explanacion::{Abierto, Explanacion, Pieza, Plataforma, Suelo, Talud, Volumen, explanar};
+pub use inclinacion::{Inclinacion, inclinacion, redondear};
 pub use inglete::Distancias;
 pub use lineas::{Cruce, TOLERANCIA_CRUCE, cruce_propio, dentro};
+pub use simplificar::simplificar;
+pub use suavizar::suavizar;
 
 use lineas::{Malla, Pieza as Recorte};
 use spade::handles::FixedVertexHandle;
@@ -54,8 +60,19 @@ pub struct Tin {
     quitadas: BTreeSet<usize>,
     /// Caras de la malla fuera de una superficie que vino con sus triángulos.
     ajenas: BTreeSet<usize>,
+    /// Lados que son de una breakline.
+    duros: HashSet<(usize, usize)>,
     /// Lados con una sola cara.
     borde: HashSet<(usize, usize)>,
+}
+
+/// Un lado que se puede voltear.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Volteo {
+    pub actual: [[f64; 2]; 2],
+    pub nuevo: [[f64; 2]; 2],
+    /// Desde el lugar que se pidió hasta el lado.
+    pub distancia: f64,
 }
 
 /// Resumen de la superficie. Las pendientes son tangentes: 0,05 es 5 %.
@@ -91,10 +108,76 @@ impl Tin {
             caras: Vec::new(),
             quitadas: BTreeSet::new(),
             ajenas: BTreeSet::new(),
+            duros: HashSet::new(),
             borde: HashSet::new(),
         };
+        tin.duros = (tin.malla.undirected_edges())
+            .filter(|e| e.is_constraint_edge())
+            .map(|e| e.vertices().map(|v| v.index()))
+            .map(|[a, b]| (a.min(b), a.max(b)))
+            .collect();
         tin.recortar(Vec::new(), Vec::new())?;
         Ok((tin, cruces))
+    }
+
+    /// Hace que cada lado sea parte de un triángulo. Los que ya no se pueden, porque cruzan una breakline
+    /// o falta una punta, no se fijan. Devuelve cuántos quedaron. Va antes que [`Tin::respetar`].
+    pub fn fijar(&mut self, lados: &[[[f64; 2]; 2]]) -> Result<usize, InsertionError> {
+        let nudo = |m: &Malla, p: [f64; 2]| match m.locate(Point2::new(p[0], p[1])) {
+            PositionInTriangulation::OnVertex(v) => Some(v),
+            _ => None,
+        };
+        let mut quedan = 0;
+        for l in lados {
+            let [Some(a), Some(b)] = l.map(|p| nudo(&self.malla, p)) else {
+                continue;
+            };
+            if a != b && self.malla.can_add_constraint(a, b) {
+                self.malla.add_constraint(a, b);
+                quedan += 1;
+            }
+        }
+        if quedan > 0 {
+            self.recortar(Vec::new(), Vec::new())?;
+        }
+        Ok(quedan)
+    }
+
+    /// El lado de triángulo más cercano a un lugar y el que lo reemplaza si se lo voltea.
+    ///
+    /// `None` afuera del terreno, en una breakline, en el borde, o si las dos caras no forman un
+    /// cuadrilátero convexo.
+    pub fn volteo(&self, [x, y]: [f64; 2]) -> Option<Volteo> {
+        self.cota(x, y)?;
+        let p = Point2::new(x, y);
+        let f = match self.malla.locate(p) {
+            PositionInTriangulation::OnFace(f) => self.malla.face(f),
+            PositionInTriangulation::OnEdge(e) => self.malla.directed_edge(e).face().as_inner()?,
+            _ => return None,
+        };
+        let e = (f.adjacent_edges().into_iter()).min_by(|a, b| a.distance_2(p).total_cmp(&b.distance_2(p)))?;
+        let [a, b] = e.vertices().map(|v| *v.data());
+        let [i, j] = e.vertices().map(|v| v.index());
+        let otra = e.rev().face().as_inner()?;
+        let fuera = |f: usize| self.quitadas.contains(&f);
+        if self.duros.contains(&(i.min(j), i.max(j))) || fuera(f.fix().index()) || fuera(otra.fix().index()) {
+            return None;
+        }
+        let (c, d) = (*e.opposite_vertex()?.data(), *e.rev().opposite_vertex()?.data());
+        let lado = |p: Punto, q: Punto, r: Punto| (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+        // Convexo de verdad: las puntas del lado viejo quedan una a cada lado del nuevo.
+        let (s, t) = (lado(c, d, a), lado(c, d, b));
+        let minimo = 1e-9 * ((c.x - d.x).powi(2) + (c.y - d.y).powi(2));
+        (s * t < 0.0 && s.abs().min(t.abs()) > minimo).then(|| Volteo {
+            actual: [a, b].map(|v| [v.x, v.y]),
+            nuevo: [c, d].map(|v| [v.x, v.y]),
+            distancia: e.distance_2(p).sqrt(),
+        })
+    }
+
+    /// Vértices que son la punta de un lado de breakline.
+    pub fn en_breakline(&self) -> HashSet<usize> {
+        self.duros.iter().flat_map(|(a, b)| [*a, *b]).collect()
     }
 
     /// Usa los triángulos de una superficie ya hecha, donde los puntos y las breaklines lo permitan.
