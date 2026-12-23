@@ -524,7 +524,8 @@ impl Plataforma {
         }
         let t = t.map(|p| [p.x, p.y, p.z, p.z]);
         // Distancia con signo a cada lado, hacia afuera.
-        let lados: [&dyn Fn(&[f64; 4]) -> f64; 4] = [
+        type Lado<'a> = &'a dyn Fn(&[f64; 4]) -> f64;
+        let lados: [Lado; 4] = [
             &|p| p[0] - self.centro[0] - a,
             &|p| self.centro[0] - p[0] - a,
             &|p| p[1] - self.centro[1] - b,

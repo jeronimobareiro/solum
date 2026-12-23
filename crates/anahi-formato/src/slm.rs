@@ -57,6 +57,39 @@ pub struct Plataforma {
     pub talud_relleno: f64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Clase {
+    Breakline,
+    /// Polígono: el terreno llega hasta ahí.
+    Contorno,
+    /// Polígono sin terreno adentro, como un edificio.
+    Hueco,
+}
+
+impl Clase {
+    const TODAS: [(Self, &'static str); 3] = [
+        (Self::Breakline, "breakline"),
+        (Self::Contorno, "contorno"),
+        (Self::Hueco, "hueco"),
+    ];
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Vertice {
+    pub norte: f64,
+    pub este: f64,
+    /// En contornos y huecos no se usa y va en 0.
+    pub cota: f64,
+    /// Punto de la fuente del que salió. Si se lo excluye, la línea lo saltea.
+    pub punto: Option<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Linea {
+    pub clase: Clase,
+    pub vertices: Vec<Vertice>,
+}
+
 /// Contenido de otros programas o de versiones futuras: se conserva sin interpretarlo.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Ajeno {
@@ -71,8 +104,7 @@ pub struct Documento {
     pub fuente: Fuente,
     /// Índices de los puntos de la fuente que no se usan.
     pub excluidos: Vec<usize>,
-    /// Breaklines: norte, este y cota de cada vértice.
-    pub breaklines: Vec<Vec<[f64; 3]>>,
+    pub lineas: Vec<Linea>,
     pub superficie: Superficie,
     pub plataformas: Vec<Plataforma>,
     pub ajeno: Ajeno,
@@ -136,7 +168,7 @@ struct Bloque {
 #[derive(Serialize, Deserialize)]
 struct Terreno {
     operaciones: Vec<Operacion>,
-    lineas: Vec<Linea>,
+    lineas: Vec<DatosLinea>,
     superficies: Vec<Superficie>,
 }
 
@@ -147,9 +179,12 @@ enum Operacion {
 }
 
 #[derive(Serialize, Deserialize)]
-struct Linea {
+struct DatosLinea {
     clase: String,
     vertices: Vec<[f64; 3]>,
+    /// Punto de la fuente de cada vértice; falta si ninguno sale de un punto.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    puntos: Vec<Option<usize>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -208,11 +243,19 @@ pub fn escribir(d: &Documento) -> Result<Vec<u8>, String> {
             }]
         },
         lineas: d
-            .breaklines
+            .lineas
             .iter()
-            .map(|v| Linea {
-                clase: "breakline".to_owned(),
-                vertices: v.clone(),
+            .map(|l| DatosLinea {
+                clase: Clase::TODAS
+                    .iter()
+                    .find(|(c, _)| *c == l.clase)
+                    .map_or_else(String::new, |(_, n)| (*n).to_owned()),
+                vertices: l.vertices.iter().map(|v| [v.norte, v.este, v.cota]).collect(),
+                puntos: if l.vertices.iter().any(|v| v.punto.is_some()) {
+                    l.vertices.iter().map(|v| v.punto).collect()
+                } else {
+                    Vec::new()
+                },
             })
             .collect(),
         superficies: vec![d.superficie.clone()],
@@ -393,8 +436,32 @@ pub fn leer(datos: &[u8]) -> Result<Documento, String> {
     }
     let [superficie] = <[Superficie; 1]>::try_from(terreno.superficies)
         .map_err(|v| format!("El proyecto trae {} superficies y esta versión abre una.", v.len()))?;
-    if let Some(l) = terreno.lineas.iter().find(|l| l.clase != "breakline") {
-        return Err(format!("{nueva} Trae líneas de clase «{}».", l.clase));
+    let mut lineas = Vec::new();
+    for l in terreno.lineas {
+        let Some((clase, _)) = Clase::TODAS.into_iter().find(|(_, n)| *n == l.clase) else {
+            return Err(format!("{nueva} Trae líneas de clase «{}».", l.clase));
+        };
+        let sin_puntos = l.puntos.is_empty();
+        if !sin_puntos && l.puntos.len() != l.vertices.len()
+            || l.puntos.iter().flatten().any(|i| *i >= fuente.puntos.len())
+        {
+            return Err("El proyecto trae una línea que usa puntos que no existen.".to_owned());
+        }
+        let punto = |i: usize| if sin_puntos { None } else { l.puntos[i] };
+        lineas.push(Linea {
+            clase,
+            vertices: l
+                .vertices
+                .iter()
+                .enumerate()
+                .map(|(i, [norte, este, cota])| Vertice {
+                    norte: *norte,
+                    este: *este,
+                    cota: *cota,
+                    punto: punto(i),
+                })
+                .collect(),
+        });
     }
     let explanacion: Explanacion = sacar_json(&mut m, "explanacion.json")?;
     let positivo = |v: f64| v.is_finite() && v > 0.0;
@@ -413,7 +480,7 @@ pub fn leer(datos: &[u8]) -> Result<Documento, String> {
         sistema: proyecto.sistema,
         fuente,
         excluidos: excluidos.into_iter().collect(),
-        breaklines: terreno.lineas.into_iter().map(|l| l.vertices).collect(),
+        lineas,
         superficie,
         plataformas: explanacion.plataformas,
         ajeno,

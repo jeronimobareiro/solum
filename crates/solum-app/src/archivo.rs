@@ -122,6 +122,7 @@ mod pruebas {
     fn e(equidistancia: f64) -> Estado {
         Estado {
             excluidos: Vec::new(),
+            lineas: Vec::new(),
             equidistancia,
             lado_maximo: None,
             plataforma: None,

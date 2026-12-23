@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Herramienta de dibujo de la planta: vértices que se van marcando con clics.
+
+use anahi_formato::slm::Clase;
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Que {
+    Linea(Clase),
+    /// Zona para filtrar puntos: no queda en el proyecto.
+    Zona,
+}
+
+/// Un lugar en coordenadas locales y, si se pegó a uno, el punto del levantamiento.
+pub type Marca = ([f64; 2], Option<usize>);
+
+pub struct Trazo {
+    pub que: Que,
+    pub marcas: Vec<Marca>,
+}
+
+impl Trazo {
+    pub fn nuevo(que: Que) -> Self {
+        Self {
+            que,
+            marcas: Vec::new(),
+        }
+    }
+
+    pub fn cerrado(&self) -> bool {
+        self.que != Que::Linea(Clase::Breakline)
+    }
+
+    pub fn completo(&self) -> bool {
+        self.marcas.len() >= if self.cerrado() { 3 } else { 2 }
+    }
+
+    pub fn ayuda(&self) -> &'static str {
+        match self.que {
+            Que::Linea(Clase::Breakline) => "Tocá los puntos que une la breakline",
+            Que::Linea(Clase::Contorno) => "Marcá hasta dónde llega el terreno",
+            Que::Linea(Clase::Hueco) => "Marcá la zona sin terreno, como un edificio",
+            Que::Zona => "Marcá la zona de los puntos que buscás",
+        }
+    }
+}

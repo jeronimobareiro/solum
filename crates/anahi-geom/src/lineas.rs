@@ -174,7 +174,13 @@ pub(crate) fn recortar(
             let v = f.vertices();
             let c = f.center();
             let adentro = en_zona(contornos, huecos, [c.x, c.y]) && v.iter().all(|v| v.data().z.is_finite());
-            let de = match base.locate(c) {
+            // Los vértices de la malla original conservan su índice: buscar desde uno es inmediato.
+            let cerca = v.iter().map(|v| v.index()).min().filter(|i| *i < base.num_vertices());
+            let lugar = match cerca {
+                Some(i) => base.locate_with_hint(c, FixedVertexHandle::from_index(i)),
+                None => base.locate(c),
+            };
+            let de = match lugar {
                 PositionInTriangulation::OnFace(f) => f.index(),
                 PositionInTriangulation::OnEdge(e) => {
                     let e = base.directed_edge(e);

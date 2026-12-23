@@ -8,8 +8,11 @@ use eframe::egui::{
     vec2,
 };
 
+use anahi_formato::slm::Clase;
+
 use crate::datos::{Mapa, Proyecto};
 use crate::estilo::{Tema, con_signo, corto, letra, media, num, semi};
+use crate::trazo::{Marca, Que, Trazo};
 
 pub struct Camara {
     pub centro: [f64; 2],
@@ -19,6 +22,15 @@ pub struct Camara {
     pub encuadrada: bool,
     /// Se está arrastrando la plataforma y no la vista.
     pub moviendo: bool,
+    /// Vértice que se está arrastrando.
+    pub agarre: Option<Agarre>,
+}
+
+/// Un vértice de una línea, o uno nuevo que se inserta en ese lugar.
+#[derive(Clone, Copy)]
+pub struct Agarre {
+    pub vertice: usize,
+    pub nuevo: bool,
 }
 
 impl Camara {
@@ -46,12 +58,14 @@ pub struct Mostrar {
     pub triangulos: bool,
     pub curvas: bool,
     pub breaklines: bool,
+    pub contornos: bool,
     pub plataforma: bool,
     pub mapa: bool,
 }
 
 pub enum Clic {
     Punto(usize),
+    Linea(usize),
     Plataforma,
     Vacio,
 }
@@ -64,12 +78,23 @@ pub struct Eventos {
     pub seccion_lista: bool,
     /// Metros que se arrastró la plataforma elegida.
     pub mover: Option<[f64; 2]>,
+    /// Se soltó un vértice de la línea elegida.
+    pub vertice: Option<(Agarre, Marca)>,
+    /// Clic derecho sobre un vértice de la línea elegida.
+    pub borrar: Option<usize>,
+    /// Terminó de dibujarse la línea.
+    pub trazo_listo: bool,
 }
 
 /// Lo que la planta resalta o dibuja encima de las capas.
 pub struct Encima<'a> {
     pub plataforma: bool,
     pub punto: Option<usize>,
+    /// Línea elegida: muestra sus vértices y se puede editar.
+    pub linea: Option<usize>,
+    pub trazo: Option<&'a mut Trazo>,
+    /// Puntos que pasan el filtro.
+    pub filtrados: Option<&'a [usize]>,
     pub seccion: Option<&'a mut [[f64; 2]; 2]>,
     /// Con la herramienta activa, arrastrar marca la sección en vez de desplazar.
     pub trazando: bool,
@@ -94,8 +119,29 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, p: &Proyecto, cam: &mut Camara, ver: &Most
             cam.a_pantalla(r, [f.centro[0] + f.largo / 2.0, f.centro[1] + f.ancho / 2.0]),
         )
     };
+    if !resp.dragged() && !resp.drag_stopped() {
+        cam.agarre = None;
+    }
     if resp.drag_started() {
         let inicio = ui.input(|i| i.pointer.press_origin());
+        cam.agarre = inicio.and_then(|m| {
+            let cerca = |q: Pos2| q.distance(m) < 9.0;
+            let l = trazo_de(p, encima.linea?);
+            let v = l.iter().find(|(_, q)| cerca(cam.a_pantalla(r, *q)));
+            if let Some((i, _)) = v {
+                return Some(Agarre {
+                    vertice: *i,
+                    nuevo: false,
+                });
+            }
+            medios(r, cam, &l, cierre(p, encima.linea?))
+                .into_iter()
+                .find(|(_, q)| cerca(*q))
+                .map(|(i, _)| Agarre {
+                    vertice: i,
+                    nuevo: true,
+                })
+        });
         cam.moviendo = encima.plataforma && ver.plataforma && inicio.is_some_and(|m| cuerpo(cam).contains(m));
     }
     if encima.trazando {
@@ -113,7 +159,8 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, p: &Proyecto, cam: &mut Camara, ver: &Most
     } else if resp.dragged() {
         let d = resp.drag_delta();
         let m = [f64::from(d.x) / cam.escala, -f64::from(d.y) / cam.escala];
-        if cam.moviendo {
+        if cam.agarre.is_some() {
+        } else if cam.moviendo {
             ev.mover = Some(m);
         } else {
             cam.encuadrada = false;
@@ -141,7 +188,7 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, p: &Proyecto, cam: &mut Camara, ver: &Most
     // Rectángulos ya escritos: un rótulo nuevo que los toque no se dibuja.
     let mut ocupado = vec![
         Rect::from_min_max(pos2(r.left(), r.bottom() - 20.0), r.max),
-        Rect::from_min_size(r.min, vec2(200.0, 56.0)),
+        Rect::from_min_size(r.min, vec2(320.0, 56.0)),
         Rect::from_min_size(r.right_top() - vec2(125.0, 0.0), vec2(125.0, 56.0)),
         Rect::from_min_size(r.right_bottom() - vec2(200.0, 70.0), vec2(200.0, 70.0)),
     ];
@@ -182,14 +229,69 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, p: &Proyecto, cam: &mut Camara, ver: &Most
             }
         }
     }
+    // El vértice que se arrastra se pega a un punto y arrastra sus dos lados.
+    let raton = resp.interact_pointer_pos().or(resp.hover_pos());
+    let suelta = cam.agarre.zip(raton).map(|(a, m)| (a, iman(p, cam, r, ver, m)));
+    for (i, l) in p.lineas.iter().enumerate() {
+        let clase = l.clase;
+        let elegida = encima.linea == Some(i);
+        if !(elegida
+            || if clase == Clase::Breakline {
+                ver.breaklines
+            } else {
+                ver.contornos
+            })
+        {
+            continue;
+        }
+        let mut lugares = trazo_de(p, i);
+        if let Some((a, (q, _))) = suelta.filter(|_| elegida) {
+            let k = lugares
+                .iter()
+                .position(|(i, _)| *i >= a.vertice)
+                .unwrap_or(lugares.len());
+            if a.nuevo {
+                lugares.insert(k, (a.vertice, q));
+            } else if k < lugares.len() {
+                lugares[k].1 = q;
+            }
+        }
+        let mut v: Vec<Pos2> = lugares.iter().map(|(_, q)| xy(*q)).collect();
+        if clase != Clase::Breakline {
+            v.extend(v.first().copied());
+        }
+        let color = if elegida { t.acento } else { t.texto_2 };
+        let ancho = if elegida { 2.4 } else { 1.6 };
+        if clase == Clase::Breakline {
+            g.extend(Shape::dashed_line(&v, Stroke::new(ancho, color), 9.0, 4.0));
+        } else {
+            g.add(Shape::line(v, Stroke::new(ancho, color)));
+        }
+        if elegida {
+            for (_, q) in medios(r, cam, &lugares, cierre(p, i))
+                .iter()
+                .filter(|_| suelta.is_none())
+            {
+                g.circle(*q, 2.5, t.panel, Stroke::new(1.0, t.acento));
+            }
+            for (_, q) in &lugares {
+                g.rect(
+                    Rect::from_center_size(xy(*q), vec2(7.0, 7.0)),
+                    1.0,
+                    t.panel,
+                    Stroke::new(1.5, t.acento),
+                    StrokeKind::Middle,
+                );
+            }
+        }
+    }
     if ver.breaklines {
-        for l in &p.breaklines {
-            let v: Vec<Pos2> = l.iter().map(|q| xy([q.x, q.y])).collect();
-            g.extend(Shape::dashed_line(&v, Stroke::new(1.6, t.texto_2), 9.0, 4.0));
+        for c in &p.cruces {
+            g.circle_stroke(xy(c.lugar), 8.0, Stroke::new(2.0, t.corte));
         }
     }
     if ver.puntos {
-        puntos(&g, r, t, p, cam, &mut ocupado);
+        puntos(&g, r, t, p, cam, encima.filtrados.unwrap_or(&[]), &mut ocupado);
     }
     if ver.mapa {
         mapa(&g, r, t, &p.mapa, cam);
@@ -205,13 +307,27 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, p: &Proyecto, cam: &mut Camara, ver: &Most
         let q = p.puntos[i];
         let c = xy([q.x, q.y]);
         g.circle_stroke(c, 6.0, Stroke::new(2.0, t.acento));
-        let texto = format!("{} · {}", p.fichas[i].nombre, num(q.z, 3));
+        let texto = format!("{} · {}", p.fuente.puntos[i].nombre, num(q.z, 3));
         placa(&g, t, c + vec2(0.0, -17.0), &texto, t.acento_texto);
     }
     if let Some(s) = seccion {
         linea_seccion(&g, t, s.map(xy), encima.marca.map(|d| xy(sobre(s, d))));
     }
     escala_y_norte(&g, r, t, cam);
+    if resp.drag_stopped() {
+        ev.vertice = suelta;
+    }
+    if let Some(z) = encima.trazo {
+        ev.trazo_listo = dibujar(ui, &g, t, p, cam, ver, &resp, z);
+        ev.raton = resp.hover_pos().map(|m| cam.a_mundo(r, m));
+        return ev;
+    }
+    if resp.secondary_clicked()
+        && let (Some(i), Some(m)) = (encima.linea, resp.interact_pointer_pos())
+    {
+        let v = trazo_de(p, i);
+        ev.borrar = v.iter().find(|(_, q)| xy(*q).distance(m) < 9.0).map(|(k, _)| *k);
+    }
 
     ev.raton = resp.hover_pos().map(|m| cam.a_mundo(r, m));
     if resp.clicked()
@@ -225,13 +341,138 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, p: &Proyecto, cam: &mut Camara, ver: &Most
             .map(|(i, q)| (i, xy([q.x, q.y]).distance(m)))
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .filter(|(_, d)| ver.puntos && *d < 9.0);
+        let linea = || {
+            (0..p.lineas.len())
+                .filter(|i| match p.lineas[*i].clase {
+                    Clase::Breakline => ver.breaklines,
+                    _ => ver.contornos,
+                })
+                .find(|i| {
+                    let mut v: Vec<Pos2> = trazo_de(p, *i).iter().map(|(_, q)| xy(*q)).collect();
+                    if p.lineas[*i].clase != Clase::Breakline {
+                        v.extend(v.first().copied());
+                    }
+                    v.windows(2).any(|w| a_segmento(m, w[0], w[1]) < 6.0)
+                })
+        };
         ev.clic = Some(match cerca {
             Some((i, _)) => Clic::Punto(i),
+            None if let Some(i) = linea() => Clic::Linea(i),
             None if ver.plataforma && cuerpo.contains(m) => Clic::Plataforma,
             None => Clic::Vacio,
         });
     }
     ev
+}
+
+/// Vértices en uso de una línea, en planta.
+fn trazo_de(p: &Proyecto, i: usize) -> Vec<(usize, [f64; 2])> {
+    p.trazos[i].iter().map(|(k, q)| (*k, [q.x, q.y])).collect()
+}
+
+/// Dónde se inserta un vértice en el lado que cierra la línea; `None` si es abierta.
+fn cierre(p: &Proyecto, i: usize) -> Option<usize> {
+    let l = &p.lineas[i];
+    (l.clase != Clase::Breakline).then_some(l.vertices.len())
+}
+
+/// Medio de cada lado con lugar para agarrarlo, y dónde se insertaría el vértice.
+fn medios(r: Rect, cam: &Camara, v: &[(usize, [f64; 2])], cierre: Option<usize>) -> Vec<(usize, Pos2)> {
+    let ultimo = cierre.and_then(|i| Some((i, v.last()?.1, v.first()?.1)));
+    v.windows(2)
+        .map(|w| (w[1].0, w[0].1, w[1].1))
+        .chain(ultimo)
+        .map(|(i, a, b)| (i, cam.a_pantalla(r, a), cam.a_pantalla(r, b)))
+        .filter(|(_, a, b)| a.distance(*b) > 40.0)
+        .map(|(i, a, b)| (i, a.lerp(b, 0.5)))
+        .collect()
+}
+
+fn a_segmento(m: Pos2, a: Pos2, b: Pos2) -> f32 {
+    let d = b - a;
+    let k = if d.length_sq() > 0.0 {
+        ((m - a).dot(d) / d.length_sq()).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (a + d * k).distance(m)
+}
+
+/// El lugar señalado, pegado al punto en uso o al vértice de otra línea que esté cerca.
+fn iman(p: &Proyecto, cam: &Camara, r: Rect, ver: &Mostrar, m: Pos2) -> Marca {
+    let d = |q: [f64; 2]| cam.a_pantalla(r, q).distance(m);
+    let puntos = p.puntos.iter().enumerate().filter(|(i, _)| ver.puntos && p.usado[*i]);
+    let vertices = p.trazos.iter().flatten().filter(|_| ver.breaklines);
+    puntos
+        .map(|(i, q)| ([q.x, q.y], Some(i)))
+        .chain(vertices.map(|(_, q)| ([q.x, q.y], None)))
+        .map(|c| (d(c.0), c))
+        .filter(|(d, _)| *d < 10.0)
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map_or_else(|| (cam.a_mundo(r, m), None), |(_, c)| c)
+}
+
+/// Atiende la herramienta de dibujo y muestra lo marcado. Dice si la línea quedó lista.
+#[allow(clippy::too_many_arguments)]
+fn dibujar(
+    ui: &Ui,
+    g: &Painter,
+    t: &Tema,
+    p: &Proyecto,
+    cam: &Camara,
+    ver: &Mostrar,
+    resp: &eframe::egui::Response,
+    z: &mut Trazo,
+) -> bool {
+    use eframe::egui::{CursorIcon, Key};
+    let r = resp.rect;
+    let xy = |q: [f64; 2]| cam.a_pantalla(r, q);
+    let teclas = !ui.ctx().egui_wants_keyboard_input();
+    let mut listo = teclas && ui.input(|i| i.key_pressed(Key::Enter));
+    if teclas && ui.input(|i| i.key_pressed(Key::Backspace)) {
+        z.marcas.pop();
+    }
+    let puntero = resp.hover_pos().map(|m| (m, iman(p, cam, r, ver, m)));
+    // Una breakline lleva cota en cada vértice: afuera del terreno solo puede ir en un punto.
+    let vale = |(q, punto): Marca| z.que != Que::Linea(Clase::Breakline) || p.vertice(q, punto).is_some();
+    if let Some((m, marca)) = puntero {
+        ui.ctx().set_cursor_icon(if vale(marca) {
+            CursorIcon::Crosshair
+        } else {
+            CursorIcon::NotAllowed
+        });
+        let sobre = |q: Option<&Marca>| q.is_some_and(|(q, _)| xy(*q).distance(m) < 8.0);
+        if resp.clicked() {
+            if z.cerrado() && z.marcas.len() > 2 && sobre(z.marcas.first()) {
+                listo = true;
+            } else if sobre(z.marcas.last()) {
+                listo |= resp.double_clicked();
+            } else if vale(marca) {
+                z.marcas.push(marca);
+            }
+        }
+    }
+    let mut v: Vec<Pos2> = z.marcas.iter().map(|(q, _)| xy(*q)).collect();
+    let firmes = v.len();
+    if let Some((_, marca)) = puntero.filter(|(_, m)| vale(*m)) {
+        v.push(xy(marca.0));
+        if marca.1.is_some() {
+            g.circle_stroke(xy(marca.0), 7.0, Stroke::new(1.5, t.acento));
+        }
+    }
+    if z.cerrado() && v.len() > 2 {
+        g.extend(Shape::dashed_line(
+            &[v[v.len() - 1], v[0]],
+            Stroke::new(1.2, t.acento),
+            4.0,
+            4.0,
+        ));
+    }
+    g.add(Shape::line(v.clone(), Stroke::new(2.2, t.acento)));
+    for q in &v[..firmes] {
+        g.circle(*q, 3.5, t.panel, Stroke::new(1.5, t.acento));
+    }
+    listo && z.completo()
 }
 
 /// Punto de la sección a la distancia `d` de su inicio.
@@ -241,7 +482,7 @@ fn sobre([a, b]: &[[f64; 2]; 2], d: f64) -> [f64; 2] {
 }
 
 /// Cruz en cada punto y su cota donde entra sin pisar otro rótulo. De cerca, también el número.
-fn puntos(g: &Painter, r: Rect, t: &Tema, p: &Proyecto, cam: &Camara, ocupado: &mut Vec<Rect>) {
+fn puntos(g: &Painter, r: Rect, t: &Tema, p: &Proyecto, cam: &Camara, filtrados: &[usize], ocupado: &mut Vec<Rect>) {
     let s = Stroke::new(1.0, t.texto_2);
     let (con_cruz, con_numero) = (cam.escala >= 14.0, cam.escala >= 24.0);
     let en_vista: Vec<(usize, Pos2)> = p
@@ -251,16 +492,20 @@ fn puntos(g: &Painter, r: Rect, t: &Tema, p: &Proyecto, cam: &Camara, ocupado: &
         .map(|(i, q)| (i, cam.a_pantalla(r, [q.x, q.y])))
         .filter(|(_, c)| r.contains(*c))
         .collect();
+    let filtrado = |i: usize| filtrados.binary_search(&i).is_ok();
     // Con la vista llena de puntos las cotas no entran: alcanza un punto por lugar de la pantalla.
     if en_vista.len() > 20_000 {
-        let lugares: HashSet<(i32, i32)> = en_vista
-            .iter()
-            .map(|(_, c)| ((c.x / 3.0) as i32, (c.y / 3.0) as i32))
-            .collect();
         let mut malla = Mesh::default();
-        for (x, y) in lugares {
-            let c = pos2(x as f32 * 3.0 + 1.5, y as f32 * 3.0 + 1.5);
-            malla.add_colored_rect(Rect::from_center_size(c, vec2(1.0, 1.0)), t.deshabilitado);
+        for (resaltados, color, lado) in [(false, t.deshabilitado, 1.0), (true, t.acento, 2.0)] {
+            let lugares: HashSet<(i32, i32)> = en_vista
+                .iter()
+                .filter(|(i, _)| filtrado(*i) == resaltados)
+                .map(|(_, c)| ((c.x / 3.0) as i32, (c.y / 3.0) as i32))
+                .collect();
+            for (x, y) in lugares {
+                let c = pos2(x as f32 * 3.0 + 1.5, y as f32 * 3.0 + 1.5);
+                malla.add_colored_rect(Rect::from_center_size(c, vec2(lado, lado)), color);
+            }
         }
         g.add(Shape::mesh(malla));
         return;
@@ -281,6 +526,16 @@ fn puntos(g: &Painter, r: Rect, t: &Tema, p: &Proyecto, cam: &Camara, ocupado: &
             .any(|(j, o)| *j != i && zona.contains(*o))
     };
     for (i, c) in &en_vista {
+        if filtrado(*i) {
+            g.circle_filled(*c, 3.0, t.acento);
+        }
+        // Los que no se usan quedan a la vista, tachados y sin cota.
+        if !p.usado[*i] {
+            let s = Stroke::new(1.2, t.corte);
+            g.line_segment([*c - vec2(3.0, 3.0), *c + vec2(3.0, 3.0)], s);
+            g.line_segment([*c - vec2(3.0, -3.0), *c + vec2(3.0, -3.0)], s);
+            continue;
+        }
         if con_cruz {
             g.line_segment([*c - vec2(2.5, 0.0), *c + vec2(2.5, 0.0)], s);
             g.line_segment([*c - vec2(0.0, 2.5), *c + vec2(0.0, 2.5)], s);
@@ -304,7 +559,7 @@ fn puntos(g: &Painter, r: Rect, t: &Tema, p: &Proyecto, cam: &Camara, ocupado: &
             g.text(
                 arriba,
                 Align2::LEFT_CENTER,
-                &p.fichas[*i].nombre,
+                &p.fuente.puntos[*i].nombre,
                 letra(10.0),
                 t.texto_3,
             );

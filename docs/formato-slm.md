@@ -13,13 +13,16 @@ Guarda lo que la persona aportó o decidió. Los triángulos, las curvas y los v
 | `fuentes/<sha256>/original` | El archivo importado, byte por byte. |
 | `fuentes/<sha256>/puntos.bin` | Puntos leídos: todos los nortes, todos los estes y todas las cotas, en `f64` little-endian. |
 | `fuentes/<sha256>/fichas.json` | Línea del archivo, nombre y código de cada punto. |
-| `terreno.json` | Puntos excluidos, breaklines y datos de la superficie. |
+| `terreno.json` | Puntos excluidos, breaklines, contornos, huecos y datos de la superficie. |
 | `explanacion.json` | Plataformas. |
 
 ## Reglas
 
 - Las coordenadas son las del sistema del proyecto, siempre en el orden norte, este, cota.
 - Los taludes son horizontal:vertical.
+- Cada línea de `terreno.json` tiene una `clase`: `breakline`, `contorno` o `hueco`. Los contornos y los huecos son polígonos que se cierran solos; su cota no se usa y va en 0.
+- Una breakline puede traer `puntos`: para cada vértice, su lugar en la fuente o `null`. Si ese punto se excluye, la línea lo saltea.
+- Las clases de línea que no se conocen impiden abrir.
 - Los puntos excluidos se nombran por su lugar en la fuente. La fuente no cambia nunca.
 - Cada módulo del manifiesto declara `version`, `miembros` y `requerido`. Un módulo desconocido y no requerido se conserva al guardar. Uno requerido, o de una versión más nueva, impide abrir.
 - Una `schema_version` más nueva impide abrir.

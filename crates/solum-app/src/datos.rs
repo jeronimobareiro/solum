@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! El terreno abierto con su plataforma, y el levantamiento de ejemplo, que es generado.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
-use anahi_formato::slm::{self, Ajeno, Documento, Fuente};
+use anahi_formato::slm::{self, Ajeno, Clase, Documento, Fuente, Linea, Vertice};
 use anahi_formato::{PuntoLeido, texto};
-use anahi_geom::{Plataforma, Punto, Repetidos, Talud, Tin, Volumen, unificar};
+use anahi_geom::{Cruce, Estadisticas, Plataforma, Punto, Repetidos, Talud, Tin, Volumen, cruce_propio, unificar};
+
+use crate::estilo::num;
 
 const ESQUINA: [f64; 2] = [102.0, 112.0];
 const EXTENSION: [f64; 2] = [150.0, 83.0];
@@ -45,16 +48,11 @@ pub struct Muestra {
     pub fin: f64,
 }
 
-/// Nombre y código de un punto, como vinieron en el archivo.
-pub struct Ficha {
-    pub nombre: String,
-    pub codigo: String,
-}
-
 /// Lo que la persona puede cambiar después de importar. Deshacer vuelve a uno anterior.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Estado {
     pub excluidos: Vec<usize>,
+    pub lineas: Vec<Linea>,
     pub equidistancia: f64,
     pub lado_maximo: Option<f64>,
     pub plataforma: Option<Plataforma>,
@@ -92,19 +90,22 @@ pub struct Proyecto {
     pub fuente: Arc<Fuente>,
     /// Puntos de la fuente que no se usan.
     pub excluidos: Vec<usize>,
-    /// Lugar en la fuente de cada uno de `puntos`.
-    pub indices: Vec<usize>,
+    /// Breaklines, contornos y huecos, como se guardan.
+    pub lineas: Vec<Linea>,
     repetidos: Repetidos,
-    /// Breaklines como se guardan: norte, este y cota.
-    lineas: Vec<Vec<[f64; 3]>>,
     ajeno: Ajeno,
     pub origen: [f64; 2],
     pub esquina: [f64; 2],
     pub extension: [f64; 2],
+    /// Todos los de la fuente, en el mismo orden, y cuáles se usan.
     pub puntos: Vec<Punto>,
-    pub fichas: Vec<Ficha>,
-    pub breaklines: Vec<Vec<Punto>>,
+    pub usado: Vec<bool>,
+    /// Vértices de cada línea que están en uso, con su lugar en la línea.
+    pub trazos: Vec<Vec<(usize, Punto)>>,
+    /// Breaklines que se cruzan con cotas distintas.
+    pub cruces: Vec<Cruce>,
     pub tin: Tin,
+    pub resumen: Estadisticas,
     /// Lado exterior máximo de un triángulo del borde.
     pub lado_maximo: Option<f64>,
     pub curvas: Vec<Curva>,
@@ -171,7 +172,7 @@ impl Proyecto {
             puntos.push(en(u, v));
         }
         let origen = [435_000.0, 7_240_000.0];
-        let lineas: Vec<Vec<[f64; 3]>> = [
+        let lineas: Vec<Linea> = [
             [[0.03, 0.10], [0.12, 0.30], [0.15, 0.55], [0.10, 0.90]],
             [[0.20, 0.06], [0.30, 0.10], [0.44, 0.07], [0.60, 0.12]],
             [[0.80, 0.10], [0.84, 0.30], [0.82, 0.55], [0.88, 0.80]],
@@ -187,9 +188,18 @@ impl Proyecto {
                     v.push(en(w[0][0] + f * (w[1][0] - w[0][0]), w[0][1] + f * (w[1][1] - w[0][1])));
                 }
             }
-            v.iter()
-                .map(|p: &Punto| [origen[1] + p.y, origen[0] + p.x, p.z])
-                .collect()
+            Linea {
+                clase: Clase::Breakline,
+                vertices: v
+                    .iter()
+                    .map(|p: &Punto| Vertice {
+                        norte: origen[1] + p.y,
+                        este: origen[0] + p.x,
+                        cota: p.z,
+                        punto: None,
+                    })
+                    .collect(),
+            }
         })
         .collect();
         let mut csv = "Punto,Norte,Este,Cota,Código\n".to_owned();
@@ -208,7 +218,6 @@ impl Proyecto {
         p.nombre = "Terreno de ejemplo".to_owned();
         p.sistema = "UTM 21S".to_owned();
         p.lado_maximo = None;
-        p.tin.limitar(None);
         p.hay_plataforma = true;
         p.plataforma = Plataforma {
             centro: [ESQUINA[0] + 78.0, ESQUINA[1] + 42.0],
@@ -218,8 +227,7 @@ impl Proyecto {
             talud_corte: 1.0,
             talud_relleno: 1.5,
         };
-        p.trazar_curvas();
-        p.recalcular();
+        p.limitar();
         Ok(p)
     }
 
@@ -232,8 +240,7 @@ impl Proyecto {
     ) -> Result<Self, String> {
         let mut p = Self::armar(Arc::new(fuente), excluidos, Vec::new(), repetidos)?;
         sistema.clone_into(&mut p.sistema);
-        p.trazar_curvas();
-        p.recalcular();
+        p.limitar();
         Ok(p)
     }
 
@@ -241,7 +248,7 @@ impl Proyecto {
     pub fn desde(d: Documento, nombre: &str) -> Result<Self, String> {
         let repetidos = Repetidos::de_clave(&d.superficie.duplicados)
             .ok_or_else(|| format!("Regla de puntos repetidos desconocida: «{}».", d.superficie.duplicados))?;
-        let mut p = Self::armar(Arc::new(d.fuente), d.excluidos, d.breaklines, repetidos)?;
+        let mut p = Self::armar(Arc::new(d.fuente), d.excluidos, d.lineas, repetidos)?;
         nombre.clone_into(&mut p.nombre);
         p.sistema = d.sistema;
         p.ajeno = d.ajeno;
@@ -276,6 +283,7 @@ impl Proyecto {
         }
         p.aplicar(Estado {
             excluidos: p.excluidos.clone(),
+            lineas: p.lineas.clone(),
             equidistancia: d.superficie.equidistancia,
             lado_maximo: d.superficie.lado_maximo,
             plataforma,
@@ -289,7 +297,7 @@ impl Proyecto {
             sistema: self.sistema.clone(),
             fuente: Fuente::clone(&self.fuente),
             excluidos: self.excluidos.clone(),
-            breaklines: self.lineas.clone(),
+            lineas: self.lineas.clone(),
             superficie: slm::Superficie {
                 nombre: "Terreno natural".to_owned(),
                 duplicados: self.repetidos.clave().to_owned(),
@@ -317,6 +325,7 @@ impl Proyecto {
     pub fn estado(&self) -> Estado {
         Estado {
             excluidos: self.excluidos.clone(),
+            lineas: self.lineas.clone(),
             equidistancia: self.equidistancia,
             lado_maximo: self.lado_maximo,
             plataforma: self.hay_plataforma.then_some(self.plataforma),
@@ -325,8 +334,8 @@ impl Proyecto {
 
     /// Pasa a otro estado y recalcula. Si no se puede, deja todo como estaba.
     pub fn aplicar(&mut self, e: Estado) -> Result<(), String> {
-        if e.excluidos != self.excluidos {
-            let nuevo = Self::armar(self.fuente.clone(), e.excluidos, self.lineas.clone(), self.repetidos)?;
+        if e.excluidos != self.excluidos || e.lineas != self.lineas {
+            let nuevo = Self::armar(self.fuente.clone(), e.excluidos, e.lineas, self.repetidos)?;
             let anterior = std::mem::replace(self, nuevo);
             self.nombre = anterior.nombre;
             self.sistema = anterior.sistema;
@@ -347,41 +356,90 @@ impl Proyecto {
     fn armar(
         fuente: Arc<Fuente>,
         mut excluidos: Vec<usize>,
-        lineas: Vec<Vec<[f64; 3]>>,
+        lineas: Vec<Linea>,
         repetidos: Repetidos,
     ) -> Result<Self, String> {
         excluidos.sort_unstable();
         excluidos.dedup();
         let origen = origen_de(&fuente.puntos);
-        let indices: Vec<usize> = (0..fuente.puntos.len())
-            .filter(|i| excluidos.binary_search(i).is_err())
-            .collect();
-        let puntos: Vec<Punto> = indices.iter().map(|i| local(&fuente.puntos[*i], origen)).collect();
-        let breaklines: Vec<Vec<Punto>> = lineas
+        let puntos: Vec<Punto> = fuente.puntos.iter().map(|p| local(p, origen)).collect();
+        let mut usado = vec![true; puntos.len()];
+        for i in &excluidos {
+            usado[*i] = false;
+        }
+        let en_uso: Vec<Punto> = (0..puntos.len()).filter(|i| usado[*i]).map(|i| puntos[i]).collect();
+        let unicos = unificar(&en_uso, TOLERANCIA, repetidos);
+        // Si varios puntos comparten el lugar, una línea que pasa por ahí usa la cota ya resuelta.
+        let lugar = |p: &Punto| (p.x.to_bits(), p.y.to_bits());
+        let resueltas: HashMap<_, f64> = if unicos.len() < en_uso.len() {
+            unicos.iter().map(|p| (lugar(p), p.z)).collect()
+        } else {
+            HashMap::new()
+        };
+        let trazos: Vec<Vec<(usize, Punto)>> = lineas
             .iter()
             .map(|l| {
-                l.iter()
-                    .map(|[n, e, z]| Punto {
-                        x: e - origen[0],
-                        y: n - origen[1],
-                        z: *z,
-                    })
-                    .collect()
+                let en = |(i, v): (usize, &Vertice)| match v.punto {
+                    Some(k) if !usado[k] => None,
+                    Some(k) => {
+                        let p = puntos[k];
+                        let z = resueltas.get(&lugar(&p)).copied().unwrap_or(p.z);
+                        Some((i, Punto { z, ..p }))
+                    }
+                    None => Some((
+                        i,
+                        Punto {
+                            x: v.este - origen[0],
+                            y: v.norte - origen[1],
+                            z: v.cota,
+                        },
+                    )),
+                };
+                l.vertices.iter().enumerate().filter_map(en).collect()
             })
             .collect();
-        let unicos = unificar(&puntos, TOLERANCIA, repetidos);
+        let clases = &lineas;
+        let de = |clase: Clase| (0..clases.len()).filter(move |i| clases[*i].clase == clase);
+        let breaklines: Vec<Vec<Punto>> = de(Clase::Breakline)
+            .map(|i| trazos[i].iter().map(|(_, p)| *p).collect())
+            .collect();
+        let poligonos = |clase: Clase| -> Result<Vec<Vec<[f64; 2]>>, String> {
+            de(clase)
+                .map(|i| {
+                    let v: Vec<[f64; 2]> = trazos[i].iter().map(|(_, p)| [p.x, p.y]).collect();
+                    let nombre = if clase == Clase::Hueco { "hueco" } else { "contorno" };
+                    if v.len() < 3 {
+                        return Err(format!("El {nombre} necesita al menos tres vértices."));
+                    }
+                    match cruce_propio(&v) {
+                        Some([x, y]) => Err(format!(
+                            "El {nombre} se cruza a sí mismo cerca de N {}, E {}.",
+                            num(origen[1] + y, 2),
+                            num(origen[0] + x, 2)
+                        )),
+                        None => Ok(v),
+                    }
+                })
+                .collect()
+        };
+        let (contornos, huecos) = (poligonos(Clase::Contorno)?, poligonos(Clase::Hueco)?);
         if unicos.len() < 3 {
             return Err("Hacen falta al menos tres puntos en lugares distintos.".to_owned());
         }
-        let (mut tin, _) = Tin::nuevo(&unicos, &breaklines).map_err(|e| e.to_string())?;
+        let (mut tin, cruces) = Tin::nuevo(&unicos, &breaklines).map_err(|e| e.to_string())?;
         if tin.caras.is_empty() {
             return Err("Todos los puntos están sobre una misma recta: no forman una superficie.".to_owned());
+        }
+        tin.recortar(contornos, huecos).map_err(|e| e.to_string())?;
+        if tin.caras.is_empty() {
+            return Err("Así no queda nada de terreno: revisá el contorno y los huecos.".to_owned());
         }
         let lado = lado_propuesto(&tin);
         tin.limitar(Some(lado));
         let caja = |eje: fn(&Punto) -> f64| {
             tin.vertices
                 .iter()
+                .filter(|p| p.z.is_finite())
                 .map(eje)
                 .fold((f64::MAX, f64::MIN), |(a, b), v| (a.min(v), b.max(v)))
         };
@@ -394,16 +452,8 @@ impl Proyecto {
             nombre: fuente.archivo.clone(),
             sistema: String::new(),
             ejemplo: fuente.archivo == EJEMPLO,
-            fichas: indices
-                .iter()
-                .map(|i| Ficha {
-                    nombre: fuente.puntos[*i].nombre.clone(),
-                    codigo: fuente.puntos[*i].codigo.clone(),
-                })
-                .collect(),
             fuente,
             excluidos,
-            indices,
             repetidos,
             lineas,
             ajeno: Ajeno::default(),
@@ -411,8 +461,11 @@ impl Proyecto {
             esquina: [x0, y0],
             extension: [x1 - x0, y1 - y0],
             puntos,
-            breaklines,
+            usado,
+            trazos,
+            cruces,
             tin,
+            resumen: Estadisticas::default(),
             lado_maximo: Some(lado),
             curvas: Vec::new(),
             equidistancia,
@@ -452,7 +505,11 @@ impl Proyecto {
 
     /// Pone una plataforma a nivel del terreno, en `cerca` si ahí hay terreno.
     pub fn agregar_plataforma(&mut self, cerca: [f64; 2]) {
-        let [a, b, d] = self.tin.caras[self.tin.caras.len() / 2].map(|i| self.tin.vertices[i]);
+        // Un lado máximo muy corto puede haber quitado todos los triángulos.
+        let Some(cara) = self.tin.caras.get(self.tin.caras.len() / 2) else {
+            return;
+        };
+        let [a, b, d] = cara.map(|i| self.tin.vertices[i]);
         let en_cara = [(a.x + b.x + d.x) / 3.0, (a.y + b.y + d.y) / 3.0];
         let (centro, z) = [cerca, self.centro(), en_cara]
             .into_iter()
@@ -477,6 +534,10 @@ impl Proyecto {
     /// Cambia el límite de lado del borde y rehace lo que depende de la superficie.
     pub fn limitar(&mut self) {
         self.tin.limitar(self.lado_maximo);
+        self.resumen = self.tin.estadisticas();
+        if !self.tin.caras.is_empty() {
+            (self.cota_min, self.cota_max) = (self.resumen.cota_min, self.resumen.cota_max);
+        }
         self.trazar_curvas();
         self.recalcular();
     }
@@ -584,6 +645,29 @@ impl Proyecto {
         [[f.centro[0] - m, f.centro[1]], [f.centro[0] + m, f.centro[1]]]
     }
 
+    pub fn en_uso(&self) -> usize {
+        self.puntos.len() - self.excluidos.len()
+    }
+
+    /// Vértice de breakline en un punto o en un lugar del terreno; `None` si ahí no hay cota.
+    pub fn vertice(&self, lugar: [f64; 2], punto: Option<usize>) -> Option<Vertice> {
+        let p = match punto {
+            Some(i) => self.puntos[i],
+            None => Punto {
+                x: lugar[0],
+                y: lugar[1],
+                z: self.tin.cota(lugar[0], lugar[1])?,
+            },
+        };
+        Some(Vertice {
+            norte: self.origen[1] + p.y,
+            este: self.origen[0] + p.x,
+            // Al milímetro, como un punto medido.
+            cota: (p.z * 1000.0).round() / 1000.0,
+            punto,
+        })
+    }
+
     pub fn centro(&self) -> [f64; 2] {
         [
             self.esquina[0] + self.extension[0] / 2.0,
@@ -677,13 +761,128 @@ mod pruebas {
         Proyecto::importado(fuente, Vec::new(), Repetidos::Promedio, "")
     }
 
+    /// Las del ejemplo, una breakline por puntos, un contorno y un hueco.
+    fn con_lineas(p: &Proyecto) -> Vec<Linea> {
+        let mut l = p.lineas.clone();
+        let en = |x: f64, y: f64| Vertice {
+            norte: p.origen[1] + y,
+            este: p.origen[0] + x,
+            cota: 0.0,
+            punto: None,
+        };
+        l.push(Linea {
+            clase: Clase::Breakline,
+            vertices: [60, 700, 1300].map(|i| p.vertice([0.0; 2], Some(i)).unwrap()).to_vec(),
+        });
+        l.push(Linea {
+            clase: Clase::Contorno,
+            vertices: vec![en(110.0, 115.0), en(240.0, 120.0), en(235.0, 190.0), en(105.0, 188.0)],
+        });
+        l.push(Linea {
+            clase: Clase::Hueco,
+            vertices: vec![en(120.0, 130.0), en(135.0, 130.0), en(135.0, 145.0)],
+        });
+        l
+    }
+
+    #[test]
+    fn contorno_hueco_y_puntos_enlazados() {
+        let mut p = Proyecto::ejemplo().unwrap();
+        let area = p.resumen.area;
+        let lineas = con_lineas(&p);
+        p.aplicar(Estado {
+            lineas: lineas.clone(),
+            ..p.estado()
+        })
+        .unwrap();
+        // Los dos polígonos están enteros adentro de lo medido: el área sale de la fórmula.
+        let gauss = |v: &[Vertice]| {
+            (0..v.len())
+                .map(|i| (v[i], v[(i + 1) % v.len()]))
+                .map(|(a, b)| {
+                    (a.este - v[0].este) * (b.norte - v[0].norte) - (b.este - v[0].este) * (a.norte - v[0].norte)
+                })
+                .sum::<f64>()
+                .abs()
+                / 2.0
+        };
+        let esperada = gauss(&lineas[5].vertices) - gauss(&lineas[6].vertices);
+        assert!(
+            (p.resumen.area - esperada).abs() < 1e-6,
+            "{} {esperada}",
+            p.resumen.area
+        );
+        assert!(p.cotas(130.0, 133.0).is_none() && p.cotas(104.0, 150.0).is_none());
+        // Al sacar un punto, la breakline que lo usaba lo saltea; al volver, lo recupera.
+        let trazo = p.trazos[4].clone();
+        assert_eq!(trazo.len(), 3);
+        p.aplicar(Estado {
+            excluidos: vec![700],
+            ..p.estado()
+        })
+        .unwrap();
+        assert_eq!(p.trazos[4].iter().map(|(i, _)| *i).collect::<Vec<_>>(), [0, 2]);
+        p.aplicar(Estado {
+            excluidos: Vec::new(),
+            ..p.estado()
+        })
+        .unwrap();
+        assert_eq!(p.trazos[4], trazo);
+        // Sin líneas nuevas, el terreno del principio.
+        p.aplicar(Estado {
+            lineas: lineas[..4].to_vec(),
+            ..p.estado()
+        })
+        .unwrap();
+        assert_eq!(p.resumen.area, area);
+        // Un contorno en moño o que no deja nada se rechaza sin romper lo que había.
+        for orden in [[0, 2, 1, 3], [0, 0, 1, 2]] {
+            let mut malas = lineas.clone();
+            malas[5].vertices = orden.map(|i| lineas[5].vertices[i]).to_vec();
+            assert!(
+                p.aplicar(Estado {
+                    lineas: malas,
+                    ..p.estado()
+                })
+                .is_err()
+            );
+        }
+        assert_eq!((p.resumen.area, p.lineas.len()), (area, 4));
+    }
+
+    #[test]
+    fn una_breakline_usa_la_cota_resuelta_de_los_repetidos() {
+        let p = |x: f64, y: f64, z: f64| Punto { x, y, z };
+        let mut t = terreno(vec![
+            p(0.0, 0.0, 1.0),
+            p(10.0, 0.0, 1.0),
+            p(10.0, 10.0, 1.0),
+            p(0.0, 10.0, 1.0),
+            p(5.0, 5.0, 1.0),
+            p(5.0, 5.0, 3.0),
+        ])
+        .unwrap();
+        assert_eq!(t.cotas(5.0, 5.0).unwrap().0, 2.0);
+        let vertices = [0, 4, 2].map(|i| t.vertice([0.0; 2], Some(i)).unwrap()).to_vec();
+        t.aplicar(Estado {
+            lineas: vec![Linea {
+                clase: Clase::Breakline,
+                vertices,
+            }],
+            ..t.estado()
+        })
+        .unwrap();
+        assert_eq!(t.cotas(5.0, 5.0).unwrap().0, 2.0);
+    }
+
     #[test]
     fn abrir_lo_guardado_da_los_mismos_numeros() {
         let mut p = Proyecto::ejemplo().unwrap();
         p.plataforma.centro = [180.0 + 1.0 / 3.0, 154.123_456_789_1];
         p.equidistancia = 0.25;
         p.aplicar(Estado {
-            excluidos: vec![700, 3],
+            excluidos: vec![3, 700],
+            lineas: con_lineas(&p),
             lado_maximo: Some(12.5),
             ..p.estado()
         })
@@ -696,13 +895,14 @@ mod pruebas {
         assert_eq!(q.volumen, p.volumen);
         assert_eq!(q.tin.vertices, p.tin.vertices);
         assert_eq!(q.tin.caras, p.tin.caras);
-        assert_eq!((q.puntos.len(), q.nombre.as_str(), q.ejemplo), (1418, "obra", true));
+        assert_eq!((q.en_uso(), q.nombre.as_str(), q.ejemplo), (1418, "obra", true));
     }
 
     #[test]
     fn excluir_y_volver_atras() {
         let mut p = Proyecto::ejemplo().unwrap();
         let (antes, volumen, version) = (p.estado(), p.volumen, p.version);
+        let terreno = (p.tin.vertices.clone(), p.tin.caras.clone());
         // El punto más cercano al centro de la plataforma: sacarlo tiene que cambiar el volumen.
         let c = p.plataforma.centro;
         let d = |i: usize| (p.puntos[i].x - c[0]).hypot(p.puntos[i].y - c[1]);
@@ -712,19 +912,21 @@ mod pruebas {
             ..antes.clone()
         })
         .unwrap();
-        assert_eq!((p.puntos.len(), p.indices[dentro]), (1419, dentro + 1));
+        assert_eq!((p.en_uso(), p.usado[dentro]), (1419, false));
         assert_ne!(p.volumen, volumen);
         p.aplicar(antes.clone()).unwrap();
         assert_eq!((p.estado(), p.volumen), (antes, volumen));
+        // El terreno exacto, no uno parecido.
+        assert!(p.tin.vertices == terreno.0 && p.tin.caras == terreno.1);
         assert!(p.version > version);
         // Un cambio imposible no rompe lo que había.
         let todos = Estado {
             excluidos: (0..1420).collect(),
+            lineas: Vec::new(),
             ..p.estado()
         };
-        p.lineas.clear();
         assert!(p.aplicar(todos).is_err());
-        assert_eq!(p.puntos.len(), 1420);
+        assert_eq!((p.en_uso(), p.lineas.len()), (1420, 4));
     }
 
     #[test]

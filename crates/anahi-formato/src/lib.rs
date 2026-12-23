@@ -4,6 +4,7 @@
 //! [`texto`] lee CSV y TXT; [`landxml`], los puntos de un LandXML. Los dos entregan lo mismo.
 //! [`slm`] guarda y abre el proyecto.
 
+pub mod filtro;
 pub mod landxml;
 pub mod slm;
 pub mod texto;

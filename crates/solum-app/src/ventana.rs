@@ -11,7 +11,9 @@ use eframe::egui::{
 };
 use egui_extras::{Column, TableBuilder};
 
-use anahi_formato::slm;
+use anahi_formato::filtro::Filtro;
+use anahi_formato::slm::{self, Clase, Linea};
+use anahi_formato::texto;
 
 use crate::Opciones;
 use crate::archivo;
@@ -23,6 +25,7 @@ use crate::iconos;
 use crate::importar::{self, Importar, Salida};
 use crate::planta::{self, Camara, Clic, Encima, Mostrar};
 use crate::seccion;
+use crate::trazo::{Que, Trazo};
 use crate::vista3d::{self, Malla, Orbita};
 
 const ETAPAS: [&str; 4] = ["Terreno", "Explanación", "Volúmenes", "Memoria"];
@@ -35,6 +38,9 @@ enum Eleccion {
     Superficie,
     Curvas,
     Breaklines,
+    Contornos,
+    /// Una breakline, un contorno o un hueco.
+    Linea(usize),
     Plataforma,
     Diferencias,
 }
@@ -46,6 +52,7 @@ fn capas(etapa: usize) -> Mostrar {
         triangulos: false,
         curvas: true,
         breaklines: etapa == 0,
+        contornos: true,
         plataforma: etapa > 0,
         mapa: etapa == 2,
     }
@@ -66,6 +73,12 @@ pub struct Ventana {
     tabla: usize,
     en_3d: bool,
     trazando: bool,
+    trazo: Option<Trazo>,
+    filtro: Filtro,
+    /// Cotas del filtro como se escriben, todavía sin interpretar.
+    cotas_filtro: [String; 2],
+    /// Puntos que pasan el filtro, si hay uno.
+    filtrados: Option<Vec<usize>>,
     eleccion: Eleccion,
     /// Punto recién elegido en la planta: la tabla se desplaza hasta su fila.
     ir_a_fila: Option<usize>,
@@ -103,6 +116,10 @@ impl Ventana {
             tabla: o.etapa,
             en_3d: o.en_3d,
             trazando: false,
+            trazo: None,
+            filtro: Filtro::default(),
+            cotas_filtro: Default::default(),
+            filtrados: None,
             eleccion: eleccion(o.etapa),
             ir_a_fila: None,
             marca: None,
@@ -111,6 +128,7 @@ impl Ventana {
                 escala: 1.0,
                 encuadrada: true,
                 moviendo: false,
+                agarre: None,
             },
             ver: capas(o.etapa),
             malla: None,
@@ -182,6 +200,7 @@ impl Ventana {
 
     fn mostrar_proyecto(&mut self, p: Proyecto) {
         self.p = p;
+        self.limpiar_filtro();
         self.seccion = self.p.seccion_inicial();
         self.orbita = Orbita::para(self.p.extension);
         self.malla = None;
@@ -256,18 +275,123 @@ impl Ventana {
     }
 
     fn deshacer(&mut self, adelante: bool) {
+        // En medio de un dibujo, deshacer es sacar el último vértice.
+        if let Some(z) = self.trazo.as_mut().filter(|z| !adelante && !z.marcas.is_empty()) {
+            z.marcas.pop();
+            return;
+        }
         let Some(e) = self.archivo.mover(adelante) else { return };
         self.cambiar(e);
     }
 
-    /// Pasa a otro estado del proyecto; el punto elegido puede haber dejado de existir.
-    fn cambiar(&mut self, e: Estado) {
-        let otros_puntos = e.excluidos != self.p.excluidos;
+    /// Pasa a otro estado del proyecto y dice si se pudo. La línea elegida puede dejar de existir.
+    fn cambiar(&mut self, e: Estado) -> bool {
         if let Err(e) = self.p.aplicar(e) {
             self.aviso = Some(("No se pudo cambiar", e));
-        } else if otros_puntos && matches!(self.eleccion, Eleccion::Puntos(_)) {
-            self.eleccion = Eleccion::Puntos(None);
+            return false;
         }
+        if matches!(self.eleccion, Eleccion::Linea(i) if i >= self.p.lineas.len()) {
+            self.eleccion = Eleccion::Superficie;
+        }
+        true
+    }
+
+    fn cambiar_lineas(&mut self, lineas: Vec<Linea>) -> bool {
+        self.cambiar(Estado {
+            lineas,
+            ..self.p.estado()
+        })
+    }
+
+    fn borrar_linea(&mut self, i: usize) {
+        let mut l = self.p.lineas.clone();
+        let clase = l.remove(i).clase;
+        if self.cambiar_lineas(l) {
+            self.eleccion = if clase == Clase::Breakline {
+                Eleccion::Breaklines
+            } else {
+                Eleccion::Contornos
+            };
+        }
+    }
+
+    fn empezar(&mut self, que: Que) {
+        self.en_3d = false;
+        self.trazando = false;
+        match que {
+            Que::Linea(Clase::Breakline) => {
+                self.ver.breaklines = true;
+                self.eleccion = Eleccion::Breaklines;
+            }
+            Que::Linea(_) => {
+                self.ver.contornos = true;
+                self.eleccion = Eleccion::Contornos;
+            }
+            Que::Zona => {}
+        }
+        self.trazo = Some(Trazo::nuevo(que));
+    }
+
+    /// Lleva al proyecto lo dibujado. Si no sirve, queda en pantalla para corregirlo.
+    fn terminar_trazo(&mut self) {
+        let Some(z) = self.trazo.take() else { return };
+        let origen = self.p.origen;
+        let clase = match z.que {
+            Que::Zona => {
+                let zona = z.marcas.iter().map(|(q, _)| [origen[1] + q[1], origen[0] + q[0]]);
+                self.filtro.zona = Some(zona.collect());
+                self.filtrar();
+                return;
+            }
+            Que::Linea(c) => c,
+        };
+        let vertices = z
+            .marcas
+            .iter()
+            .filter_map(|(q, punto)| vertice(&self.p, clase, *q, *punto))
+            .collect();
+        let mut lineas = self.p.lineas.clone();
+        lineas.push(Linea { clase, vertices });
+        let nueva = lineas.len() - 1;
+        if !self.cambiar_lineas(lineas) {
+            self.trazo = Some(z);
+        } else if clase == Clase::Breakline {
+            // Suelen ser varias seguidas: la herramienta queda lista para la próxima.
+            self.trazo = Some(Trazo::nuevo(z.que));
+        } else {
+            self.eleccion = Eleccion::Linea(nueva);
+        }
+    }
+
+    fn filtrar(&mut self) {
+        self.filtrados = self.filtro.activo().then(|| {
+            let puntos = self.p.fuente.puntos.iter().enumerate();
+            puntos.filter(|(_, p)| self.filtro.incluye(p)).map(|(i, _)| i).collect()
+        });
+        self.tabla = 0;
+    }
+
+    fn limpiar_filtro(&mut self) {
+        self.filtro = Filtro::default();
+        self.cotas_filtro = Default::default();
+        self.filtrados = None;
+    }
+
+    /// Deja de usar los puntos que pasan el filtro, o vuelve a usarlos.
+    fn usar_filtrados(&mut self, usar: bool) {
+        let filtrados = self.filtrados.as_deref().unwrap_or_default();
+        let mut quitar: Vec<bool> = self.p.usado.iter().map(|u| !u).collect();
+        for i in filtrados {
+            quitar[*i] = !usar;
+        }
+        self.excluir(quitar);
+    }
+
+    fn excluir(&mut self, quitar: Vec<bool>) {
+        self.cambiar(Estado {
+            excluidos: (0..quitar.len()).filter(|i| quitar[*i]).collect(),
+            ..self.p.estado()
+        });
     }
 
     /// Atajos, historial, cierre de la ventana y pregunta por cambios sin guardar.
@@ -350,6 +474,7 @@ impl Ventana {
         self.eleccion = eleccion(etapa);
         self.ver = capas(etapa);
         self.trazando = false;
+        self.trazo = None;
     }
 
     fn cambiar_tema(&mut self, ctx: &Context) {
@@ -400,6 +525,15 @@ impl eframe::App for Ventana {
         }
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.trazando = false;
+            self.trazo = None;
+        }
+        if let Eleccion::Linea(i) = self.eleccion
+            && libre
+            && self.aviso.is_none()
+            && self.archivo.pendiente.is_none()
+            && ctx.input(|i| i.key_pressed(Key::Delete))
+        {
+            self.borrar_linea(i);
         }
         Panel::top("titulo")
             .exact_size(44.0)
@@ -558,11 +692,14 @@ impl Ventana {
             titulo_grupo(ui, t, "Terreno natural");
             let elegido = matches!(e, Eleccion::Puntos(_));
             let capa = Some((&mut v.puntos, planta));
-            if fila(ui, t, "puntos", "Puntos", &n(p.puntos.len()), elegido, capa).clicked() {
+            if fila(ui, t, "puntos", "Puntos", &n(p.en_uso()), elegido, capa).clicked() {
                 *e = Eleccion::Puntos(None);
                 tabla = Some(0);
             }
             let cada = format!("cada {} m", corto(p.equidistancia));
+            let son = |c: Clase| p.lineas.iter().filter(|l| l.clase == c).count();
+            let breaklines = son(Clase::Breakline);
+            let poligonos = p.lineas.len() - breaklines;
             for (clave, nombre, dato, que, capa) in [
                 (
                     "tin",
@@ -581,12 +718,20 @@ impl Ventana {
                 (
                     "breakline",
                     "Breaklines",
-                    n(p.breaklines.len()),
+                    n(breaklines),
                     Eleccion::Breaklines,
                     (&mut v.breaklines, planta),
                 ),
+                (
+                    "contorno",
+                    "Contorno y huecos",
+                    n(poligonos),
+                    Eleccion::Contornos,
+                    (&mut v.contornos, planta),
+                ),
             ] {
-                if fila(ui, t, clave, nombre, &dato, *e == que, Some(capa)).clicked() {
+                let elegida = *e == que || matches!(*e, Eleccion::Linea(i) if clase_de(p, i) == que);
+                if fila(ui, t, clave, nombre, &dato, elegida, Some(capa)).clicked() {
                     *e = que;
                 }
             }
@@ -642,17 +787,24 @@ impl Ventana {
     fn propiedades(&mut self, ui: &mut Ui) {
         let t = self.t();
         let titulo = match self.eleccion {
-            Eleccion::Puntos(Some(i)) => format!("Punto {}", self.p.fichas[i].nombre),
+            Eleccion::Puntos(Some(i)) => format!("Punto {}", self.p.fuente.puntos[i].nombre),
             Eleccion::Puntos(None) => "Puntos".to_owned(),
             Eleccion::Superficie => "Triángulos".to_owned(),
             Eleccion::Curvas => "Curvas de nivel".to_owned(),
             Eleccion::Breaklines => "Breaklines".to_owned(),
+            Eleccion::Contornos => "Contorno y huecos".to_owned(),
+            Eleccion::Linea(i) => match self.p.lineas[i].clase {
+                Clase::Breakline => "Breakline",
+                Clase::Contorno => "Contorno",
+                Clase::Hueco => "Hueco",
+            }
+            .to_owned(),
             Eleccion::Plataforma => "Plataforma P1".to_owned(),
             Eleccion::Diferencias => "Corte y relleno".to_owned(),
         };
         Self::cabecera(ui, &titulo);
         let (mut cambio, mut curvas, mut limite, mut agregar) = (false, false, false, false);
-        let mut excluidos = None;
+        let mut pedido = None;
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             Frame::new()
                 .inner_margin(Margin {
@@ -670,35 +822,36 @@ impl Ventana {
                     let p = &mut self.p;
                     match self.eleccion {
                         Eleccion::Puntos(Some(i)) => {
-                            let q = p.puntos[i];
+                            let (q, f) = (p.puntos[i], &p.fuente.puntos[i]);
                             dato(ui, t, "Norte", &num(p.origen[1] + q.y, 3));
                             dato(ui, t, "Este", &num(p.origen[0] + q.x, 3));
                             dato(ui, t, "Cota", &num(q.z, 3));
-                            dato(ui, t, "Código", &p.fichas[i].codigo);
+                            dato(ui, t, "Código", &f.codigo);
                             ui.add_space(6.0);
-                            if ui.button("No usar este punto").clicked() {
-                                let mut e = p.excluidos.clone();
-                                e.push(p.indices[i]);
-                                e.sort_unstable();
-                                excluidos = Some(e);
+                            let texto = if p.usado[i] {
+                                "No usar este punto"
+                            } else {
+                                "Volver a usarlo"
+                            };
+                            if ui.button(texto).clicked() {
+                                pedido = Some(Pedido::Alternar(i));
                             }
                         }
                         Eleccion::Puntos(None) => {
-                            dato(ui, t, "Cantidad", &num(p.puntos.len() as f64, 0));
-                            dato(ui, t, "Cota mínima", &format!("{} m", num(p.cota_min, 2)));
-                            dato(ui, t, "Cota máxima", &format!("{} m", num(p.cota_max, 2)));
-                            ui.label(RichText::new("Tocá un punto en la planta para ver sus datos.").color(t.texto_3));
-                            if !p.excluidos.is_empty() {
-                                ui.add_space(6.0);
-                                dato(ui, t, "Sin usar", &num(p.excluidos.len() as f64, 0));
-                                if ui.button("Volver a usar todos").clicked() {
-                                    excluidos = Some(Vec::new());
-                                }
-                            }
+                            dato(ui, t, "En uso", &num(p.en_uso() as f64, 0));
+                            dato(ui, t, "Sin usar", &num(p.excluidos.len() as f64, 0));
+                            grupo(ui, "Buscar puntos");
+                            let filtro = (&mut self.filtro, &mut self.cotas_filtro, &self.filtrados);
+                            pedido = buscar_puntos(ui, t, p, filtro);
                         }
                         Eleccion::Superficie => {
-                            dato(ui, t, "Área", &format!("{} m²", num(p.tin.estadisticas().area, 0)));
+                            let e = p.resumen;
                             dato(ui, t, "Cantidad", &num(p.tin.caras.len() as f64, 0));
+                            dato(ui, t, "Área en planta", &format!("{} m²", num(e.area, 0)));
+                            dato(ui, t, "Área real", &format!("{} m²", num(e.area_real, 0)));
+                            let pendiente = |v: f64| format!("{} %", num(v * 100.0, 1));
+                            dato(ui, t, "Pend. media", &pendiente(e.pendiente_media));
+                            dato(ui, t, "Pend. máxima", &pendiente(e.pendiente_maxima));
                             dato(ui, t, "Cota mínima", &format!("{} m", num(p.cota_min, 2)));
                             dato(ui, t, "Cota máxima", &format!("{} m", num(p.cota_max, 2)));
                             dato(ui, t, "Desnivel", &format!("{} m", num(p.cota_max - p.cota_min, 2)));
@@ -729,15 +882,40 @@ impl Ventana {
                             dato(ui, t, "Cotas", &num(p.curvas.len() as f64, 0));
                         }
                         Eleccion::Breaklines => {
-                            dato(ui, t, "Cantidad", &num(p.breaklines.len() as f64, 0));
-                            let largo: f64 = p
-                                .breaklines
-                                .iter()
-                                .flat_map(|l| l.windows(2))
-                                .map(|w| (w[1].x - w[0].x).hypot(w[1].y - w[0].y))
-                                .sum();
+                            let nota = "Marcan bordes, cunetas y pies de talud: ningún triángulo las cruza.";
+                            ui.label(RichText::new(nota).color(t.texto_3));
+                            let l = (0..p.lineas.len()).filter(|i| p.lineas[*i].clase == Clase::Breakline);
+                            let largo: f64 = l.map(|i| largo(&p.trazos[i])).sum();
                             dato(ui, t, "Largo total", &format!("{} m", num(largo, 1)));
+                            if ui.button("Dibujar una breakline").clicked() {
+                                pedido = Some(Pedido::Dibujar(Que::Linea(Clase::Breakline)));
+                            }
+                            if !p.cruces.is_empty() {
+                                grupo(ui, "Cruces con cotas distintas");
+                                let nota = "En cada cruce la superficie usa el promedio. Tocá uno para verlo.";
+                                ui.label(RichText::new(nota).color(t.texto_3));
+                                for c in &p.cruces {
+                                    let texto = format!("Difieren {} m", num(c.diferencia, 2));
+                                    if ui.button(texto).clicked() {
+                                        pedido = Some(Pedido::Mirar(c.lugar));
+                                    }
+                                }
+                            }
                         }
+                        Eleccion::Contornos => {
+                            let nota = "El contorno dice hasta dónde llega el terreno. Un hueco saca una zona de adentro, como un edificio.";
+                            ui.label(RichText::new(nota).color(t.texto_3));
+                            ui.add_space(4.0);
+                            for (texto, clase) in [
+                                ("Dibujar un contorno", Clase::Contorno),
+                                ("Dibujar un hueco", Clase::Hueco),
+                            ] {
+                                if ui.button(texto).clicked() {
+                                    pedido = Some(Pedido::Dibujar(Que::Linea(clase)));
+                                }
+                            }
+                        }
+                        Eleccion::Linea(i) => pedido = editar_linea(ui, t, p, i),
                         Eleccion::Plataforma | Eleccion::Diferencias if !p.hay_plataforma => {
                             ui.label(RichText::new("Este terreno todavía no tiene plataforma.").color(t.texto_2));
                             ui.add_space(6.0);
@@ -786,12 +964,28 @@ impl Ventana {
         if limite {
             self.p.limitar();
         }
-        if let Some(excluidos) = excluidos {
-            let e = Estado {
-                excluidos,
-                ..self.p.estado()
-            };
-            self.cambiar(e);
+        match pedido {
+            Some(Pedido::Alternar(i)) => {
+                let mut quitar: Vec<bool> = self.p.usado.iter().map(|u| !u).collect();
+                quitar[i] = !quitar[i];
+                self.excluir(quitar);
+            }
+            Some(Pedido::Dibujar(que)) => self.empezar(que),
+            Some(Pedido::Mirar(lugar)) => {
+                self.en_3d = false;
+                self.ver.breaklines = true;
+                self.camara.centro = lugar;
+                self.camara.escala = self.camara.escala.max(24.0);
+                self.camara.encuadrada = false;
+            }
+            Some(Pedido::Lineas(l)) => {
+                self.cambiar_lineas(l);
+            }
+            Some(Pedido::Borrar(i)) => self.borrar_linea(i),
+            Some(Pedido::Filtrar) => self.filtrar(),
+            Some(Pedido::Limpiar) => self.limpiar_filtro(),
+            Some(Pedido::UsarFiltrados(si)) => self.usar_filtrados(si),
+            None => {}
         }
         if agregar {
             self.agregar_plataforma();
@@ -817,7 +1011,14 @@ impl Ventana {
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let n = match self.tabla {
-                            0 => format!("{} puntos", num(self.p.puntos.len() as f64, 0)),
+                            0 => {
+                                let n = |v: usize| num(v as f64, 0);
+                                let total = self.p.puntos.len();
+                                match &self.filtrados {
+                                    Some(f) => format!("{} de {} puntos", n(f.len()), n(total)),
+                                    None => format!("{} puntos", n(total)),
+                                }
+                            }
                             1 => self.resumen_seccion(),
                             _ if !self.p.hay_plataforma => String::new(),
                             _ => format!("Método de grilla, celdas de {} m", num(self.p.paso_volumen, 2)),
@@ -864,29 +1065,43 @@ impl Ventana {
             Eleccion::Puntos(i) => i,
             _ => None,
         };
-        let (puntos, fichas, origen) = (&self.p.puntos, &self.p.fichas, self.p.origen);
+        let (p, filtrados) = (&self.p, self.filtrados.as_deref());
+        // La de uso solo si hay algo que decir.
+        let columnas = ["Punto", "Norte (m)", "Este (m)", "Cota (m)", "Código", "Uso"];
+        // Con filtro, la fila y el punto no coinciden.
+        let punto = |fila: usize| filtrados.map_or(fila, |f| f[fila]);
+        let fila = |i: usize| match filtrados {
+            Some(f) => f.binary_search(&i).ok(),
+            None => Some(i),
+        };
         let clic = tabla(
             ui,
             t,
-            &["Punto", "Norte (m)", "Este (m)", "Cota (m)", "Código"],
-            puntos.len(),
-            elegido,
-            self.ir_a_fila.take(),
-            |i| {
-                let q = puntos[i];
-                vec![
-                    fichas[i].nombre.clone(),
-                    num(origen[1] + q.y, 3),
-                    num(origen[0] + q.x, 3),
+            &columnas[..columnas.len() - usize::from(p.excluidos.is_empty())],
+            filtrados.map_or(p.puntos.len(), <[usize]>::len),
+            elegido.and_then(fila),
+            self.ir_a_fila.take().and_then(fila),
+            |k| {
+                let i = punto(k);
+                let (q, f) = (p.puntos[i], &p.fuente.puntos[i]);
+                let mut celdas = vec![
+                    f.nombre.clone(),
+                    num(p.origen[1] + q.y, 3),
+                    num(p.origen[0] + q.x, 3),
                     num(q.z, 3),
-                    fichas[i].codigo.clone(),
-                ]
+                    f.codigo.clone(),
+                ];
+                if !p.excluidos.is_empty() {
+                    celdas.push(if p.usado[i] { "" } else { "Sin usar" }.to_owned());
+                }
+                celdas
             },
         );
-        if let Some(i) = clic {
+        let clic = clic.map(|k| (punto(k), p.puntos[punto(k)]));
+        if let Some((i, q)) = clic {
             self.eleccion = Eleccion::Puntos(Some(i));
             self.ver.puntos = true;
-            self.camara.centro = [puntos[i].x, puntos[i].y];
+            self.camara.centro = [q.x, q.y];
             self.camara.escala = self.camara.escala.max(24.0);
             self.camara.encuadrada = false;
         }
@@ -938,6 +1153,12 @@ impl Ventana {
                     Eleccion::Puntos(i) => i,
                     _ => None,
                 },
+                linea: match self.eleccion {
+                    Eleccion::Linea(i) if self.trazo.is_none() => Some(i),
+                    _ => None,
+                },
+                trazo: self.trazo.as_mut(),
+                filtrados: self.filtrados.as_deref(),
                 seccion: (self.tabla == 1).then_some(&mut self.seccion),
                 trazando: self.trazando,
                 marca: self.marca,
@@ -949,6 +1170,12 @@ impl Ventana {
                 *c = [c[0] + d[0], c[1] + d[1]];
                 self.p.recalcular();
             }
+            if ev.trazo_listo {
+                self.terminar_trazo();
+            }
+            if let Eleccion::Linea(i) = self.eleccion {
+                self.editar_vertices(i, &ev);
+            }
             if ev.seccion_lista {
                 self.trazando = false;
             }
@@ -958,6 +1185,7 @@ impl Ventana {
                     self.tabla = 0;
                     self.ir_a_fila = Some(i);
                 }
+                Some(Clic::Linea(i)) => self.eleccion = Eleccion::Linea(i),
                 Some(Clic::Plataforma) => self.eleccion = Eleccion::Plataforma,
                 Some(Clic::Vacio) => self.eleccion = Eleccion::Superficie,
                 None => {}
@@ -985,6 +1213,35 @@ impl Ventana {
         });
     }
 
+    /// Aplica el vértice que se movió, se insertó o se borró en la planta.
+    fn editar_vertices(&mut self, i: usize, ev: &planta::Eventos) {
+        let mut lineas = self.p.lineas.clone();
+        let l = &mut lineas[i];
+        if let Some((a, (lugar, punto))) = ev.vertice {
+            let Some(v) = vertice(&self.p, l.clase, lugar, punto) else {
+                self.aviso = Some((
+                    "No se pudo mover",
+                    "Ahí no hay terreno del que tomar la cota.".to_owned(),
+                ));
+                return;
+            };
+            if a.nuevo {
+                l.vertices.insert(a.vertice, v);
+            } else {
+                l.vertices[a.vertice] = v;
+            }
+        } else if let Some(k) = ev.borrar {
+            if l.vertices.len() <= if l.clase == Clase::Breakline { 2 } else { 3 } {
+                self.borrar_linea(i);
+                return;
+            }
+            l.vertices.remove(k);
+        } else {
+            return;
+        }
+        self.cambiar_lineas(lineas);
+    }
+
     /// Planta o 3D, y lo propio de cada una: marcar una sección o exagerar la vertical.
     fn botones_de_vista(&mut self, ui: &mut Ui, r: Rect) {
         let t = self.t();
@@ -997,6 +1254,7 @@ impl Ventana {
                 if icono(ui, t, "vista_3d", "Vista 3D", self.en_3d, 28.0).clicked() {
                     self.en_3d = true;
                     self.trazando = false;
+                    self.trazo = None;
                 }
                 separador(ui, t);
                 if self.en_3d {
@@ -1005,21 +1263,47 @@ impl Ventana {
                         ui.selectable_value(&mut self.orbita.vertical, k, format!("×{k}"));
                     }
                 } else {
-                    if icono(ui, t, "seleccionar", "Seleccionar", !self.trazando, 28.0).clicked() {
+                    let elegir = !self.trazando && self.trazo.is_none();
+                    if icono(ui, t, "seleccionar", "Seleccionar", elegir, 28.0).clicked() {
                         self.trazando = false;
+                        self.trazo = None;
                     }
                     if icono(ui, t, "seccion", "Marcar una sección", self.trazando, 28.0).clicked() {
                         self.trazando = true;
+                        self.trazo = None;
                         self.tabla = 1;
+                    }
+                    if self.etapa == 0 {
+                        for (clave, nombre, clase) in [
+                            ("breakline", "Dibujar una breakline", Clase::Breakline),
+                            ("contorno", "Dibujar un contorno", Clase::Contorno),
+                            ("hueco", "Dibujar un hueco", Clase::Hueco),
+                        ] {
+                            let que = Que::Linea(clase);
+                            let activo = self.trazo.as_ref().is_some_and(|z| z.que == que);
+                            if icono(ui, t, clave, nombre, activo, 28.0).clicked() {
+                                self.empezar(que);
+                            }
+                        }
                     }
                 }
             });
         });
-        if self.trazando {
-            let texto = "Arrastrá sobre la planta de A hasta A′";
+        let ayuda = match &self.trazo {
+            Some(z) if z.completo() => Some(format!("{}. Enter o doble clic termina", z.ayuda())),
+            Some(z) if !z.marcas.is_empty() => Some(format!("{}. Retroceso borra el último", z.ayuda())),
+            Some(z) => Some(format!("{}. Esc sale", z.ayuda())),
+            None => self
+                .trazando
+                .then(|| "Arrastrá sobre la planta de A hasta A′".to_owned()),
+        };
+        if let Some(texto) = ayuda {
             let g = ui.painter();
-            let gal = g.layout_no_wrap(texto.to_owned(), media(12.0), t.texto);
-            let c = Rect::from_min_size(r.min + vec2(170.0, 17.0), gal.size() + vec2(20.0, 12.0));
+            let gal = g.layout_no_wrap(texto, media(12.0), t.texto);
+            let c = Rect::from_min_size(
+                r.min + vec2(if self.etapa == 0 { 262.0 } else { 170.0 }, 17.0),
+                gal.size() + vec2(20.0, 12.0),
+            );
             g.rect(c, 6.0, t.panel, Stroke::new(1.0, t.acento), egui::StrokeKind::Inside);
             g.galley(c.min + vec2(10.0, 6.0), gal, t.texto);
         }
@@ -1062,6 +1346,13 @@ impl Ventana {
     }
 }
 
+/// Número editable, con coma o con punto decimal; los miles con punto, como se muestran.
+fn numero(v: &mut f64, paso: f64) -> DragValue<'_> {
+    DragValue::new(v)
+        .speed(paso)
+        .custom_parser(|s| texto::numero(s.trim(), true).or_else(|| s.trim().parse().ok()))
+}
+
 fn campo(
     ui: &mut Ui,
     t: &Tema,
@@ -1075,13 +1366,10 @@ fn campo(
         ui.spacing_mut().interact_size = vec2(110.0, 26.0);
         etiqueta(ui, t, nombre);
         ui.add(
-            DragValue::new(v)
-                .speed(paso)
+            numero(v, paso)
                 .range(rango)
                 .suffix(unidad)
-                .custom_formatter(|n, _| num(n, 2))
-                // Con coma o con punto decimal; los miles con punto, como se muestran.
-                .custom_parser(|s| anahi_formato::texto::numero(s.trim(), true).or_else(|| s.trim().parse().ok())),
+                .custom_formatter(|n, _| num(n, 2)),
         )
         .changed()
     })
@@ -1151,4 +1439,183 @@ fn tabla(
             });
         });
     clic
+}
+
+/// Lo que se pide desde Propiedades y cambia el proyecto o la vista.
+enum Pedido {
+    Alternar(usize),
+    Dibujar(Que),
+    Mirar([f64; 2]),
+    Lineas(Vec<Linea>),
+    Borrar(usize),
+    Filtrar,
+    Limpiar,
+    UsarFiltrados(bool),
+}
+
+fn clase_de(p: &Proyecto, i: usize) -> Eleccion {
+    if p.lineas[i].clase == Clase::Breakline {
+        Eleccion::Breaklines
+    } else {
+        Eleccion::Contornos
+    }
+}
+
+/// Vértice para una línea de esa clase. Los polígonos no llevan cota ni quedan atados a un punto.
+fn vertice(p: &Proyecto, clase: Clase, [x, y]: [f64; 2], punto: Option<usize>) -> Option<slm::Vertice> {
+    if clase == Clase::Breakline {
+        return p.vertice([x, y], punto);
+    }
+    Some(slm::Vertice {
+        norte: p.origen[1] + y,
+        este: p.origen[0] + x,
+        cota: 0.0,
+        punto: None,
+    })
+}
+
+fn largo(trazo: &[(usize, anahi_geom::Punto)]) -> f64 {
+    let lados = trazo.windows(2).map(|w| (w[0].1, w[1].1));
+    lados.map(|(a, b)| (b.x - a.x).hypot(b.y - a.y)).sum()
+}
+
+fn editar_linea(ui: &mut Ui, t: &Tema, p: &Proyecto, i: usize) -> Option<Pedido> {
+    let (l, trazo) = (&p.lineas[i], &p.trazos[i]);
+    let mut pedido = None;
+    if l.clase == Clase::Breakline {
+        dato(ui, t, "Largo", &format!("{} m", num(largo(trazo), 2)));
+    } else {
+        let lados = (0..trazo.len()).map(|k| (trazo[k].1, trazo[(k + 1) % trazo.len()].1));
+        let o = trazo.first().map_or([0.0; 2], |(_, q)| [q.x, q.y]);
+        let doble: f64 = lados
+            .map(|(a, b)| (a.x - o[0]) * (b.y - o[1]) - (b.x - o[0]) * (a.y - o[1]))
+            .sum();
+        dato(ui, t, "Área", &format!("{} m²", num(doble.abs() / 2.0, 1)));
+    }
+    let nota = "Arrastrá un vértice para moverlo o el medio de un lado para agregar uno. Clic derecho lo borra.";
+    ui.label(RichText::new(nota).color(t.texto_3));
+    ui.add_space(4.0);
+    if ui.button("Borrar (Supr)").clicked() {
+        pedido = Some(Pedido::Borrar(i));
+    }
+    if l.clase != Clase::Breakline {
+        return pedido;
+    }
+    ui.add_space(4.0);
+    ui.label(RichText::new("Cota de cada vértice").font(media(12.0)).color(t.texto_3));
+    for (k, v) in l.vertices.iter().enumerate() {
+        if let Some(punto) = v.punto {
+            let uso = if p.usado[punto] { "" } else { ", sin usar" };
+            let texto = format!("{} m (punto {}{uso})", num(v.cota, 3), p.fuente.puntos[punto].nombre);
+            dato(ui, t, &format!("{}", k + 1), &texto);
+            continue;
+        }
+        // El terreno se rehace al soltar, no con cada paso del arrastre.
+        let id = ui.scope_id().with(("cota", i, k));
+        let mut cota = ui.data(|d| d.get_temp(id)).unwrap_or(v.cota);
+        let r = ui.horizontal(|ui| {
+            ui.spacing_mut().interact_size = vec2(110.0, 24.0);
+            etiqueta(ui, t, &format!("{}", k + 1));
+            ui.add(numero(&mut cota, 0.01).suffix(" m").custom_formatter(|n, _| num(n, 3)))
+        });
+        let r = r.inner;
+        if r.changed() {
+            ui.data_mut(|d| d.insert_temp(id, cota));
+        }
+        if (r.drag_stopped() || r.lost_focus()) && cota != v.cota {
+            let mut lineas = p.lineas.clone();
+            lineas[i].vertices[k].cota = cota;
+            pedido = Some(Pedido::Lineas(lineas));
+        }
+        if !r.dragged() && !r.has_focus() {
+            ui.data_mut(|d| d.remove::<f64>(id));
+        }
+    }
+    pedido
+}
+
+/// Filtro de puntos y qué hacer con los que lo pasan.
+fn buscar_puntos(
+    ui: &mut Ui,
+    t: &Tema,
+    p: &Proyecto,
+    (f, cotas, filtrados): (&mut Filtro, &mut [String; 2], &Option<Vec<usize>>),
+) -> Option<Pedido> {
+    let mut cambio = false;
+    let mut pedido = None;
+    let texto = |ui: &mut Ui, nombre: &str, ayuda: &str, v: &mut String| {
+        ui.horizontal(|ui| {
+            etiqueta(ui, t, nombre);
+            let campo = egui::TextEdit::singleline(v).hint_text(ayuda).desired_width(130.0);
+            ui.add(campo).changed()
+        })
+        .inner
+    };
+    cambio |= texto(ui, "Número", "1-50, 73, BM*", &mut f.nombres);
+    ui.horizontal(|ui| {
+        etiqueta(ui, t, "Código");
+        let nombre = |c: &str| {
+            if c.is_empty() {
+                "(vacío)".to_owned()
+            } else {
+                c.to_owned()
+            }
+        };
+        egui::ComboBox::from_id_salt("codigo")
+            .width(138.0)
+            .selected_text(f.codigo.as_deref().map_or_else(|| "Todos".to_owned(), nombre))
+            .show_ui(ui, |ui| {
+                let mut codigos = std::collections::BTreeMap::<&str, usize>::new();
+                for q in &p.fuente.puntos {
+                    *codigos.entry(&q.codigo).or_default() += 1;
+                }
+                cambio |= ui.selectable_value(&mut f.codigo, None, "Todos").changed();
+                for (c, n) in codigos {
+                    let texto = format!("{}  ({})", nombre(c), num(n as f64, 0));
+                    cambio |= ui.selectable_value(&mut f.codigo, Some(c.to_owned()), texto).changed();
+                }
+            });
+    });
+    for (k, nombre) in ["Cota desde", "Cota hasta"].into_iter().enumerate() {
+        if texto(ui, nombre, "m", &mut cotas[k]) {
+            let v = texto::numero(cotas[k].trim(), true).or_else(|| cotas[k].trim().parse().ok());
+            *(if k == 0 { &mut f.desde } else { &mut f.hasta }) = v;
+            cambio = true;
+        }
+    }
+    ui.horizontal(|ui| {
+        etiqueta(ui, t, "Zona");
+        if f.zona.is_none() {
+            if ui.button("Marcar en la planta").clicked() {
+                pedido = Some(Pedido::Dibujar(Que::Zona));
+            }
+        } else if ui.button("Quitar la zona").clicked() {
+            f.zona = None;
+            cambio = true;
+        }
+    });
+    if cambio {
+        pedido = Some(Pedido::Filtrar);
+    }
+    let Some(lista) = filtrados else {
+        return pedido;
+    };
+    ui.add_space(6.0);
+    let en_uso = lista.iter().filter(|i| p.usado[**i]).count();
+    let n = |v: usize| num(v as f64, 0);
+    dato(ui, t, "Encontrados", &n(lista.len()));
+    if en_uso > 0 && ui.button(format!("No usar {}", n(en_uso))).clicked() {
+        pedido = Some(Pedido::UsarFiltrados(false));
+    }
+    if en_uso < lista.len()
+        && ui
+            .button(format!("Volver a usar {}", n(lista.len() - en_uso)))
+            .clicked()
+    {
+        pedido = Some(Pedido::UsarFiltrados(true));
+    }
+    if ui.button("Limpiar la búsqueda").clicked() {
+        pedido = Some(Pedido::Limpiar);
+    }
+    pedido
 }

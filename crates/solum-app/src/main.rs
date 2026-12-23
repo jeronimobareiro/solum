@@ -13,6 +13,7 @@ mod iconos_nervi;
 mod importar;
 mod planta;
 mod seccion;
+mod trazo;
 mod ventana;
 mod vista3d;
 

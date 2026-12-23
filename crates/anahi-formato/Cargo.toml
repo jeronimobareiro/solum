@@ -9,6 +9,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+anahi-geom = { path = "../anahi-geom" }
 quick-xml = "0.43.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["float_roundtrip"] }

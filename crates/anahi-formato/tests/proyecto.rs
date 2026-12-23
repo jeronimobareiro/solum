@@ -4,9 +4,26 @@
 
 use std::io::{Cursor, Read, Write};
 
-use anahi_formato::slm::{Ajeno, Documento, Fuente, Plataforma, Superficie, abrir, escribir, guardar, leer};
+use anahi_formato::slm::{
+    Ajeno, Clase, Documento, Fuente, Linea, Plataforma, Superficie, Vertice, abrir, escribir, guardar, leer,
+};
 use anahi_formato::texto;
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
+
+fn linea(clase: Clase, v: &[([f64; 3], Option<usize>)]) -> Linea {
+    Linea {
+        clase,
+        vertices: v
+            .iter()
+            .map(|([norte, este, cota], punto)| Vertice {
+                norte: *norte,
+                este: *este,
+                cota: *cota,
+                punto: *punto,
+            })
+            .collect(),
+    }
+}
 
 fn documento() -> Documento {
     let t = "P,N,E,Z,D\n1,7240112.1,435102.3,104.7,ÁRBOL\n2,7240120.001,435110.125,104.655,TN\n3,7240130,435100,105,\n";
@@ -20,7 +37,24 @@ fn documento() -> Documento {
             ajuste: Some(ajuste),
         },
         excluidos: vec![1],
-        breaklines: vec![vec![[7240112.1, 435102.3, 104.7], [0.1 + 0.2, 1.0 / 3.0, -0.0]]],
+        lineas: vec![
+            linea(
+                Clase::Breakline,
+                &[
+                    ([7240112.1, 435102.3, 104.7], Some(0)),
+                    ([0.1 + 0.2, 1.0 / 3.0, -0.0], None),
+                ],
+            ),
+            linea(
+                Clase::Contorno,
+                &[
+                    ([1.0, 2.0, 0.0], None),
+                    ([3.0, 4.0, 0.0], None),
+                    ([5.0, 1.0, 0.0], None),
+                ],
+            ),
+            linea(Clase::Hueco, &[]),
+        ],
         superficie: Superficie {
             nombre: "Terreno natural".to_owned(),
             duplicados: "promedio".to_owned(),
