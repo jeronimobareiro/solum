@@ -1575,14 +1575,13 @@ impl Ventana {
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
                 ui.label(RichText::new("Sistema de coordenadas").font(semi(13.0)));
-                egui::ComboBox::from_id_salt("sistema_proyecto")
-                    .width(300.0)
-                    .selected_text(&nombre)
-                    .show_ui(ui, |ui| {
-                        for s in sistema::lista() {
-                            ui.selectable_value(&mut self.p.sistema, s.clone(), s);
-                        }
-                    });
+                // Una lista y no un desplegable: abrir otro menú cerraría este.
+                egui::ScrollArea::vertical().max_height(150.0).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    for s in sistema::lista() {
+                        ui.selectable_value(&mut self.p.sistema, s.clone(), s);
+                    }
+                });
                 let nota = "Cambiarlo acá dice en qué sistema están los puntos y no los mueve. Para pasarlos a otro, usá Convertir a, al importar.";
                 ui.label(RichText::new(nota).color(t.texto_3));
                 let Some(c) = self.p.cuadricula() else { return };
