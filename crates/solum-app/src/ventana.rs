@@ -5,21 +5,49 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use eframe::egui::{
-    self, Align, CentralPanel, Color32, Context, DragValue, Frame, Key, Layout, Margin, Panel, Rect, RichText, Sense,
-    Stroke, Ui, ViewportCommand, pos2, vec2,
+    self, Align, CentralPanel, Context, DragValue, Frame, Key, Layout, Margin, Panel, Rect, RichText, Sense, Stroke,
+    Ui, ViewportCommand, pos2, vec2,
 };
 use egui_extras::{Column, TableBuilder};
 
 use crate::Opciones;
-use crate::controles::{dato, etapa, etiqueta, fila, grupo, grupo_sobre, icono, pestana, separador};
-use crate::datos::{ORIGEN, Proyecto};
-use crate::estilo::{self, Tema, cota, media, num, semi};
+use crate::controles::{dato, etapa, etiqueta, fila, grupo, grupo_sobre, icono, pestana, separador, titulo_grupo};
+use crate::datos::{EQUIDISTANCIAS, ORIGEN, PASO_VOLUMEN, Proyecto};
+use crate::estilo::{self, Tema, con_signo, corto, media, num, semi};
 use crate::iconos;
-use crate::planta::{self, Camara, Mostrar};
+use crate::planta::{self, Camara, Clic, Encima, Mostrar};
+use crate::seccion;
 use crate::vista3d::{self, Malla, Orbita};
 
 const ETAPAS: [&str; 4] = ["Terreno", "Explanación", "Volúmenes", "Memoria"];
-const TABLAS: [&str; 3] = ["Puntos", "Plataformas", "Volúmenes"];
+const TABLAS: [&str; 3] = ["Puntos", "Sección A–A′", "Volúmenes"];
+
+/// Lo elegido en el árbol o en la planta; decide qué muestra Propiedades.
+#[derive(Clone, Copy, PartialEq)]
+enum Eleccion {
+    Puntos(Option<usize>),
+    Superficie,
+    Curvas,
+    Breaklines,
+    Plataforma,
+    Diferencias,
+}
+
+/// Capas de cada etapa al entrar: cada una muestra lo suyo sin tapar el resto.
+fn capas(etapa: usize) -> Mostrar {
+    Mostrar {
+        puntos: etapa == 0,
+        triangulos: false,
+        curvas: true,
+        breaklines: etapa == 0,
+        plataforma: etapa > 0,
+        mapa: etapa == 2,
+    }
+}
+
+fn eleccion(etapa: usize) -> Eleccion {
+    [Eleccion::Superficie, Eleccion::Plataforma, Eleccion::Diferencias][etapa.min(2)]
+}
 
 pub struct Ventana {
     p: Proyecto,
@@ -27,16 +55,20 @@ pub struct Ventana {
     etapa: usize,
     tabla: usize,
     en_3d: bool,
-    herramienta: usize,
-    plataforma_elegida: bool,
+    trazando: bool,
+    eleccion: Eleccion,
+    /// Punto recién elegido en la planta: la tabla se desplaza hasta su fila.
+    ir_a_fila: Option<usize>,
+    seccion: [[f64; 2]; 2],
+    marca: Option<f64>,
     camara: Camara,
     orbita: Orbita,
     ver: Mostrar,
-    malla: Option<(u64, Arc<Malla>)>,
+    /// Con la versión de los datos y si incluye el diseño.
+    malla: Option<((u64, bool), Arc<Malla>)>,
     paso_malla: f64,
     version_malla: u64,
     raton: Option<[f64; 2]>,
-    tiempo_calculo: f64,
     medicion: Option<Medicion>,
 }
 
@@ -49,30 +81,29 @@ struct Medicion {
 impl Ventana {
     pub fn nueva(ctx: &Context, o: Opciones) -> Result<Self, String> {
         estilo::aplicar(ctx, estilo::tema(o.oscuro));
+        let p = Proyecto::ejemplo()?;
         Ok(Self {
-            p: Proyecto::ejemplo()?,
+            seccion: p.seccion_inicial(),
+            p,
             oscuro: o.oscuro,
             etapa: o.etapa,
             tabla: o.etapa,
             en_3d: o.en_3d,
-            herramienta: 0,
-            plataforma_elegida: o.etapa > 0,
+            trazando: false,
+            eleccion: eleccion(o.etapa),
+            ir_a_fila: None,
+            marca: None,
             camara: Camara {
                 centro: [0.0; 2],
-                escala: 0.0,
+                escala: 1.0,
+                encuadrada: true,
             },
             orbita: Orbita::default(),
-            ver: Mostrar {
-                puntos: false,
-                triangulos: false,
-                curvas: true,
-                breaklines: false,
-            },
+            ver: capas(o.etapa),
             malla: None,
             paso_malla: o.malla.unwrap_or(0.25),
             version_malla: 0,
             raton: None,
-            tiempo_calculo: 0.0,
             medicion: o.medir.map(|n| Medicion {
                 cuadros: n,
                 hechos: 0,
@@ -88,7 +119,9 @@ impl Ventana {
     fn ir_a(&mut self, etapa: usize) {
         self.etapa = etapa;
         self.tabla = etapa;
-        self.plataforma_elegida = etapa > 0;
+        self.eleccion = eleccion(etapa);
+        self.ver = capas(etapa);
+        self.trazando = false;
     }
 
     fn cambiar_tema(&mut self, ctx: &Context) {
@@ -97,10 +130,12 @@ impl Ventana {
         self.malla = None;
     }
 
-    fn recalcular(&mut self) {
-        let t = Instant::now();
-        self.p.recalcular();
-        self.tiempo_calculo = t.elapsed().as_secs_f64() * 1000.0;
+    fn encuadrar(&mut self) {
+        self.camara.encuadrada = true;
+        self.orbita = Orbita {
+            vertical: self.orbita.vertical,
+            ..Orbita::default()
+        };
     }
 
     fn medir(&mut self, ctx: &Context) {
@@ -132,28 +167,21 @@ impl eframe::App for Ventana {
         let ctx = ui.ctx().clone();
         let t = self.t();
         if ctx.input(|i| i.key_pressed(Key::F)) && !ctx.egui_wants_keyboard_input() {
-            self.camara.escala = 0.0;
-            self.orbita = Orbita::default();
+            self.encuadrar();
+        }
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.trazando = false;
         }
         Panel::top("titulo")
             .exact_size(44.0)
             .frame(marco(t, Margin::symmetric(12, 0)))
             .show(ui, |ui| self.titulo(ui));
-        Panel::top("contextual")
-            .exact_size(44.0)
-            .frame(marco(t, Margin::symmetric(12, 0)))
-            .show(ui, |ui| self.contextual(ui));
         Panel::bottom("estado")
             .exact_size(26.0)
             .frame(marco(t, Margin::symmetric(12, 0)))
             .show(ui, |ui| self.estado(ui));
-        Panel::left("riel")
-            .exact_size(52.0)
-            .resizable(false)
-            .frame(marco(t, Margin::symmetric(8, 8)))
-            .show(ui, |ui| self.riel(ui));
         Panel::left("lateral")
-            .default_size(300.0)
+            .default_size(290.0)
             .size_range(250.0..=440.0)
             .frame(marco(t, Margin::ZERO))
             .show(ui, |ui| {
@@ -218,10 +246,12 @@ impl Ventana {
                     ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
                 }
                 separador(ui, t);
-                if self.boton_calcular(ui).clicked() || ctx.input(|i| i.key_pressed(Key::F5)) {
-                    self.recalcular();
-                    self.ir_a(2);
+                let tema = if self.oscuro { "Tema claro" } else { "Tema oscuro" };
+                if icono(ui, t, "contraste", tema, false, 30.0).clicked() {
+                    self.cambiar_tema(&ctx);
                 }
+                let atajos = "F encuadra. La rueda acerca. Arrastrar desplaza la planta o gira el 3D.";
+                icono(ui, t, "ayuda", atajos, false, 30.0);
             });
         });
         // Etapas centradas en la ventana, no en el espacio que sobra.
@@ -247,135 +277,6 @@ impl Ventana {
         );
     }
 
-    fn boton_calcular(&self, ui: &mut Ui) -> egui::Response {
-        let t = self.t();
-        let (r, resp) = ui.allocate_exact_size(vec2(98.0, 30.0), Sense::click());
-        let color = if resp.hovered() {
-            planta::mezcla(t.primario, Color32::BLACK, 0.12)
-        } else {
-            t.primario
-        };
-        ui.painter().rect_filled(r, 6.0, color);
-        iconos::pintar(
-            ui,
-            "calcular",
-            Rect::from_center_size(r.left_center() + vec2(19.0, 0.0), vec2(16.0, 16.0)),
-            t.sobre_primario,
-        );
-        ui.painter().text(
-            r.left_center() + vec2(33.0, 0.0),
-            egui::Align2::LEFT_CENTER,
-            "Calcular",
-            media(13.0),
-            t.sobre_primario,
-        );
-        resp.on_hover_text("Calcular volúmenes (F5)")
-    }
-
-    fn contextual(&mut self, ui: &mut Ui) {
-        let t = self.t();
-        ui.horizontal_centered(|ui| {
-            grupo(ui, t, |ui| {
-                if icono(ui, t, "vista_planta", "Planta", !self.en_3d, 28.0).clicked() {
-                    self.en_3d = false;
-                }
-                if icono(ui, t, "vista_3d", "Vista 3D", self.en_3d, 28.0).clicked() {
-                    self.en_3d = true;
-                }
-            });
-            let mut plataforma = self.plataforma_elegida;
-            egui::ComboBox::from_id_salt("superficie")
-                .width(230.0)
-                .selected_text(if plataforma {
-                    "Terreno + Plataforma P1"
-                } else {
-                    "Terreno natural"
-                })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut plataforma, false, "Terreno natural");
-                    ui.selectable_value(&mut plataforma, true, "Terreno + Plataforma P1");
-                });
-            self.plataforma_elegida = plataforma;
-            separador(ui, t);
-            if self.etapa < 2 {
-                let herramientas: &[(&str, &str)] = if self.etapa == 0 {
-                    &[
-                        ("seleccionar", "Seleccionar"),
-                        ("puntos", "Punto"),
-                        ("breakline", "Breakline"),
-                        ("contorno", "Contorno"),
-                        ("mover", "Mover"),
-                        ("medida", "Medir"),
-                    ]
-                } else {
-                    &[
-                        ("seleccionar", "Seleccionar"),
-                        ("plataforma", "Plataforma"),
-                        ("talud", "Talud"),
-                        ("mover", "Mover"),
-                        ("medida", "Medir"),
-                    ]
-                };
-                grupo(ui, t, |ui| {
-                    for (i, (c, n)) in herramientas.iter().enumerate() {
-                        if icono(ui, t, c, n, self.herramienta.min(herramientas.len() - 1) == i, 28.0).clicked() {
-                            self.herramienta = i;
-                        }
-                    }
-                });
-                separador(ui, t);
-            }
-            grupo(ui, t, |ui| {
-                for (c, n, v) in [
-                    ("curvas", "Curvas de nivel", &mut self.ver.curvas),
-                    ("tin", "Triángulos", &mut self.ver.triangulos),
-                    ("puntos", "Puntos", &mut self.ver.puntos),
-                    ("breakline", "Breaklines", &mut self.ver.breaklines),
-                ] {
-                    if icono(ui, t, c, &format!("Mostrar: {}", n.to_lowercase()), *v, 28.0).clicked() {
-                        *v = !*v;
-                    }
-                }
-            });
-        });
-    }
-
-    fn riel(&mut self, ui: &mut Ui) {
-        let (t, ctx) = (self.t(), ui.ctx().clone());
-        ui.spacing_mut().item_spacing.y = 6.0;
-        for (i, (c, n)) in [
-            ("tin", "Terreno"),
-            ("plataforma", "Explanación"),
-            ("volumen", "Volúmenes"),
-        ]
-        .iter()
-        .enumerate()
-        {
-            if icono(ui, t, c, n, self.etapa == i, 36.0).clicked() {
-                self.ir_a(i);
-            }
-        }
-        ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.y = 6.0;
-            let nombre = if self.oscuro {
-                "Pasar a tema claro"
-            } else {
-                "Pasar a tema oscuro"
-            };
-            if icono(ui, t, "preferencias", nombre, false, 36.0).clicked() {
-                self.cambiar_tema(&ctx);
-            }
-            icono(
-                ui,
-                t,
-                "ayuda",
-                "F encuadra · la rueda acerca · arrastrar desplaza o gira",
-                false,
-                36.0,
-            );
-        });
-    }
-
     fn cabecera(ui: &mut Ui, titulo: &str) {
         Frame::new()
             .inner_margin(Margin {
@@ -390,46 +291,84 @@ impl Ventana {
             });
     }
 
+    /// Capas del proyecto. Es el único lugar donde se muestran y se ocultan.
     fn arbol(&mut self, ui: &mut Ui) {
         let t = self.t();
-        Self::cabecera(ui, ETAPAS[self.etapa]);
         ui.spacing_mut().item_spacing.y = 0.0;
-        let y = ui.cursor().top();
-        ui.painter()
-            .hline(ui.max_rect().x_range(), y, Stroke::new(1.0, t.borde));
+        let planta = !self.en_3d;
+        let (p, v, e) = (&self.p, &mut self.ver, &mut self.eleccion);
+        let mut tabla = None;
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            ui.add_space(4.0);
             let n = |v: usize| num(v as f64, 0);
-            if self.etapa == 0 {
-                if fila(ui, t, "puntos", "Puntos", &n(self.p.puntos.len()), false).clicked() {
-                    self.tabla = 0;
-                }
-                if fila(ui, t, "tin", "Superficies", "1", !self.plataforma_elegida).clicked() {
-                    self.plataforma_elegida = false;
-                }
-                if fila(ui, t, "curvas", "Curvas de nivel", &n(self.p.curvas.len()), false).clicked() {
-                    self.ver.curvas = true;
-                }
-                if fila(ui, t, "breakline", "Breaklines", &n(self.p.breaklines.len()), false).clicked() {
-                    self.ver.breaklines = true;
+            titulo_grupo(ui, t, "Terreno natural");
+            let elegido = matches!(e, Eleccion::Puntos(_));
+            let capa = Some((&mut v.puntos, planta));
+            if fila(ui, t, "puntos", "Puntos", &n(p.puntos.len()), elegido, capa).clicked() {
+                *e = Eleccion::Puntos(None);
+                tabla = Some(0);
+            }
+            let cada = format!("cada {} m", corto(p.equidistancia));
+            for (clave, nombre, dato, que, capa) in [
+                (
+                    "tin",
+                    "Triángulos",
+                    n(p.tin.caras.len()),
+                    Eleccion::Superficie,
+                    (&mut v.triangulos, planta),
+                ),
+                (
+                    "curvas",
+                    "Curvas de nivel",
+                    cada,
+                    Eleccion::Curvas,
+                    (&mut v.curvas, true),
+                ),
+                (
+                    "breakline",
+                    "Breaklines",
+                    n(p.breaklines.len()),
+                    Eleccion::Breaklines,
+                    (&mut v.breaklines, planta),
+                ),
+            ] {
+                if fila(ui, t, clave, nombre, &dato, *e == que, Some(capa)).clicked() {
+                    *e = que;
                 }
             }
-            if fila(ui, t, "plataforma", "Plataformas", "1", self.plataforma_elegida).clicked() {
-                self.plataforma_elegida = true;
-                self.tabla = 1;
+            ui.add_space(6.0);
+            titulo_grupo(ui, t, "Explanación");
+            let nivel = format!("cota {}", num(p.plataforma.cota, 2));
+            let elegida = *e == Eleccion::Plataforma;
+            let capa = Some((&mut v.plataforma, true));
+            if fila(ui, t, "plataforma", "Plataforma P1", &nivel, elegida, capa).clicked() {
+                *e = Eleccion::Plataforma;
             }
-            if self.etapa > 0 {
-                fila(ui, t, "talud", "Taludes", "2", false);
-            }
-            if self.etapa == 2 && fila(ui, t, "volumen", "Comparaciones", "1", false).clicked() {
-                self.tabla = 2;
+            let elegidas = *e == Eleccion::Diferencias;
+            let capa = Some((&mut v.mapa, planta));
+            if fila(ui, t, "mapa", "Corte y relleno", "", elegidas, capa).clicked() {
+                *e = Eleccion::Diferencias;
+                tabla = Some(2);
             }
         });
+        if let Some(i) = tabla {
+            self.tabla = i;
+        }
     }
 
     fn propiedades(&mut self, ui: &mut Ui) {
         let t = self.t();
-        Self::cabecera(ui, "Propiedades");
-        let mut cambio = false;
+        let titulo = match self.eleccion {
+            Eleccion::Puntos(Some(i)) => format!("Punto {}", i + 1),
+            Eleccion::Puntos(None) => "Puntos".to_owned(),
+            Eleccion::Superficie => "Triángulos".to_owned(),
+            Eleccion::Curvas => "Curvas de nivel".to_owned(),
+            Eleccion::Breaklines => "Breaklines".to_owned(),
+            Eleccion::Plataforma => "Plataforma P1".to_owned(),
+            Eleccion::Diferencias => "Corte y relleno".to_owned(),
+        };
+        Self::cabecera(ui, &titulo);
+        let (mut cambio, mut curvas) = (false, false);
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             Frame::new()
                 .inner_margin(Margin {
@@ -442,46 +381,85 @@ impl Ventana {
                     ui.spacing_mut().interact_size.y = 22.0;
                     let grupo = |ui: &mut Ui, s: &str| {
                         ui.add_space(4.0);
-                        ui.label(RichText::new(s).font(media(11.0)).color(t.texto_3));
+                        ui.label(RichText::new(s).font(media(12.0)).color(t.texto_3));
                     };
-                    if self.plataforma_elegida {
-                        let f = &mut self.p.plataforma;
-                        grupo(ui, "PLATAFORMA");
-                        dato(ui, t, "Nombre", "P1");
-                        cambio |= campo(ui, t, "Cota", &mut f.cota, " m", 95.0..=130.0, 0.05);
-                        cambio |= campo(ui, t, "Largo", &mut f.largo, " m", 5.0..=70.0, 0.1);
-                        cambio |= campo(ui, t, "Ancho", &mut f.ancho, " m", 5.0..=50.0, 0.1);
-                        grupo(ui, "TALUDES (H:V)");
-                        cambio |= campo(ui, t, "Corte", &mut f.talud_corte, " : 1", 0.25..=4.0, 0.05);
-                        cambio |= campo(ui, t, "Relleno", &mut f.talud_relleno, " : 1", 0.5..=4.0, 0.05);
-                        grupo(ui, "VOLUMEN EN CUADRÍCULA");
-                        let v = self.p.volumen;
-                        dato(ui, t, "Corte", &format!("{} m³", num(v.corte, 1)));
-                        dato(ui, t, "Relleno", &format!("{} m³", num(v.relleno, 1)));
-                        let abiertos = self.p.taludes.iter().filter(|s| s.pie.is_none()).count();
-                        if abiertos > 0 {
-                            ui.label(
-                                RichText::new("El talud sale del levantamiento: el volumen es parcial.").color(t.corte),
-                            );
+                    let p = &mut self.p;
+                    match self.eleccion {
+                        Eleccion::Puntos(Some(i)) => {
+                            let q = p.puntos[i];
+                            dato(ui, t, "Norte", &num(ORIGEN[1] + q.y, 3));
+                            dato(ui, t, "Este", &num(ORIGEN[0] + q.x, 3));
+                            dato(ui, t, "Cota", &num(q.z, 3));
+                            dato(ui, t, "Código", "TN");
                         }
-                    } else {
-                        grupo(ui, "SUPERFICIE");
-                        dato(ui, t, "Nombre", "Terreno natural");
-                        dato(ui, t, "Cota mín.", &format!("{} m", cota(self.p.cota_min)));
-                        dato(ui, t, "Cota máx.", &format!("{} m", cota(self.p.cota_max)));
-                        dato(ui, t, "Puntos", &num(self.p.puntos.len() as f64, 0));
-                        dato(ui, t, "Triángulos", &num(self.p.tin.caras.len() as f64, 0));
-                        dato(ui, t, "Área", &format!("{} m²", num(self.p.tin.area(), 0)));
-                        grupo(ui, "VER");
-                        ui.checkbox(&mut self.ver.curvas, "Curvas de nivel cada 0,50 m");
-                        ui.checkbox(&mut self.ver.triangulos, "Triángulos");
-                        ui.checkbox(&mut self.ver.puntos, "Puntos");
-                        ui.checkbox(&mut self.ver.breaklines, "Breaklines");
+                        Eleccion::Puntos(None) => {
+                            dato(ui, t, "Cantidad", &num(p.puntos.len() as f64, 0));
+                            dato(ui, t, "Cota mínima", &format!("{} m", num(p.cota_min, 2)));
+                            dato(ui, t, "Cota máxima", &format!("{} m", num(p.cota_max, 2)));
+                            ui.label(RichText::new("Tocá un punto en la planta para ver sus datos.").color(t.texto_3));
+                        }
+                        Eleccion::Superficie => {
+                            dato(ui, t, "Área", &format!("{} m²", num(p.tin.area(), 0)));
+                            dato(ui, t, "Cantidad", &num(p.tin.caras.len() as f64, 0));
+                            dato(ui, t, "Cota mínima", &format!("{} m", num(p.cota_min, 2)));
+                            dato(ui, t, "Cota máxima", &format!("{} m", num(p.cota_max, 2)));
+                            dato(ui, t, "Desnivel", &format!("{} m", num(p.cota_max - p.cota_min, 2)));
+                        }
+                        Eleccion::Curvas => {
+                            ui.horizontal(|ui| {
+                                etiqueta(ui, t, "Equidistancia");
+                                egui::ComboBox::from_id_salt("equidistancia")
+                                    .width(110.0)
+                                    .selected_text(format!("{} m", corto(p.equidistancia)))
+                                    .show_ui(ui, |ui| {
+                                        for e in EQUIDISTANCIAS {
+                                            let texto = format!("{} m", corto(e));
+                                            curvas |= ui.selectable_value(&mut p.equidistancia, e, texto).changed();
+                                        }
+                                    });
+                            });
+                            dato(ui, t, "Maestras", &format!("cada {} m", corto(5.0 * p.equidistancia)));
+                            dato(ui, t, "Cotas", &num(p.curvas.len() as f64, 0));
+                        }
+                        Eleccion::Breaklines => {
+                            dato(ui, t, "Cantidad", &num(p.breaklines.len() as f64, 0));
+                            let largo: f64 = p
+                                .breaklines
+                                .iter()
+                                .flat_map(|l| l.windows(2))
+                                .map(|w| (w[1].x - w[0].x).hypot(w[1].y - w[0].y))
+                                .sum();
+                            dato(ui, t, "Largo total", &format!("{} m", num(largo, 1)));
+                        }
+                        Eleccion::Plataforma => {
+                            let f = &mut p.plataforma;
+                            cambio |= campo(ui, t, "Cota", &mut f.cota, " m", 95.0..=130.0, 0.05);
+                            cambio |= campo(ui, t, "Largo", &mut f.largo, " m", 5.0..=70.0, 0.1);
+                            cambio |= campo(ui, t, "Ancho", &mut f.ancho, " m", 5.0..=50.0, 0.1);
+                            grupo(ui, "Taludes (H:V)");
+                            cambio |= campo(ui, t, "Corte", &mut f.talud_corte, " : 1", 0.25..=4.0, 0.05);
+                            cambio |= campo(ui, t, "Relleno", &mut f.talud_relleno, " : 1", 0.5..=4.0, 0.05);
+                            grupo(ui, "Volumen");
+                            volumenes(ui, t, p);
+                        }
+                        Eleccion::Diferencias => {
+                            volumenes(ui, t, p);
+                            let extremo = |signo: f64| {
+                                let v = p.mapa.dz.iter().flatten().map(|d| d * signo).fold(0.0, f64::max);
+                                format!("{} m", num(v, 2))
+                            };
+                            grupo(ui, "Altura máxima");
+                            dato(ui, t, "Corte", &extremo(-1.0));
+                            dato(ui, t, "Relleno", &extremo(1.0));
+                        }
                     }
                 });
         });
         if cambio {
-            self.recalcular();
+            self.p.recalcular();
+        }
+        if curvas {
+            self.p.trazar_curvas();
         }
     }
 
@@ -503,75 +481,103 @@ impl Ventana {
                         }
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let n = if self.tabla == 0 {
-                            format!("{} puntos", num(self.p.puntos.len() as f64, 0))
-                        } else {
-                            "1 fila".to_owned()
+                        let n = match self.tabla {
+                            0 => format!("{} puntos", num(self.p.puntos.len() as f64, 0)),
+                            1 => self.resumen_seccion(),
+                            _ => format!("Método de grilla, celdas de {} m", corto(PASO_VOLUMEN)),
                         };
-                        ui.label(RichText::new(n).color(t.texto_3));
+                        ui.label(RichText::new(n).color(t.texto_2));
                     });
                 });
             });
         let y = ui.cursor().top() - 3.0;
         ui.painter()
             .hline(ui.max_rect().x_range(), y, Stroke::new(1.0, t.borde));
-        let (f, v) = (self.p.plataforma, self.p.volumen);
-        let puntos = &self.p.puntos;
+        self.marca = None;
         match self.tabla {
-            0 => tabla(
-                ui,
-                t,
-                &["Id", "Norte (Y)", "Este (X)", "Cota (Z)", "Código"],
-                puntos.len(),
-                |i| {
-                    let q = puntos[i];
-                    vec![
-                        (i + 1).to_string(),
-                        num(ORIGEN[1] + q.y, 3),
-                        num(ORIGEN[0] + q.x, 3),
-                        num(q.z, 3),
-                        "TN".to_owned(),
-                    ]
-                },
+            0 => self.tabla_puntos(ui),
+            1 => {
+                let [a, b] = self.seccion;
+                let largo = (b[0] - a[0]).hypot(b[1] - a[1]);
+                let diseno = self.ver.plataforma || self.ver.mapa;
+                self.marca = seccion::mostrar(ui, t, &self.p.seccion(self.seccion), largo, diseno);
+            }
+            _ => self.tabla_volumenes(ui),
+        }
+    }
+
+    /// Largo, desnivel y pendiente media del terreno entre los extremos de la sección.
+    fn resumen_seccion(&self) -> String {
+        let [a, b] = self.seccion;
+        let largo = (b[0] - a[0]).hypot(b[1] - a[1]);
+        let z = |q: [f64; 2]| self.p.tin.cota(q[0], q[1]);
+        match (z(a), z(b)) {
+            (Some(za), Some(zb)) if largo > 0.0 => format!(
+                "Largo {} m · Desnivel {} m · Pendiente media {} %",
+                num(largo, 2),
+                con_signo(zb - za, 2),
+                con_signo((zb - za) / largo * 100.0, 1)
             ),
-            1 => tabla(
-                ui,
-                t,
-                &[
-                    "Plataforma",
-                    "Cota (m)",
-                    "Largo (m)",
-                    "Ancho (m)",
-                    "Talud corte",
-                    "Talud relleno",
-                ],
-                1,
-                |_| {
-                    vec![
-                        "P1".to_owned(),
-                        num(f.cota, 2),
-                        num(f.largo, 2),
-                        num(f.ancho, 2),
-                        format!("{} : 1", num(f.talud_corte, 2)),
-                        format!("{} : 1", num(f.talud_relleno, 2)),
-                    ]
-                },
-            ),
-            _ => tabla(
-                ui,
-                t,
-                &["Comparación", "Corte (m³)", "Relleno (m³)", "Neto (m³)", "Método"],
-                1,
-                |_| {
-                    vec![
-                        "Terreno → P1".to_owned(),
-                        num(v.corte, 1),
-                        num(v.relleno, 1),
-                        num(v.corte - v.relleno, 1),
-                        "Grilla 0,25 m".to_owned(),
-                    ]
-                },
-            ),
+            _ => format!("Largo {} m", num(largo, 2)),
+        }
+    }
+
+    fn tabla_puntos(&mut self, ui: &mut Ui) {
+        let t = self.t();
+        let elegido = match self.eleccion {
+            Eleccion::Puntos(i) => i,
+            _ => None,
+        };
+        let puntos = &self.p.puntos;
+        let clic = tabla(
+            ui,
+            t,
+            &["Punto", "Norte (m)", "Este (m)", "Cota (m)", "Código"],
+            puntos.len(),
+            elegido,
+            self.ir_a_fila.take(),
+            |i| {
+                let q = puntos[i];
+                vec![
+                    (i + 1).to_string(),
+                    num(ORIGEN[1] + q.y, 3),
+                    num(ORIGEN[0] + q.x, 3),
+                    num(q.z, 3),
+                    "TN".to_owned(),
+                ]
+            },
+        );
+        if let Some(i) = clic {
+            self.eleccion = Eleccion::Puntos(Some(i));
+            self.ver.puntos = true;
+            self.camara.centro = [puntos[i].x, puntos[i].y];
+            self.camara.escala = self.camara.escala.max(24.0);
+            self.camara.encuadrada = false;
+        }
+    }
+
+    fn tabla_volumenes(&mut self, ui: &mut Ui) {
+        let (t, f, v) = (self.t(), self.p.plataforma, self.p.volumen);
+        let columnas = [
+            "Plataforma",
+            "Cota (m)",
+            "Área (m²)",
+            "Corte (m³)",
+            "Relleno (m³)",
+            "Corte − relleno (m³)",
+        ];
+        let clic = tabla(ui, t, &columnas, 1, None, None, |_| {
+            vec![
+                "P1".to_owned(),
+                num(f.cota, 2),
+                num(f.largo * f.ancho, 1),
+                num(v.corte, 1),
+                num(v.relleno, 1),
+                con_signo(v.corte - v.relleno, 1),
+            ]
+        });
+        if clic.is_some() {
+            self.eleccion = Eleccion::Plataforma;
         }
     }
 
@@ -579,21 +585,43 @@ impl Ventana {
         let t = self.t();
         let r = ui.max_rect();
         if self.en_3d {
-            if self.malla.as_ref().is_none_or(|(v, _)| *v != self.p.version) {
+            let clave = (self.p.version, self.ver.plataforma);
+            if self.malla.as_ref().is_none_or(|(v, _)| *v != clave) {
                 self.version_malla += 1;
-                self.malla = Some((self.p.version, Arc::new(Malla::nueva(&self.p, t, self.paso_malla))));
+                self.malla = Some((clave, Arc::new(Malla::nueva(&self.p, t, self.paso_malla, clave.1))));
             }
             if let Some((_, m)) = &self.malla {
-                vista3d::mostrar(ui, t, &mut self.orbita, m, self.version_malla);
+                vista3d::mostrar(ui, t, &mut self.orbita, m, self.version_malla, self.ver.curvas);
             }
             self.raton = None;
         } else {
-            let (clic, raton) = planta::mostrar(ui, t, &self.p, &mut self.camara, &self.ver, self.plataforma_elegida);
-            self.raton = raton;
-            if let Some(si) = clic {
-                self.plataforma_elegida = si;
+            let encima = Encima {
+                plataforma: self.eleccion == Eleccion::Plataforma,
+                punto: match self.eleccion {
+                    Eleccion::Puntos(i) => i,
+                    _ => None,
+                },
+                seccion: (self.tabla == 1).then_some(&mut self.seccion),
+                trazando: self.trazando,
+                marca: self.marca,
+            };
+            let ev = planta::mostrar(ui, t, &self.p, &mut self.camara, &self.ver, encima);
+            self.raton = ev.raton;
+            if ev.seccion_lista {
+                self.trazando = false;
+            }
+            match ev.clic {
+                Some(Clic::Punto(i)) => {
+                    self.eleccion = Eleccion::Puntos(Some(i));
+                    self.tabla = 0;
+                    self.ir_a_fila = Some(i);
+                }
+                Some(Clic::Plataforma) => self.eleccion = Eleccion::Plataforma,
+                Some(Clic::Vacio) => self.eleccion = Eleccion::Superficie,
+                None => {}
             }
         }
+        self.botones_de_vista(ui, r);
         let zona = Rect::from_min_size(r.right_top() + vec2(-112.0, 12.0), vec2(100.0, 36.0));
         ui.scope_builder(egui::UiBuilder::new().max_rect(zona), |ui| {
             grupo_sobre(ui, t, t.panel, |ui| {
@@ -604,8 +632,7 @@ impl Ventana {
                 ] {
                     if icono(ui, t, c, n, false, 28.0).clicked() {
                         if k == 0.0 {
-                            self.camara.escala = 0.0;
-                            self.orbita = Orbita::default();
+                            self.encuadrar();
                         } else {
                             self.camara.acercar(k);
                             self.orbita.distancia /= k as f32;
@@ -614,20 +641,46 @@ impl Ventana {
                 }
             });
         });
-        let g = ui.painter();
-        let texto = if self.en_3d {
-            let n = self.malla.as_ref().map_or(0, |(_, m)| m.triangulos);
-            format!("Superficie final · {} triángulos", num(n as f64, 0))
-        } else {
-            format!(
-                "Terreno natural + Plataforma P1 · {} puntos",
-                num(self.p.puntos.len() as f64, 0)
-            )
-        };
-        let gal = g.layout_no_wrap(texto, estilo::letra(12.0), t.texto_2);
-        let c = Rect::from_min_size(r.left_bottom() + vec2(14.0, -40.0), gal.size() + vec2(20.0, 12.0));
-        g.rect(c, 6.0, t.panel, Stroke::new(1.0, t.borde), egui::StrokeKind::Inside);
-        g.galley(c.min + vec2(10.0, 6.0), gal, t.texto_2);
+    }
+
+    /// Planta o 3D, y lo propio de cada una: marcar una sección o exagerar la vertical.
+    fn botones_de_vista(&mut self, ui: &mut Ui, r: Rect) {
+        let t = self.t();
+        let zona = Rect::from_min_size(r.min + vec2(12.0, 12.0), vec2(320.0, 36.0));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(zona), |ui| {
+            grupo_sobre(ui, t, t.panel, |ui| {
+                if icono(ui, t, "vista_planta", "Planta", !self.en_3d, 28.0).clicked() {
+                    self.en_3d = false;
+                }
+                if icono(ui, t, "vista_3d", "Vista 3D", self.en_3d, 28.0).clicked() {
+                    self.en_3d = true;
+                    self.trazando = false;
+                }
+                separador(ui, t);
+                if self.en_3d {
+                    ui.label(RichText::new("Vertical").color(t.texto_2));
+                    for k in [1.0, 2.0, 5.0] {
+                        ui.selectable_value(&mut self.orbita.vertical, k, format!("×{k}"));
+                    }
+                } else {
+                    if icono(ui, t, "seleccionar", "Seleccionar", !self.trazando, 28.0).clicked() {
+                        self.trazando = false;
+                    }
+                    if icono(ui, t, "seccion", "Marcar una sección", self.trazando, 28.0).clicked() {
+                        self.trazando = true;
+                        self.tabla = 1;
+                    }
+                }
+            });
+        });
+        if self.trazando {
+            let texto = "Arrastrá sobre la planta de A hasta A′";
+            let g = ui.painter();
+            let gal = g.layout_no_wrap(texto.to_owned(), media(12.0), t.texto);
+            let c = Rect::from_min_size(r.min + vec2(170.0, 17.0), gal.size() + vec2(20.0, 12.0));
+            g.rect(c, 6.0, t.panel, Stroke::new(1.0, t.acento), egui::StrokeKind::Inside);
+            g.galley(c.min + vec2(10.0, 6.0), gal, t.texto);
+        }
     }
 
     fn estado(&mut self, ui: &mut Ui) {
@@ -635,23 +688,25 @@ impl Ventana {
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 18.0;
             let chico = |s: String| RichText::new(s).size(12.0).color(t.texto_2);
-            ui.label(chico("Calculado".to_owned()));
-            ui.label(chico("UTM 21S · m · m³".to_owned()));
-            let v = self.p.volumen;
-            ui.label(chico(format!(
-                "Corte {} m³ · Relleno {} m³",
-                num(v.corte, 0),
-                num(v.relleno, 0)
-            )));
-            if self.tiempo_calculo > 0.0 {
-                ui.label(chico(format!("Recalculado en {} ms", num(self.tiempo_calculo, 0))));
-            }
+            ui.label(chico("UTM 21S".to_owned()));
             if let Some(m) = self.raton {
-                ui.label(chico(format!(
-                    "N {}  E {}",
-                    num(ORIGEN[1] + m[1], 2),
-                    num(ORIGEN[0] + m[0], 2)
-                )));
+                ui.label(chico(format!("N {}", num(ORIGEN[1] + m[1], 2))));
+                ui.label(chico(format!("E {}", num(ORIGEN[0] + m[0], 2))));
+                if let Some((z, fin)) = self.p.cotas(m[0], m[1]) {
+                    ui.label(chico(format!("Terreno {} m", num(z, 2))));
+                    let dz = fin - z;
+                    if (self.ver.plataforma || self.ver.mapa) && dz.abs() > 1e-3 {
+                        let (que, color) = if dz < 0.0 {
+                            ("Corte", t.corte)
+                        } else {
+                            ("Relleno", t.relleno)
+                        };
+                        ui.label(chico(format!("Final {} m", num(fin, 2))));
+                        ui.label(chico(format!("{que} {} m", num(dz.abs(), 2))).color(color));
+                    }
+                } else {
+                    ui.label(chico("Fuera del levantamiento".to_owned()));
+                }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(chico("Terreno generado, no real · no apto para proyecto".to_owned()));
@@ -685,34 +740,67 @@ fn campo(
     .inner
 }
 
-fn tabla(ui: &mut Ui, t: &Tema, columnas: &[&str], filas: usize, celda: impl Fn(usize) -> Vec<String>) {
+/// Corte, relleno y qué sobra o falta.
+fn volumenes(ui: &mut Ui, t: &Tema, p: &Proyecto) {
+    let v = p.volumen;
+    dato(ui, t, "Corte", &format!("{} m³", num(v.corte, 1)));
+    dato(ui, t, "Relleno", &format!("{} m³", num(v.relleno, 1)));
+    let neto = v.corte - v.relleno;
+    let nombre = if neto < 0.0 { "Falta" } else { "Sobra" };
+    dato(ui, t, nombre, &format!("{} m³", num(neto.abs(), 1)));
+    if p.taludes.iter().any(|s| s.pie.is_none()) {
+        ui.label(RichText::new("El talud sale del levantamiento: el volumen es parcial.").color(t.corte));
+    }
+}
+
+/// Tabla de filas iguales. Devuelve la fila tocada.
+fn tabla(
+    ui: &mut Ui,
+    t: &Tema,
+    columnas: &[&str],
+    filas: usize,
+    elegida: Option<usize>,
+    ir_a: Option<usize>,
+    celda: impl Fn(usize) -> Vec<String>,
+) -> Option<usize> {
     let mut tb = TableBuilder::new(ui)
         .striped(true)
+        .sense(Sense::click())
         .cell_layout(Layout::right_to_left(Align::Center))
+        .min_scrolled_height(0.0)
         .auto_shrink(false);
-    for i in 0..columnas.len() {
-        tb = tb.column(if i == 0 {
-            Column::initial(110.0).at_least(60.0)
-        } else {
-            Column::remainder().at_least(80.0)
-        });
+    if let Some(i) = ir_a {
+        tb = tb.scroll_to_row(i, Some(Align::Center));
     }
-    tb.header(28.0, |mut h| {
-        for c in columnas {
-            h.col(|ui| {
-                ui.add_space(10.0);
-                ui.label(RichText::new(*c).font(media(12.0)).color(t.texto_3));
-            });
-        }
-    })
-    .body(|b| {
-        b.rows(24.0, filas, |mut f| {
-            for valor in celda(f.index()) {
-                f.col(|ui| {
+    // Ancho de lectura: columnas estiradas a toda la pantalla separan cada dato de su nombre.
+    for i in 0..columnas.len() {
+        tb = tb.column(Column::initial(if i == 0 { 90.0 } else { 150.0 }).at_least(60.0));
+    }
+    let mut clic = None;
+    tb.column(Column::remainder())
+        .header(28.0, |mut h| {
+            for c in columnas {
+                h.col(|ui| {
                     ui.add_space(10.0);
-                    ui.label(valor);
+                    ui.label(RichText::new(*c).font(media(12.0)).color(t.texto_3));
                 });
             }
+        })
+        .body(|b| {
+            b.rows(24.0, filas, |mut f| {
+                let i = f.index();
+                f.set_selected(elegida == Some(i));
+                for valor in celda(i) {
+                    f.col(|ui| {
+                        ui.add_space(10.0);
+                        ui.add(egui::Label::new(valor).selectable(false));
+                    });
+                }
+                f.col(|_| {});
+                if f.response().clicked() {
+                    clic = Some(i);
+                }
+            });
         });
-    });
+    clic
 }

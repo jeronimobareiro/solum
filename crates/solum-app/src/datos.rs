@@ -7,8 +7,13 @@ use anahi_geom::{Plataforma, Punto, Talud, Tin, Volumen};
 pub const ORIGEN: [f64; 2] = [435_000.0, 7_240_000.0];
 const ESQUINA: [f64; 2] = [102.0, 112.0];
 pub const EXTENSION: [f64; 2] = [150.0, 83.0];
-pub const EQUIDISTANCIA: f64 = 0.5;
-pub const MAESTRA: f64 = 2.0;
+/// Equidistancias que se ofrecen, en metros.
+pub const EQUIDISTANCIAS: [f64; 4] = [0.25, 0.5, 1.0, 2.0];
+/// Una curva de cada cinco es maestra, como en la cartografía topográfica.
+const CADA_MAESTRA: i64 = 5;
+/// Lado de celda del cálculo de volumen, en metros.
+pub const PASO_VOLUMEN: f64 = 0.25;
+const PASO_MAPA: f64 = 0.5;
 
 pub struct Curva {
     pub cota: f64,
@@ -16,16 +21,38 @@ pub struct Curva {
     pub lineas: Vec<Vec<[f64; 2]>>,
 }
 
+/// Diferencia entre la superficie final y el terreno, en los nodos de una grilla.
+#[derive(Default)]
+pub struct Mapa {
+    pub esquina: [f64; 2],
+    pub paso: f64,
+    pub columnas: usize,
+    /// Por filas, de sur a norte. `None` fuera del levantamiento.
+    pub dz: Vec<Option<f64>>,
+    /// Mayor diferencia en valor absoluto, redondeada hacia arriba al medio metro.
+    pub tope: f64,
+}
+
+/// Punto de una sección: distancia desde el inicio, terreno y superficie final.
+#[derive(Clone, Copy)]
+pub struct Muestra {
+    pub d: f64,
+    pub terreno: f64,
+    pub fin: f64,
+}
+
 pub struct Proyecto {
     pub puntos: Vec<Punto>,
     pub breaklines: Vec<Vec<Punto>>,
     pub tin: Tin,
     pub curvas: Vec<Curva>,
+    pub equidistancia: f64,
     pub cota_min: f64,
     pub cota_max: f64,
     pub plataforma: Plataforma,
     pub taludes: Vec<Talud>,
     pub volumen: Volumen,
+    pub mapa: Mapa,
     /// Cambia con cada recálculo, para que el visor sepa cuándo subir la malla.
     pub version: u64,
 }
@@ -105,17 +132,6 @@ impl Proyecto {
             .vertices
             .iter()
             .fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p.z), b.max(p.z)));
-        let mut curvas = Vec::new();
-        let mut nivel = (cota_min / EQUIDISTANCIA).ceil() * EQUIDISTANCIA;
-        while nivel < cota_max {
-            let maestra = (nivel / MAESTRA - (nivel / MAESTRA).round()).abs() < 1e-9;
-            curvas.push(Curva {
-                cota: nivel,
-                maestra,
-                lineas: tin.curva(nivel),
-            });
-            nivel += EQUIDISTANCIA;
-        }
         let plataforma = Plataforma {
             centro: [ESQUINA[0] + 78.0, ESQUINA[1] + 42.0],
             largo: 40.0,
@@ -128,23 +144,111 @@ impl Proyecto {
             puntos,
             breaklines,
             tin,
-            curvas,
+            curvas: Vec::new(),
+            equidistancia: 0.5,
             cota_min,
             cota_max,
             plataforma,
             taludes: Vec::new(),
             volumen: Volumen::default(),
+            mapa: Mapa::default(),
             version: 0,
         };
+        p.trazar_curvas();
         p.recalcular();
         Ok(p)
     }
 
+    /// Rehace las curvas de nivel con la equidistancia elegida.
+    pub fn trazar_curvas(&mut self) {
+        let e = self.equidistancia;
+        // El número de curva es entero: así ni la cota ni la maestra acumulan error.
+        let (desde, hasta) = ((self.cota_min / e).ceil() as i64, (self.cota_max / e).ceil() as i64);
+        self.curvas = (desde..hasta)
+            .map(|k| Curva {
+                cota: k as f64 * e,
+                maestra: k % CADA_MAESTRA == 0,
+                lineas: self.tin.curva(k as f64 * e),
+            })
+            .collect();
+        self.version += 1;
+    }
+
     pub fn recalcular(&mut self) {
         let terreno = |x, y| self.tin.cota(x, y);
-        self.taludes = self.plataforma.taludes(terreno, 1.0);
-        self.volumen = self.plataforma.volumen(terreno, 24.0, 0.25);
+        let f = self.plataforma;
+        self.taludes = f.taludes(terreno, 1.0);
+        // La grilla llega hasta el pie más lejano; si un talud no cierra, hasta donde haya terreno.
+        let margen = self
+            .taludes
+            .iter()
+            .map(|s| s.pie.map_or(EXTENSION[0], |p| f.distancia(p[0], p[1])))
+            .fold(0.0, f64::max)
+            + 1.0;
+        self.volumen = f.volumen(terreno, margen, PASO_VOLUMEN);
+        self.mapa = self.mapa(margen);
         self.version += 1;
+    }
+
+    fn mapa(&self, margen: f64) -> Mapa {
+        let f = &self.plataforma;
+        let esquina = [
+            (f.centro[0] - f.largo / 2.0 - margen).max(ESQUINA[0]),
+            (f.centro[1] - f.ancho / 2.0 - margen).max(ESQUINA[1]),
+        ];
+        let otra = [
+            (f.centro[0] + f.largo / 2.0 + margen).min(ESQUINA[0] + EXTENSION[0]),
+            (f.centro[1] + f.ancho / 2.0 + margen).min(ESQUINA[1] + EXTENSION[1]),
+        ];
+        let n = |k: usize| ((otra[k] - esquina[k]) / PASO_MAPA) as usize + 1;
+        let (columnas, filas) = (n(0), n(1));
+        let mut tope: f64 = 0.0;
+        let mut dz = Vec::with_capacity(columnas * filas);
+        for j in 0..filas {
+            for i in 0..columnas {
+                let v = self
+                    .cotas(esquina[0] + i as f64 * PASO_MAPA, esquina[1] + j as f64 * PASO_MAPA)
+                    .map(|(z, fin)| fin - z);
+                tope = tope.max(v.unwrap_or(0.0).abs());
+                dz.push(v);
+            }
+        }
+        Mapa {
+            esquina,
+            paso: PASO_MAPA,
+            columnas,
+            dz,
+            tope: ((tope * 2.0).ceil() / 2.0).max(0.5),
+        }
+    }
+
+    /// Cota del terreno y de la superficie final.
+    pub fn cotas(&self, x: f64, y: f64) -> Option<(f64, f64)> {
+        self.tin.cota(x, y).map(|z| (z, self.plataforma.cota_final(x, y, z)))
+    }
+
+    /// Sección recta entre dos puntos. Fuera del levantamiento no hay muestra.
+    pub fn seccion(&self, [a, b]: [[f64; 2]; 2]) -> Vec<Muestra> {
+        const TRAMOS: u32 = 600;
+        let largo = (b[0] - a[0]).hypot(b[1] - a[1]);
+        (0..=TRAMOS)
+            .filter_map(|i| {
+                let t = f64::from(i) / f64::from(TRAMOS);
+                self.cotas(a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]))
+                    .map(|(terreno, fin)| Muestra {
+                        d: t * largo,
+                        terreno,
+                        fin,
+                    })
+            })
+            .collect()
+    }
+
+    /// Sección inicial: de oeste a este por el centro de la plataforma.
+    pub fn seccion_inicial(&self) -> [[f64; 2]; 2] {
+        let f = &self.plataforma;
+        let m = f.largo / 2.0 + 20.0;
+        [[f.centro[0] - m, f.centro[1]], [f.centro[0] + m, f.centro[1]]]
     }
 
     pub fn centro() -> [f64; 2] {
@@ -153,5 +257,55 @@ impl Proyecto {
 
     pub fn esquina() -> [f64; 2] {
         ESQUINA
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod pruebas {
+    use super::*;
+
+    #[test]
+    fn el_volumen_llega_hasta_el_pie_mas_lejano() {
+        let mut p = Proyecto::ejemplo().unwrap();
+        p.plataforma.largo = 10.0;
+        p.plataforma.ancho = 10.0;
+        p.plataforma.cota = 116.5;
+        p.plataforma.talud_relleno = 3.0;
+        p.recalcular();
+        assert!(p.taludes.iter().all(|s| s.pie.is_some()));
+        let terreno = |x, y| p.tin.cota(x, y);
+        let corto = p.plataforma.volumen(terreno, 24.0, PASO_VOLUMEN).relleno;
+        let amplio = p.plataforma.volumen(terreno, 60.0, PASO_VOLUMEN).relleno;
+        // El margen fijo de 24 m que había antes dejaba relleno afuera.
+        assert!(corto < 0.999 * amplio, "{corto} {amplio}");
+        assert!(
+            (p.volumen.relleno / amplio - 1.0).abs() < 1e-3,
+            "{} {amplio}",
+            p.volumen.relleno
+        );
+    }
+
+    #[test]
+    fn una_curva_de_cada_cinco_es_maestra() {
+        let mut p = Proyecto::ejemplo().unwrap();
+        for e in EQUIDISTANCIAS {
+            p.equidistancia = e;
+            p.trazar_curvas();
+            for c in &p.curvas {
+                let k = c.cota / (5.0 * e);
+                assert_eq!(c.maestra, (k - k.round()).abs() < 1e-9);
+                assert!(!c.lineas.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn la_seccion_sigue_al_terreno_y_a_la_plataforma() {
+        let p = Proyecto::ejemplo().unwrap();
+        let m = p.seccion(p.seccion_inicial());
+        assert!((m[m.len() - 1].d - 80.0).abs() < 1e-9);
+        assert!((m[0].fin - m[0].terreno).abs() < 1e-9);
+        assert!((m[m.len() / 2].fin - 109.5).abs() < 1e-9);
     }
 }

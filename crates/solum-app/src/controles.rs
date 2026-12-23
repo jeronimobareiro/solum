@@ -57,29 +57,38 @@ pub fn separador(ui: &mut Ui, t: &Tema) {
         .vline(r.center().x, r.y_range().shrink(5.0), Stroke::new(1.0, t.borde_fuerte));
 }
 
-/// Fila del árbol: ícono, nombre, cantidad y flecha.
-pub fn fila(ui: &mut Ui, t: &Tema, clave: &str, nombre: &str, dato: &str, elegida: bool) -> Response {
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
+/// Fila del árbol: ícono, nombre, cantidad y, si es una capa, el ojo que la muestra u oculta.
+///
+/// `capa` trae la visibilidad y si se puede cambiar en la vista actual.
+pub fn fila(
+    ui: &mut Ui,
+    t: &Tema,
+    clave: &str,
+    nombre: &str,
+    dato: &str,
+    elegida: bool,
+    capa: Option<(&mut bool, bool)>,
+) -> Response {
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
     let g = ui.painter();
     if elegida {
         g.rect_filled(r, 0.0, t.acento_suave);
     } else if resp.hovered() {
         g.rect_filled(r, 0.0, t.hover);
     }
-    g.hline(r.x_range(), r.bottom(), Stroke::new(1.0, t.borde));
     let y = r.center().y;
     iconos::pintar(
         ui,
         clave,
         Rect::from_center_size(pos2(r.left() + 22.0, y), vec2(16.0, 16.0)),
-        t.acento,
+        if elegida { t.acento } else { t.texto_2 },
     );
     let color = if elegida { t.acento_texto } else { t.texto };
     let n = g.text(
         pos2(r.left() + 40.0, y),
         Align2::LEFT_CENTER,
         nombre,
-        media(13.0),
+        letra(13.0),
         color,
     );
     g.text(
@@ -89,13 +98,46 @@ pub fn fila(ui: &mut Ui, t: &Tema, clave: &str, nombre: &str, dato: &str, elegid
         letra(12.0),
         t.texto_3,
     );
-    let x = r.right() - 16.0;
-    g.line(
-        vec![pos2(x - 2.0, y - 4.0), pos2(x + 2.0, y), pos2(x - 2.0, y + 4.0)],
-        Stroke::new(1.4, t.texto_3),
-    );
     resp.widget_info(|| WidgetInfo::selected(Role::Button, true, elegida, nombre));
+    if let Some((visible, disponible)) = capa {
+        let zona = Rect::from_center_size(pos2(r.right() - 22.0, y), vec2(26.0, 26.0));
+        let ojo = ui.interact(zona, resp.id.with("ojo"), Sense::click());
+        let color = match (disponible, ojo.hovered(), *visible) {
+            (false, _, _) => t.deshabilitado,
+            (_, true, _) => t.acento,
+            (_, _, true) => t.texto_2,
+            _ => t.texto_3,
+        };
+        let clave = if *visible { "ojo" } else { "ojo_cerrado" };
+        iconos::pintar(
+            ui,
+            clave,
+            Rect::from_center_size(zona.center(), vec2(16.0, 16.0)),
+            color,
+        );
+        let ayuda = match (disponible, *visible) {
+            (false, _) => "Solo en planta".to_owned(),
+            (_, true) => format!("Ocultar {}", nombre.to_lowercase()),
+            _ => format!("Mostrar {}", nombre.to_lowercase()),
+        };
+        ojo.widget_info(|| WidgetInfo::selected(Role::Button, disponible, *visible, &ayuda));
+        if ojo.on_hover_text(ayuda).clicked() && disponible {
+            *visible = !*visible;
+        }
+    }
     resp
+}
+
+/// Título de un grupo de filas.
+pub fn titulo_grupo(ui: &mut Ui, t: &Tema, nombre: &str) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
+    ui.painter().text(
+        pos2(r.left() + 14.0, r.center().y + 2.0),
+        Align2::LEFT_CENTER,
+        nombre,
+        media(12.0),
+        t.texto_3,
+    );
 }
 
 /// Pestaña de texto con subrayado de acento.

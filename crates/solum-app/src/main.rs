@@ -10,6 +10,7 @@ mod estilo;
 mod iconos;
 mod iconos_nervi;
 mod planta;
+mod seccion;
 mod ventana;
 mod vista3d;
 

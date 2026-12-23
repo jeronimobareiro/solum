@@ -20,13 +20,11 @@ pub struct Tema {
     pub texto_2: Color32,
     pub texto_3: Color32,
     pub deshabilitado: Color32,
-    /// Íconos, líneas y fondos de botón.
+    /// Íconos y líneas.
     pub acento: Color32,
     /// Texto chico en color de acento: cumple 4,5:1 sobre `panel`.
     pub acento_texto: Color32,
     pub acento_suave: Color32,
-    pub primario: Color32,
-    pub sobre_primario: Color32,
     pub rejilla: Color32,
     pub curva: Color32,
     pub curva_maestra: Color32,
@@ -51,8 +49,6 @@ pub const CLARO: Tema = Tema {
     acento: c(0xC25934),
     acento_texto: c(0xA8471F),
     acento_suave: c(0xF9E9E2),
-    primario: c(0xB84F2B),
-    sobre_primario: c(0xFFFFFF),
     rejilla: c(0xF0ECE8),
     curva: c(0xD99A80),
     curva_maestra: c(0xB4532F),
@@ -77,8 +73,6 @@ pub const OSCURO: Tema = Tema {
     acento: c(0xE08A66),
     acento_texto: c(0xE89A79),
     acento_suave: c(0x47291C),
-    primario: c(0xB84F2B),
-    sobre_primario: c(0xFFFFFF),
     rejilla: c(0x2B1E17),
     curva: c(0x8A5540),
     curva_maestra: c(0xD98360),
@@ -220,8 +214,18 @@ pub fn num(v: f64, dec: usize) -> String {
     r
 }
 
-/// Cota con signo: `+108,50`.
-pub fn cota(v: f64) -> String {
+/// Número sin ceros de más: `107,5`, `110`.
+pub fn corto(v: f64) -> String {
     let n = num(v, 2);
-    if n.starts_with('−') { n } else { format!("+{n}") }
+    n.trim_end_matches('0').trim_end_matches(',').to_owned()
+}
+
+/// Diferencia con signo: `+0,85`, `−1,20`.
+pub fn con_signo(v: f64, dec: usize) -> String {
+    let n = num(v, dec);
+    if v > 0.0 && n.bytes().any(|b| (b'1'..=b'9').contains(&b)) {
+        format!("+{n}")
+    } else {
+        n
+    }
 }

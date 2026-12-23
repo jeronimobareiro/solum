@@ -8,6 +8,31 @@ use crate::iconos_nervi::NERVI;
 /// Íconos propios de Solum, sobre la misma grilla de 24 y el mismo trazo que Nervi.
 const SOLUM: &[(&str, f32, &str)] = &[
     (
+        "seccion",
+        24.0,
+        r##"<path d="M3 20h18M3 15l5-6 4 3 4-7 5 4"/><path d="M8 13v3M12 15v1M16 9v7" />"##,
+    ),
+    (
+        "ojo",
+        24.0,
+        r##"<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/>"##,
+    ),
+    (
+        "ojo_cerrado",
+        24.0,
+        r##"<path d="M2.5 10.5c2.5 3.3 5.7 5 9.5 5s7-1.7 9.5-5"/><path d="M5 13.2L3.5 15.5M12 15.5v3M19 13.2l1.5 2.3"/>"##,
+    ),
+    (
+        "mapa",
+        24.0,
+        r##"<path d="M4 4h16v16H4z"/><path d="M4 14L14 4M4 20L20 4M10 20L20 10"/>"##,
+    ),
+    (
+        "contraste",
+        24.0,
+        r##"<circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor"/>"##,
+    ),
+    (
         "puntos",
         24.0,
         r##"<circle cx="12" cy="12" r="4"/><path d="M12 3v5M12 16v5M3 12h5M16 12h5"/>"##,
@@ -27,26 +52,11 @@ const SOLUM: &[(&str, f32, &str)] = &[
         24.0,
         r##"<path d="M4 18l5-8 5 4 6-9"/><circle cx="4" cy="18" r="1.6"/><circle cx="9" cy="10" r="1.6"/><circle cx="14" cy="14" r="1.6"/><circle cx="20" cy="5" r="1.6"/>"##,
     ),
-    (
-        "contorno",
-        24.0,
-        r##"<path d="M5 6l9-2 6 6-2 9-11 1-4-7z" stroke-dasharray="3 2.6"/>"##,
-    ),
     ("plataforma", 24.0, r##"<path d="M7 8h10l4 9H3z"/>"##),
     (
         "talud",
         24.0,
         r##"<path d="M3 6h7l8 12h3"/><path d="M12.6 10H18M15.4 14H18"/>"##,
-    ),
-    (
-        "volumen",
-        24.0,
-        r##"<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M4 7.5l8 4.5 8-4.5M12 12v9"/>"##,
-    ),
-    (
-        "medida",
-        24.0,
-        r##"<path d="M4 20L20 4M4 20v-5M4 20h5M20 4v5M20 4h-5"/>"##,
     ),
 ];
 

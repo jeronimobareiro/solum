@@ -21,6 +21,8 @@ pub struct Orbita {
     pub altura: f32,
     pub distancia: f32,
     pub blanco: [f32; 3],
+    /// Exageración vertical; siempre se declara en pantalla.
+    pub vertical: f32,
 }
 
 impl Default for Orbita {
@@ -30,6 +32,7 @@ impl Default for Orbita {
             altura: 0.62,
             distancia: 205.0,
             blanco: [0.0, -5.0, -2.0],
+            vertical: 1.0,
         }
     }
 }
@@ -48,15 +51,17 @@ fn rgb(c: Color32) -> [f32; 3] {
 }
 
 impl Malla {
-    /// Superficie final en una grilla de lado `paso`, con el terreno, el corte y el relleno en su color.
-    pub fn nueva(p: &Proyecto, t: &Tema, paso: f64) -> Self {
+    /// Grilla de lado `paso`: el terreno natural o, con `diseno`, la superficie final con el corte y el
+    /// relleno en su color.
+    pub fn nueva(p: &Proyecto, t: &Tema, paso: f64, diseno: bool) -> Self {
         let (e, c) = (Proyecto::esquina(), Proyecto::centro());
         let (nx, ny) = ((EXTENSION[0] / paso) as usize, (EXTENSION[1] / paso) as usize);
         let medio = f64::midpoint(p.cota_min, p.cota_max);
+        let cota_final = |x, y, z| if diseno { p.plataforma.cota_final(x, y, z) } else { z };
         let nodo = |i: usize, j: usize| {
             let (x, y) = (e[0] + i as f64 * paso, e[1] + j as f64 * paso);
             p.tin.cota(x, y).map(|z| {
-                let f = p.plataforma.cota_final(x, y, z);
+                let f = cota_final(x, y, z);
                 ([(x - c[0]) as f32, (y - c[1]) as f32, (f - medio) as f32], f - z, z)
             })
         };
@@ -94,7 +99,7 @@ impl Malla {
                 for w in l.windows(2) {
                     // Donde la explanación cambió el terreno, la curva natural ya no vale.
                     if w.iter()
-                        .any(|q| (p.plataforma.cota_final(q[0], q[1], c2.cota) - c2.cota).abs() > 1e-3)
+                        .any(|q| (cota_final(q[0], q[1], c2.cota) - c2.cota).abs() > 1e-3)
                     {
                         continue;
                     }
@@ -225,6 +230,7 @@ struct Dibujo {
     matriz: [f32; 16],
     malla: Arc<Malla>,
     version: u64,
+    curvas: bool,
 }
 
 impl egui_wgpu::CallbackTrait for Dibujo {
@@ -276,11 +282,14 @@ impl egui_wgpu::CallbackTrait for Dibujo {
             pase.set_bind_group(0, g, &[]);
             pase.set_vertex_buffer(0, b.slice(..));
             pase.draw(0..*n, 0..1);
+            if !self.curvas {
+                break;
+            }
         }
     }
 }
 
-pub fn mostrar(ui: &mut Ui, t: &Tema, o: &mut Orbita, malla: &Arc<Malla>, version: u64) {
+pub fn mostrar(ui: &mut Ui, t: &Tema, o: &mut Orbita, malla: &Arc<Malla>, version: u64, curvas: bool) {
     let (r, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
     let d = resp.drag_delta();
     if resp.dragged_by(PointerButton::Middle) {
@@ -304,6 +313,7 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, o: &mut Orbita, malla: &Arc<Malla>, versio
             matriz,
             malla: malla.clone(),
             version,
+            curvas,
         },
     ));
 }
@@ -330,5 +340,8 @@ fn camara(o: &Orbita, aspecto: f32) -> [f32; 16] {
     m[13] = f * punto(arriba);
     m[14] = a * punto(atras) + b;
     m[15] = -punto(atras);
+    for v in &mut m[8..12] {
+        *v *= o.vertical;
+    }
     m
 }
