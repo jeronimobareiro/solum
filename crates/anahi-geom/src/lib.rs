@@ -18,7 +18,10 @@ pub use lineas::{Cruce, TOLERANCIA_CRUCE, cruce_propio, dentro};
 
 use lineas::{Malla, Pieza as Recorte};
 use spade::handles::FixedVertexHandle;
-use spade::{FloatTriangulation as _, HasPosition, InsertionError, Point2, PositionInTriangulation, Triangulation};
+use spade::{
+    FloatTriangulation as _, HasPosition, HierarchyHintGenerator, InsertionError, Point2, PositionInTriangulation,
+    Triangulation,
+};
 
 /// Punto en coordenadas locales (metros, relativas al origen del proyecto).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -445,7 +448,7 @@ pub fn atipicos(puntos: &[Punto]) -> Vec<(usize, Atipico)> {
     };
     let (lx, ly) = (lejos_en(|p| p.x), lejos_en(|p| p.y));
     let mut salida = Vec::new();
-    let mut malla = spade::DelaunayTriangulation::<Punto>::new();
+    let mut malla = spade::DelaunayTriangulation::<Punto, (), (), (), HierarchyHintGenerator<f64>>::new();
     let mut indices: HashMap<usize, Vec<usize>> = HashMap::new();
     for (i, p) in puntos.iter().enumerate() {
         if lx(p) || ly(p) {

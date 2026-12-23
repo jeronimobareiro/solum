@@ -6,13 +6,14 @@ use std::collections::BTreeSet;
 
 use spade::handles::FixedVertexHandle;
 use spade::{
-    ConstrainedDelaunayTriangulation, FloatTriangulation as _, InsertionError, Intersection, LineIntersectionIterator,
-    Point2, PositionInTriangulation, Triangulation,
+    ConstrainedDelaunayTriangulation, FloatTriangulation as _, HierarchyHintGenerator, InsertionError, Intersection,
+    LineIntersectionIterator, Point2, PositionInTriangulation, Triangulation,
 };
 
 use crate::Punto;
 
-pub(crate) type Malla = ConstrainedDelaunayTriangulation<Punto>;
+// La jerarquía encuentra el lugar de cada punto sin recorrer la malla: una nube viene en cualquier orden.
+pub(crate) type Malla = ConstrainedDelaunayTriangulation<Punto, (), (), (), HierarchyHintGenerator<f64>>;
 
 /// Dos breaklines que se cruzan con cotas más distintas que esto se avisan.
 pub const TOLERANCIA_CRUCE: f64 = 0.05;

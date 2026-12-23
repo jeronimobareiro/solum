@@ -70,8 +70,8 @@ impl Abierta {
         let clases = if f.trae_clases { vec![SUELO] } else { Vec::new() };
         let ajuste = Ajuste {
             celda: 1.0 / planta,
-            // Entre árboles y techos la cota salta en cada celda y quedaría casi todo.
-            error_max: f.trae_clases.then_some(0.1 / cota),
+            // Encendido parte también el ruido de un suelo plano y deja puntos encimados: lo decide la persona.
+            error_max: None,
             clases,
             tope: TOPE,
         };
