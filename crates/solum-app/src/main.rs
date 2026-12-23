@@ -6,7 +6,6 @@
 
 mod archivo;
 mod controles;
-mod datos;
 mod estilo;
 mod iconos;
 mod iconos_nervi;

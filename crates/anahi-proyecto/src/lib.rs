@@ -11,7 +11,10 @@ use anahi_geom::{
     control, cruce_propio, explanar, se_superponen, unificar,
 };
 
-use crate::estilo::num;
+pub mod historial;
+pub mod numeros;
+
+use numeros::num;
 
 const ESQUINA: [f64; 2] = [102.0, 112.0];
 const EXTENSION: [f64; 2] = [150.0, 83.0];

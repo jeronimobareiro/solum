@@ -15,9 +15,9 @@ use eframe::egui::{
 };
 use egui_extras::{Column, TableBuilder};
 
-use crate::datos::{Comparado, Proyecto, TOLERANCIA, local, origen_de};
 use crate::estilo::{Tema, letra, media, num, semi};
 use crate::planta::mezcla;
+use anahi_proyecto::{Comparado, Proyecto, TOLERANCIA, local, origen_de};
 
 /// Solum todavía no transforma coordenadas: el sistema solo se anota.
 const SISTEMAS: [&str; 5] = [

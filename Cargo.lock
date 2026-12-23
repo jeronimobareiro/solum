@@ -57,6 +57,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "anahi-proyecto"
+version = "0.0.0"
+dependencies = [
+ "anahi-formato",
+ "anahi-geom",
+]
+
+[[package]]
 name = "android-activity"
 version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2532,6 +2540,7 @@ version = "0.0.0"
 dependencies = [
  "anahi-formato",
  "anahi-geom",
+ "anahi-proyecto",
  "eframe",
  "egui_extras",
  "rfd",

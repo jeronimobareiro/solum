@@ -3,9 +3,9 @@
 
 use eframe::egui::{Align2, Color32, Mesh, Pos2, Rect, Sense, Shape, Stroke, Ui, epaint::PathStroke, pos2, vec2};
 
-use crate::datos::Muestra;
 use crate::estilo::{Tema, con_signo, letra, media, num};
 use crate::planta::mezcla;
+use anahi_proyecto::Muestra;
 
 /// Exageraciones verticales posibles; se usa la mayor que entra y se declara.
 const EXAGERACIONES: [f64; 7] = [20.0, 10.0, 5.0, 2.0, 1.5, 1.0, 0.5];

@@ -12,9 +12,9 @@ use anahi_formato::slm::Clase;
 
 use anahi_geom::Suelo;
 
-use crate::datos::{Proyecto, extremos};
 use crate::estilo::{Tema, con_signo, corto, letra, media, num, semi};
 use crate::trazo::{Marca, Que, Trazo};
+use anahi_proyecto::{Proyecto, extremos};
 
 pub struct Camara {
     pub centro: [f64; 2],

@@ -19,7 +19,6 @@ use crate::Opciones;
 use crate::archivo;
 use crate::archivo::{Accion, Archivo};
 use crate::controles::{dato, etapa, etiqueta, fila, grupo, grupo_sobre, icono, pestana, separador, titulo_grupo};
-use crate::datos::{EQUIDISTANCIAS, Estado, Obra, Proyecto, lado_propuesto, rectangulo, vertices_de};
 use crate::estilo::{self, Tema, con_signo, corto, media, num, semi};
 use crate::iconos;
 use crate::importar::{self, Importar, Salida};
@@ -27,6 +26,7 @@ use crate::planta::{self, Camara, Clic, Encima, Mostrar};
 use crate::seccion;
 use crate::trazo::{Que, Trazo};
 use crate::vista3d::{self, Malla, Orbita};
+use anahi_proyecto::{EQUIDISTANCIAS, Estado, Obra, Proyecto, lado_propuesto, rectangulo, vertices_de};
 
 const ETAPAS: [&str; 4] = ["Terreno", "Explanación", "Volúmenes", "Memoria"];
 const TABLAS: [&str; 3] = ["Puntos", "Sección A–A′", "Volúmenes"];
@@ -320,7 +320,9 @@ impl Ventana {
             z.marcas.pop();
             return;
         }
-        let Some(e) = self.archivo.mover(adelante) else { return };
+        let Some(e) = self.archivo.historial.mover(adelante) else {
+            return;
+        };
         self.cambiar(e);
     }
 
@@ -478,7 +480,7 @@ impl Ventana {
             // Un arrastre o un número a medio escribir es un solo paso.
             let editando = ctx.input(|i| i.pointer.any_down()) || ctx.egui_wants_keyboard_input();
             if !editando {
-                self.archivo.anotar(self.p.estado());
+                self.archivo.historial.anotar(self.p.estado());
             }
             let pulsa = |m, k| ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(m, k)));
             let mayus = Modifiers::COMMAND | Modifiers::SHIFT;
@@ -681,7 +683,7 @@ impl Ventana {
                 ("deshacer", "Deshacer (Ctrl+Z)", false),
                 ("rehacer", "Rehacer (Ctrl+Y)", true),
             ] {
-                let hay = self.archivo.puede(adelante);
+                let hay = self.archivo.historial.puede(adelante);
                 let b = ui
                     .add_enabled_ui(hay, |ui| icono(ui, t, clave, nombre, false, 28.0))
                     .inner;
@@ -689,6 +691,7 @@ impl Ventana {
                     self.deshacer(adelante);
                 }
             }
+            self.historial(ui);
             ui.label(RichText::new(&self.p.nombre).font(semi(13.0)));
             if self.archivo.con_cambios(&self.p.estado()) {
                 ui.label(RichText::new("Sin guardar").color(t.texto_3));
@@ -733,6 +736,33 @@ impl Ventana {
                 });
             },
         );
+    }
+
+    /// Lista de lo que se hizo; tocar un paso lleva a ese momento.
+    fn historial(&mut self, ui: &mut Ui) {
+        let t = self.t();
+        let boton = icono(ui, t, "historial", "Ver qué se hizo", false, 28.0);
+        let mut ir = None;
+        egui::Popup::menu(&boton).width(300.0).show(|ui| {
+            egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
+                let h = &self.archivo.historial;
+                let nombres: Vec<&str> = h.nombres().collect();
+                // Arriba lo último.
+                for (i, nombre) in nombres.iter().enumerate().rev() {
+                    let nombre = if i == 0 { "Al principio" } else { nombre };
+                    let mut texto = RichText::new(nombre);
+                    if i > h.actual() {
+                        texto = texto.color(t.texto_3);
+                    }
+                    if ui.selectable_label(i == h.actual(), texto).clicked() {
+                        ir = Some(i);
+                    }
+                }
+            });
+        });
+        if let Some(e) = ir.and_then(|i| self.archivo.historial.ir(i)) {
+            self.cambiar(e);
+        }
     }
 
     fn cabecera(ui: &mut Ui, titulo: &str) {
