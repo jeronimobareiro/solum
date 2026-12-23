@@ -11,6 +11,8 @@ cargo test
 
 - `crates/anahi-formato`: lectura de puntos en CSV, TXT y LandXML, y proyectos `.slm` ([formato](docs/formato-slm.md)).
 - `crates/anahi-geom`: geometría de Anahi, el núcleo de Solum.
+- `crates/anahi-proyecto`: un proyecto abierto, con sus resultados y su historial.
 - `crates/solum-app`: la ventana.
+- `crates/solum-consola`: el programa `solum`, que da los mismos resultados sin abrir la ventana.
 
 La letra Inter (`crates/solum-app/recursos/`) tiene licencia SIL OFL 1.1; ver `OFL.txt` en esa carpeta. Los íconos generales vienen de Nervi (GPL-3.0-or-later).

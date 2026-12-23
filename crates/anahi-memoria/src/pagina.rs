@@ -154,6 +154,8 @@ fn bases(m: &Memoria) -> Capitulo {
         let factor = |f: Option<f64>| f.map_or_else(|| "sin aplicar".into(), |v| Celda::Numero(v, 3));
         Bloque::Tabla(Tabla {
             columnas: ["Material", "Esponjamiento", "Compactación"].map(String::from).into(),
+            nota: "Esponjamiento: m³ sueltos de cada m³ cortado. Compactación: m³ de corte que pide cada m³ de relleno."
+                .into(),
             filas: m
                 .factores
                 .iter()

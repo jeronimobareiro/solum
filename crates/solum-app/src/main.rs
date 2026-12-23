@@ -6,7 +6,6 @@
 
 mod archivo;
 mod controles;
-mod datos;
 mod estilo;
 mod iconos;
 mod iconos_nervi;
@@ -27,6 +26,7 @@ pub struct Opciones {
     pub etapa: usize,
     pub medir: Option<u32>,
     pub importar: Option<std::path::PathBuf>,
+    pub comparar: Option<std::path::PathBuf>,
     /// Proyecto pasado por el sistema al abrirlo con doble clic.
     pub abrir: Option<std::path::PathBuf>,
 }
@@ -49,6 +49,7 @@ fn opciones() -> Opciones {
                     .position(|e| *e == v)
                     .unwrap_or(0)
             }
+            "--comparar" => o.comparar = Some(v.into()),
             "--importar" => o.importar = Some(v.into()),
             "--medir" => o.medir = v.parse().ok(),
             _ => eprintln!("opción desconocida: {a}"),

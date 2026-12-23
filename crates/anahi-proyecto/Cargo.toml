@@ -1,0 +1,17 @@
+[package]
+name = "anahi-proyecto"
+description = "Un proyecto de Solum abierto: terreno, plataformas, volúmenes e historial"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anahi-formato = { path = "../anahi-formato" }
+anahi-geom = { path = "../anahi-geom" }
+serde = { version = "1.0.230", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }

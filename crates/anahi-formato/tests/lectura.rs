@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used)]
 
 use anahi_formato::texto::{Ajuste, Rol, Separador, detectar, leer, numero, partir, perfil_a_linea, perfil_de_linea};
-use anahi_formato::{Lectura, decodificar, landxml, medicion_cruda};
+use anahi_formato::{Lectura, PuntoLeido, decodificar, landxml, medicion_cruda};
 
 /// Detecta, lee y comprueba que los dos primeros puntos sean siempre los mismos.
 fn comprobar(texto: &str, separador: Separador, decimal_coma: bool, orden_seguro: bool) -> Lectura {
@@ -247,4 +247,61 @@ fn basura_no_cierra_el_programa() {
         let _ = leer(&t, &detectar(&t).ajuste);
         let _ = landxml::leer(&t);
     }
+}
+
+#[test]
+fn landxml_con_superficie_ida_y_vuelta() {
+    let p = |nombre: &str, norte: f64, este: f64, cota: f64, codigo: &str| PuntoLeido {
+        linea: 0,
+        nombre: nombre.to_owned(),
+        norte,
+        este,
+        cota,
+        codigo: codigo.to_owned(),
+    };
+    // El 9 no está en la superficie; hay dos «1» y un código con signos de XML.
+    let puntos = [
+        p("1", 7_240_000.1, 435_000.123_456_789, 100.0, "<TN & \"B\">"),
+        p("1", 7_240_010.0, 435_000.3, 101.5, ""),
+        p("3", 7_240_010.0, 435_020.7, 99.25, "TN"),
+        p("9", 7_240_050.0, 435_050.0, 98.0, "BM"),
+    ];
+    let vertices: Vec<[f64; 3]> = puntos[..3].iter().map(|p| [p.norte, p.este, p.cota]).collect();
+    let sup = |nombre| landxml::Superficie {
+        nombre,
+        vertices: vertices.clone(),
+        caras: vec![[0, 2, 1]],
+    };
+    let t = landxml::escribir(
+        "Obra «A&B»",
+        "UTM 21S",
+        puntos.iter(),
+        &[sup("Terreno"), sup("Final")],
+        ["2026-12-23", "19:00:00"],
+    );
+    let l = landxml::leer(&t).unwrap();
+    let s = l.superficie.unwrap();
+    assert_eq!(
+        (s.nombre.as_str(), &s.caras[..], s.otras),
+        ("Terreno", &[[0, 2, 1]][..], 1)
+    );
+    assert!(l.errores.is_empty());
+    for (a, b) in l.puntos.iter().zip(&puntos) {
+        assert_eq!(
+            (a.norte, a.este, a.cota, &a.codigo),
+            (b.norte, b.este, b.cota, &b.codigo)
+        );
+    }
+    assert_eq!(
+        l.puntos.iter().map(|p| p.nombre.as_str()).collect::<Vec<_>>(),
+        ["1", "1_2", "3", "9"]
+    );
+    // Una cara invisible no es terreno y una con un vértice que falta es un error.
+    let sin = landxml::leer(&t.replace("<F>", "<F i=\"1\">")).unwrap();
+    assert!(sin.superficie.is_none() && sin.puntos.len() == 4);
+    assert!(
+        landxml::leer(&t.replace("<F>1 3 2", "<F>1 3 8"))
+            .unwrap_err()
+            .contains("«8»")
+    );
 }

@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anahi_formato::slm::Fuente;
 use anahi_formato::texto::{self, Ajuste, Rol, Separador};
@@ -14,9 +15,9 @@ use eframe::egui::{
 };
 use egui_extras::{Column, TableBuilder};
 
-use crate::datos::{Proyecto, TOLERANCIA, local, origen_de};
 use crate::estilo::{Tema, letra, media, num, semi};
 use crate::planta::mezcla;
+use anahi_proyecto::{Comparado, Proyecto, TOLERANCIA, local, origen_de};
 
 /// Solum todavía no transforma coordenadas: el sistema solo se anota.
 const SISTEMAS: [&str; 5] = [
@@ -38,9 +39,13 @@ pub enum Salida {
     Sigue,
     Cancelar,
     Listo(Box<Proyecto>),
+    /// Se pidió para comparar con el terreno abierto.
+    Comparado(Comparado),
 }
 
 pub struct Importar {
+    /// En vez de un proyecto nuevo, da el levantamiento para comparar.
+    pub comparar: bool,
     archivo: String,
     original: Vec<u8>,
     contenido: String,
@@ -90,6 +95,7 @@ impl Importar {
         let es_xml = landxml::es_landxml(&contenido);
         let d = texto::detectar(if es_xml { "" } else { &contenido });
         let mut i = Self {
+            comparar: false,
             archivo: ruta
                 .file_name()
                 .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
@@ -146,7 +152,15 @@ impl Importar {
         let origen = origen_de(&l.puntos);
         self.puntos = l.puntos.iter().map(|p| local(p, origen)).collect();
         self.errores = l.errores.iter().cloned().collect();
-        self.usar = vec![true; self.puntos.len()];
+        self.usar = match &l.superficie {
+            // Los puntos que la superficie no usa estaban descartados en el programa de origen.
+            Some(s) => {
+                let mut v = vec![false; self.puntos.len()];
+                s.caras.iter().flatten().for_each(|i| v[*i] = true);
+                v
+            }
+            None => vec![true; self.puntos.len()],
+        };
         self.atipicos = atipicos(&self.puntos);
         let grupos = repetidos(&self.puntos, TOLERANCIA);
         self.lugares_repetidos = grupos.len();
@@ -161,15 +175,28 @@ impl Importar {
             .fold(0.0, f64::max);
     }
 
-    fn armar(&self) -> Result<Proyecto, String> {
+    fn armar(&self) -> Result<Salida, String> {
         let fuente = Fuente {
             archivo: self.archivo.clone(),
             original: self.original.clone(),
             ajuste: (!self.es_xml).then(|| self.ajuste.clone()),
             puntos: self.lectura.puntos.clone(),
+            caras: self
+                .lectura
+                .superficie
+                .as_ref()
+                .map_or_else(Vec::new, |s| s.caras.clone()),
         };
         let excluidos = (0..self.puntos.len()).filter(|i| !self.usar[*i]).collect();
-        Proyecto::importado(fuente, excluidos, self.regla, SISTEMAS[self.sistema])
+        if self.comparar {
+            return Ok(Salida::Comparado(Comparado {
+                fuente: Arc::new(fuente),
+                excluidos,
+                repetidos: self.regla,
+            }));
+        }
+        let p = Proyecto::importado(fuente, excluidos, self.regla, SISTEMAS[self.sistema])?;
+        Ok(Salida::Listo(Box::new(p)))
     }
 
     pub fn mostrar(&mut self, ctx: &Context, t: &Tema) -> Salida {
@@ -181,7 +208,14 @@ impl Importar {
                 ui.set_min_size(tamano);
                 ui.set_max_size(tamano);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Importar puntos").font(semi(15.0)));
+                    ui.label(
+                        RichText::new(if self.comparar {
+                            "Comparar con otro levantamiento"
+                        } else {
+                            "Importar puntos"
+                        })
+                        .font(semi(15.0)),
+                    );
                     ui.label(RichText::new(&self.archivo).color(t.texto_2));
                 });
                 ui.add_space(4.0);
@@ -449,6 +483,19 @@ impl Importar {
                 }
                 ui.add_space(8.0);
             }
+            if let Some(s) = &self.lectura.superficie {
+                let n = |v: usize| num(v as f64, 0);
+                let mut texto = format!(
+                    "Trae la superficie «{}» con {} triángulos: se usa tal cual.",
+                    s.nombre,
+                    n(s.caras.len())
+                );
+                if s.otras > 0 {
+                    texto += &format!(" Hay {} más en el archivo, que no se leen.", n(s.otras));
+                }
+                aviso(ui, t, &texto);
+                ui.add_space(8.0);
+            }
             if !self.atipicos.is_empty() {
                 let n = self.atipicos.len();
                 let titulo = if n == 1 {
@@ -524,7 +571,7 @@ impl Importar {
                     .fill(mezcla(t.acento, Color32::BLACK, if t.oscuro { 0.35 } else { 0.12 }));
                 if ui.add_enabled(n >= 3, boton).clicked() {
                     match self.armar() {
-                        Ok(p) => salida = Salida::Listo(Box::new(p)),
+                        Ok(s) => salida = s,
                         Err(e) => self.problema = Some(e),
                     }
                 }
@@ -659,7 +706,10 @@ mod pruebas {
         for k in [100, 101] {
             i.usar[k] = false;
         }
-        let p = i.armar().unwrap();
+        i.comparar = true;
+        assert!(matches!(i.armar(), Ok(Salida::Comparado(c)) if c.excluidos == [100, 101]));
+        i.comparar = false;
+        let Ok(Salida::Listo(p)) = i.armar() else { panic!() };
         assert_eq!((p.en_uso(), p.tin.vertices.len()), (101, 100));
         assert_eq!(p.origen, [561_000.0, 7_201_000.0]);
         assert!((p.tin.estadisticas().area - 8100.0).abs() < 1e-6);

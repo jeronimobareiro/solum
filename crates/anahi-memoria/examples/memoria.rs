@@ -187,7 +187,7 @@ pub fn ejemplo() -> Memoria {
             Factor {
                 material: "Suelo común".into(),
                 esponjamiento: Some(1.25),
-                compactacion: Some(0.9),
+                compactacion: Some(1.1),
             },
             Factor {
                 material: "Roca".into(),

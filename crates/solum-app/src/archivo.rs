@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Dónde está guardado el proyecto, si tiene cambios y sus pasos para deshacer.
+//! Dónde está guardado el proyecto y si tiene cambios.
 
 use std::path::PathBuf;
 
-use crate::datos::Estado;
-
-/// Pasos que se recuerdan. Cada uno son unas decenas de números, más los puntos excluidos.
-const PASOS: usize = 200;
+use anahi_proyecto::historial::Historial;
+use anahi_proyecto::{Estado, Proyecto, fecha};
 
 /// Lo que se quiso hacer y puede esperar a que se guarden los cambios.
 pub enum Accion {
@@ -16,6 +14,66 @@ pub enum Accion {
     Importar(Option<PathBuf>),
 }
 
+/// Lo que se puede exportar.
+#[derive(Clone, Copy)]
+pub enum Salidas {
+    LandXml,
+    Puntos,
+    Volumenes,
+    Json,
+}
+
+impl Salidas {
+    pub const TODAS: [Self; 4] = [Self::LandXml, Self::Puntos, Self::Volumenes, Self::Json];
+
+    /// Nombre, explicación, extensión y agregado al nombre del archivo.
+    fn ficha(self) -> [&'static str; 4] {
+        match self {
+            Self::LandXml => [
+                "Superficies en LandXML…",
+                "Puntos, terreno natural y superficie final, para otros programas de topografía",
+                "xml",
+                "",
+            ],
+            Self::Puntos => ["Puntos en CSV…", "Los puntos en uso, sin redondear", "csv", " puntos"],
+            Self::Volumenes => [
+                "Volúmenes en CSV…",
+                "La tabla de volúmenes, sin redondear",
+                "csv",
+                " volúmenes",
+            ],
+            Self::Json => [
+                "Resultados en JSON…",
+                "Todos los números del proyecto",
+                "json",
+                " resultados",
+            ],
+        }
+    }
+
+    pub fn nombre(self) -> &'static str {
+        self.ficha()[0]
+    }
+
+    pub fn ayuda(self) -> &'static str {
+        self.ficha()[1]
+    }
+
+    pub fn datos(self, p: &mut Proyecto) -> Result<Vec<u8>, String> {
+        // Excel solo reconoce los acentos de un CSV si empieza con la marca de UTF-8.
+        let csv = |s: String| ("\u{feff}".to_owned() + &s).into_bytes();
+        Ok(match self {
+            Self::LandXml => {
+                let [dia, hora] = fecha::ahora();
+                p.landxml([&dia, &hora]).into_bytes()
+            }
+            Self::Puntos => csv(p.csv_puntos()),
+            Self::Volumenes => csv(p.csv_volumenes()),
+            Self::Json => serde_json::to_vec_pretty(&p.resultados()).map_err(|e| e.to_string())?,
+        })
+    }
+}
+
 pub struct Archivo {
     pub ruta: Option<PathBuf>,
     pub pendiente: Option<Accion>,
@@ -23,9 +81,7 @@ pub struct Archivo {
     pub cerrando: bool,
     /// Estado del último guardado; `None` si nunca se guardó.
     en_disco: Option<Estado>,
-    actual: Estado,
-    atras: Vec<Estado>,
-    adelante: Vec<Estado>,
+    pub historial: Historial,
 }
 
 impl Archivo {
@@ -43,9 +99,7 @@ impl Archivo {
             pendiente: None,
             cerrando: false,
             en_disco: None,
-            actual: e,
-            atras: Vec::new(),
-            adelante: Vec::new(),
+            historial: Historial::nuevo(e),
         }
     }
 
@@ -63,33 +117,6 @@ impl Archivo {
 
     pub fn con_cambios(&self, e: &Estado) -> bool {
         self.en_disco.as_ref() != Some(e)
-    }
-
-    /// Registra el estado como un paso, si cambió desde el anterior.
-    pub fn anotar(&mut self, e: Estado) {
-        if e != self.actual {
-            self.atras.push(std::mem::replace(&mut self.actual, e));
-            if self.atras.len() > PASOS {
-                self.atras.remove(0);
-            }
-            self.adelante.clear();
-        }
-    }
-
-    pub fn puede(&self, adelante: bool) -> bool {
-        !(if adelante { &self.adelante } else { &self.atras }).is_empty()
-    }
-
-    /// Un paso atrás o adelante; devuelve el estado al que hay que ir.
-    pub fn mover(&mut self, adelante: bool) -> Option<Estado> {
-        let (de, a) = if adelante {
-            (&mut self.adelante, &mut self.atras)
-        } else {
-            (&mut self.atras, &mut self.adelante)
-        };
-        let e = de.pop()?;
-        a.push(std::mem::replace(&mut self.actual, e));
-        Some(self.actual.clone())
     }
 }
 
@@ -115,6 +142,16 @@ pub fn elegir_destino(nombre: &str) -> Option<PathBuf> {
     Some(ruta)
 }
 
+pub fn elegir_salida(nombre: &str, s: Salidas) -> Option<PathBuf> {
+    let [_, _, extension, agregado] = s.ficha();
+    let base = std::path::Path::new(nombre).file_stem()?.to_string_lossy().into_owned();
+    rfd::FileDialog::new()
+        .set_title("Exportar")
+        .add_filter(extension.to_uppercase(), &[extension])
+        .set_file_name(format!("{base}{agregado}.{extension}"))
+        .save_file()
+}
+
 #[cfg(test)]
 mod pruebas {
     use super::*;
@@ -125,27 +162,10 @@ mod pruebas {
             lineas: Vec::new(),
             equidistancia,
             lado_maximo: None,
-            plataforma: None,
+            plataformas: Vec::new(),
+            factores: Default::default(),
+            comparado: None,
         }
-    }
-
-    #[test]
-    fn deshacer_y_rehacer() {
-        let mut a = Archivo::nuevo(e(1.0));
-        a.anotar(e(1.0));
-        assert!(!a.puede(false));
-        a.anotar(e(2.0));
-        a.anotar(e(5.0));
-        assert_eq!(a.mover(false), Some(e(2.0)));
-        assert_eq!(a.mover(false), Some(e(1.0)));
-        assert_eq!(a.mover(false), None);
-        assert_eq!(a.mover(true), Some(e(2.0)));
-        // Volver a un estado no es un paso nuevo; un cambio de verdad borra lo rehacible.
-        a.anotar(e(2.0));
-        assert!(a.puede(true));
-        a.anotar(e(10.0));
-        assert!(!a.puede(true));
-        assert_eq!(a.mover(false), Some(e(2.0)));
     }
 
     #[test]

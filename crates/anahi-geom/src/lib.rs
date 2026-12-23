@@ -1,16 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Geometría mínima de la Fase 0: TIN, curvas de nivel y una plataforma rectangular.
-//!
-//! Alcance de prueba. El volumen se calcula por grilla; el método exacto TIN contra TIN
-//! es del hito 5 de la Fase 1.
+//! Geometría de Solum: TIN con breaklines y contornos, curvas de nivel y explanaciones.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+mod balance;
+mod comparacion;
+mod explanacion;
+mod inglete;
 mod lineas;
+mod recortes;
 
+pub use balance::{control, equilibrio, se_superponen};
+pub use comparacion::{Comparacion, comparar};
+pub use explanacion::{Abierto, Explanacion, Pieza, Plataforma, Suelo, Talud, Volumen, explanar};
+pub use inglete::Distancias;
 pub use lineas::{Cruce, TOLERANCIA_CRUCE, cruce_propio, dentro};
 
-use lineas::{Malla, Pieza};
+use lineas::{Malla, Pieza as Recorte};
 use spade::handles::FixedVertexHandle;
 use spade::{FloatTriangulation as _, HasPosition, InsertionError, Point2, PositionInTriangulation, Triangulation};
 
@@ -36,13 +42,17 @@ pub struct Tin {
     contornos: Vec<Vec<[f64; 2]>>,
     huecos: Vec<Vec<[f64; 2]>>,
     /// Triángulos después del recorte, antes de limitar el lado.
-    piezas: Vec<Pieza>,
+    piezas: Vec<Recorte>,
     /// Vértices de `caras`. Los que un polígono pone fuera de lo medido no tienen cota (`NaN`)
     /// ni los usa ninguna cara.
     pub vertices: Vec<Punto>,
     /// Triángulos que forman la superficie, sin los que quitó [`Tin::limitar`].
     pub caras: Vec<[usize; 3]>,
     quitadas: BTreeSet<usize>,
+    /// Caras de la malla fuera de una superficie que vino con sus triángulos.
+    ajenas: BTreeSet<usize>,
+    /// Lados con una sola cara.
+    borde: HashSet<(usize, usize)>,
 }
 
 /// Resumen de la superficie. Las pendientes son tangentes: 0,05 es 5 %.
@@ -77,9 +87,50 @@ impl Tin {
             vertices: Vec::new(),
             caras: Vec::new(),
             quitadas: BTreeSet::new(),
+            ajenas: BTreeSet::new(),
+            borde: HashSet::new(),
         };
         tin.recortar(Vec::new(), Vec::new())?;
         Ok((tin, cruces))
+    }
+
+    /// Usa los triángulos de una superficie ya hecha, donde los puntos y las breaklines lo permitan.
+    ///
+    /// Los lados se fijan en la malla y lo que esa superficie no cubría queda afuera. Si después se
+    /// quita un punto, su hueco se cierra con los vecinos.
+    pub fn respetar(&mut self, caras: &[[[f64; 2]; 3]]) -> Result<(), InsertionError> {
+        let mut cerca = FixedVertexHandle::from_index(0);
+        let mut nudo = |m: &Malla, p: [f64; 2]| match m.locate_with_hint(Point2::new(p[0], p[1]), cerca) {
+            PositionInTriangulation::OnVertex(v) => {
+                cerca = v;
+                Some(v)
+            }
+            _ => None,
+        };
+        for c in caras {
+            let v = c.map(|p| nudo(&self.malla, p));
+            for k in 0..3 {
+                if let (Some(a), Some(b)) = (v[k], v[(k + 1) % 3])
+                    && a != b
+                    && self.malla.can_add_constraint(a, b)
+                {
+                    self.malla.add_constraint(a, b);
+                }
+            }
+        }
+        let cajas: Vec<[f64; 4]> = caras.iter().map(|c| recortes::caja(c)).collect();
+        let casillas = recortes::Casillas::nuevas(&cajas);
+        self.ajenas = self
+            .malla
+            .inner_faces()
+            .filter(|f| {
+                let c = f.center();
+                let c = [c.x, c.y];
+                !casillas.cerca(&[c[0], c[1], c[0], c[1]]).any(|i| dentro(&caras[i], c))
+            })
+            .map(|f| f.fix().index())
+            .collect();
+        self.recortar(Vec::new(), Vec::new())
     }
 
     /// Deja la superficie dentro de los contornos y fuera de los huecos, sin cambiarle la forma.
@@ -116,7 +167,7 @@ impl Tin {
             .map(|f| (f.fix().index(), f.vertices().map(|v| v.index())))
             .collect();
         let par = |a: usize, b: usize| (a.min(b), a.max(b));
-        let mut quitada = vec![false; caras.len()];
+        let mut quitada: Vec<bool> = caras.iter().map(|(i, _)| self.ajenas.contains(i)).collect();
         if let Some(lado) = lado {
             let fijas: BTreeSet<_> = self
                 .malla
@@ -135,7 +186,8 @@ impl Tin {
                 let [p, q] = [a, b].map(|i| self.malla.vertex(FixedVertexHandle::from_index(i)).position());
                 (p.x - q.x).hypot(p.y - q.y) > lado && !fijas.contains(&(a, b))
             };
-            let mut borde: Vec<_> = vecinas.iter().filter(|(_, v)| v.len() == 1).map(|(l, _)| *l).collect();
+            let queda = |v: &[usize]| v.iter().filter(|i| !quitada[**i]).count();
+            let mut borde: Vec<_> = vecinas.iter().filter(|(_, v)| queda(v) == 1).map(|(l, _)| *l).collect();
             while let Some(l) = borde.pop() {
                 let Some(i) = vecinas[&l].iter().copied().find(|i| !quitada[*i]).filter(|_| sale(l)) else {
                     continue;
@@ -152,6 +204,20 @@ impl Tin {
             .filter(|(_, de)| !self.quitadas.contains(de))
             .map(|(c, _)| *c)
             .collect();
+        self.borde.clear();
+        for c in &self.caras {
+            for k in 0..3 {
+                let l = par(c[k], c[(k + 1) % 3]);
+                if !self.borde.remove(&l) {
+                    self.borde.insert(l);
+                }
+            }
+        }
+    }
+
+    /// ¿Termina la superficie en ese lado?
+    pub fn es_borde(&self, a: usize, b: usize) -> bool {
+        self.borde.contains(&(a.min(b), a.max(b)))
     }
 
     /// Largo mediano de los lados, para proponer un límite acorde a la densidad del levantamiento.
@@ -426,243 +492,4 @@ pub fn atipicos(puntos: &[Punto]) -> Vec<(usize, Atipico)> {
     );
     salida.sort_by_key(|(i, _)| *i);
     salida
-}
-
-/// Plataforma rectangular con esquinas en inglete.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Plataforma {
-    pub centro: [f64; 2],
-    pub largo: f64,
-    pub ancho: f64,
-    pub cota: f64,
-    /// Talud horizontal:vertical de corte y de relleno.
-    pub talud_corte: f64,
-    pub talud_relleno: f64,
-}
-
-/// Qué le pasa al terreno en un lugar.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Suelo {
-    Natural,
-    Corte,
-    Relleno,
-}
-
-/// Parte de un polígono convexo donde `f`, que es lineal, no es negativa.
-fn recorte(v: &[[f64; 4]], f: impl Fn(&[f64; 4]) -> f64) -> Vec<[f64; 4]> {
-    let mut salida = Vec::with_capacity(v.len() + 1);
-    for (i, p) in v.iter().enumerate() {
-        let q = &v[(i + 1) % v.len()];
-        let (a, b) = (f(p), f(q));
-        if a >= 0.0 {
-            salida.push(*p);
-        }
-        if (a > 0.0 && b < 0.0) || (a < 0.0 && b > 0.0) {
-            let k = a / (a - b);
-            salida.push(std::array::from_fn(|i| p[i] + k * (q[i] - p[i])));
-        }
-    }
-    salida
-}
-
-/// Un punto del borde de la plataforma con su pie de talud.
-#[derive(Clone, Copy, Debug)]
-pub struct Talud {
-    pub borde: [f64; 2],
-    /// `None` si el talud sale del levantamiento sin encontrar el terreno.
-    pub pie: Option<[f64; 2]>,
-    pub corte: bool,
-}
-
-/// Volúmenes sin ajustar, en cuadrícula.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Volumen {
-    pub corte: f64,
-    pub relleno: f64,
-    /// Celdas de talud o plataforma sin terreno debajo: el volumen es parcial.
-    pub celdas_sin_terreno: usize,
-}
-
-impl Plataforma {
-    /// Distancia en inglete al rectángulo (0 adentro).
-    pub fn distancia(&self, x: f64, y: f64) -> f64 {
-        let dx = (x - self.centro[0]).abs() - self.largo / 2.0;
-        let dy = (y - self.centro[1]).abs() - self.ancho / 2.0;
-        dx.max(dy).max(0.0)
-    }
-
-    /// Superficie final: mediana entre talud de relleno, terreno y talud de corte.
-    pub fn cota_final(&self, x: f64, y: f64, terreno: f64) -> f64 {
-        let d = self.distancia(x, y);
-        let techo = self.cota + d / self.talud_corte;
-        let piso = self.cota - d / self.talud_relleno;
-        terreno.max(piso).min(techo)
-    }
-
-    /// Parte un triángulo del terreno por las aristas de la plataforma, sus ingletes, el pie de
-    /// talud y la línea de paso, y entrega cada pieza plana con lo que le pasa.
-    ///
-    /// Los vértices son x, y, cota del terreno y cota final. Es exacto: dentro de cada pieza las
-    /// dos superficies son planos.
-    pub fn partir(&self, t: [Punto; 3], mut salida: impl FnMut(Suelo, &[[f64; 4]])) {
-        let (a, b) = (self.largo / 2.0, self.ancho / 2.0);
-        let (techo, piso) = (
-            |d: f64| self.cota + d / self.talud_corte,
-            |d: f64| self.cota - d / self.talud_relleno,
-        );
-        // Lejos de la obra, sin cortar nada: ni en su punto más cercano la alcanza un talud.
-        let (mut x, mut y, mut z) = ([f64::MAX, f64::MIN], [f64::MAX, f64::MIN], [f64::MAX, f64::MIN]);
-        for p in &t {
-            for (r, v) in [(&mut x, p.x), (&mut y, p.y), (&mut z, p.z)] {
-                *r = [r[0].min(v), r[1].max(v)];
-            }
-        }
-        let d = self.distancia(self.centro[0].clamp(x[0], x[1]), self.centro[1].clamp(y[0], y[1]));
-        if z[1] <= techo(d) && z[0] >= piso(d) {
-            salida(Suelo::Natural, &t.map(|p| [p.x, p.y, p.z, p.z]));
-            return;
-        }
-        let t = t.map(|p| [p.x, p.y, p.z, p.z]);
-        // Distancia con signo a cada lado, hacia afuera.
-        type Lado<'a> = &'a dyn Fn(&[f64; 4]) -> f64;
-        let lados: [Lado; 4] = [
-            &|p| p[0] - self.centro[0] - a,
-            &|p| self.centro[0] - p[0] - a,
-            &|p| p[1] - self.centro[1] - b,
-            &|p| self.centro[1] - p[1] - b,
-        ];
-        // Zona 4: la plataforma. Las otras, el talud de cada lado hasta los ingletes.
-        for zona in 0..=4 {
-            let mut v = t.to_vec();
-            for k in 0..4 {
-                v = match lados.get(zona) {
-                    None => recorte(&v, |p| -lados[k](p)),
-                    Some(l) if k == zona => recorte(&v, l),
-                    Some(l) => recorte(&v, |p| l(p) - lados[k](p)),
-                };
-            }
-            let d = |p: &[f64; 4]| lados.get(zona).map_or(0.0, |l| l(p).max(0.0));
-            let sobra = |p: &[f64; 4]| p[2] - techo(d(p));
-            let falta = |p: &[f64; 4]| piso(d(p)) - p[2];
-            let resto = recorte(&recorte(&v, |p| -sobra(p)), |p| -falta(p));
-            for (suelo, mut v) in [
-                (Suelo::Corte, recorte(&v, sobra)),
-                (Suelo::Relleno, recorte(&v, falta)),
-                (Suelo::Natural, resto),
-            ] {
-                for p in &mut v {
-                    p[3] = match suelo {
-                        Suelo::Corte => techo(d(p)),
-                        Suelo::Relleno => piso(d(p)),
-                        Suelo::Natural => p[2],
-                    };
-                }
-                // Un corte justo por un vértice o una arista deja piezas sin área.
-                let area: f64 = (0..v.len())
-                    .map(|i| (v[i], v[(i + 1) % v.len()]))
-                    .map(|(p, q)| (p[0] - v[0][0]) * (q[1] - v[0][1]) - (q[0] - v[0][0]) * (p[1] - v[0][1]))
-                    .sum();
-                if area.abs() > 1e-9 {
-                    salida(suelo, &v);
-                }
-            }
-        }
-    }
-
-    /// Volumen por grilla de celdas de lado `paso`, evaluadas en su centro.
-    pub fn volumen(&self, terreno: impl Fn(f64, f64) -> Option<f64>, margen: f64, paso: f64) -> Volumen {
-        let (sx, sy) = (self.largo / 2.0 + margen, self.ancho / 2.0 + margen);
-        let (nx, ny) = (celdas(2.0 * sx / paso), celdas(2.0 * sy / paso));
-        let mut v = Volumen::default();
-        for j in 0..ny {
-            for i in 0..nx {
-                let x = self.centro[0] - sx + (f64::from(i) + 0.5) * paso;
-                let y = self.centro[1] - sy + (f64::from(j) + 0.5) * paso;
-                match terreno(x, y) {
-                    Some(z) => {
-                        let dz = self.cota_final(x, y, z) - z;
-                        if dz > 0.0 {
-                            v.relleno += dz;
-                        } else {
-                            v.corte -= dz;
-                        }
-                    }
-                    None => v.celdas_sin_terreno += 1,
-                }
-            }
-        }
-        v.corte *= paso * paso;
-        v.relleno *= paso * paso;
-        v
-    }
-
-    /// Pie de talud alrededor de la plataforma, con una línea cada `paso` metros.
-    pub fn taludes(&self, terreno: impl Fn(f64, f64) -> Option<f64>, paso: f64) -> Vec<Talud> {
-        let (a, b) = (self.largo / 2.0, self.ancho / 2.0);
-        let esquinas = [[-a, -b], [a, -b], [a, b], [-a, b]];
-        let normales = [[0.0, -1.0], [1.0, 0.0], [0.0, 1.0], [-1.0, 0.0]];
-        let mut salida = Vec::new();
-        for k in 0..4 {
-            let (p, q) = (esquinas[k], esquinas[(k + 1) % 4]);
-            let (n, previa) = (normales[k], normales[(k + 3) % 4]);
-            let n_tramos = celdas((q[0] - p[0]).hypot(q[1] - p[1]) / paso).max(1);
-            for i in 0..n_tramos {
-                let t = f64::from(i) / f64::from(n_tramos);
-                let borde = [
-                    self.centro[0] + p[0] + t * (q[0] - p[0]),
-                    self.centro[1] + p[1] + t * (q[1] - p[1]),
-                ];
-                // En la esquina, la dirección del inglete es la suma de las dos normales.
-                let dir = if i == 0 {
-                    [n[0] + previa[0], n[1] + previa[1]]
-                } else {
-                    n
-                };
-                salida.extend(self.talud(borde, dir, &terreno));
-            }
-        }
-        salida
-    }
-
-    fn talud(&self, borde: [f64; 2], dir: [f64; 2], terreno: &impl Fn(f64, f64) -> Option<f64>) -> Option<Talud> {
-        let en = |d: f64| terreno(borde[0] + dir[0] * d, borde[1] + dir[1] * d);
-        let corte = en(0.0)? > self.cota;
-        // Positivo mientras el talud no llegó al terreno.
-        let falta = |d: f64| {
-            en(d).map(|z| {
-                if corte {
-                    z - (self.cota + d / self.talud_corte)
-                } else {
-                    self.cota - d / self.talud_relleno - z
-                }
-            })
-        };
-        let (mut d0, avance) = (0.0, 0.25);
-        let pie = loop {
-            let d1 = d0 + avance;
-            match falta(d1) {
-                None => break None,
-                Some(f) if f <= 0.0 => {
-                    let (mut lo, mut hi) = (d0, d1);
-                    for _ in 0..50 {
-                        let m = f64::midpoint(lo, hi);
-                        if falta(m).is_some_and(|f| f > 0.0) {
-                            lo = m
-                        } else {
-                            hi = m
-                        }
-                    }
-                    break Some([borde[0] + dir[0] * hi, borde[1] + dir[1] * hi]);
-                }
-                Some(_) => d0 = d1,
-            }
-        };
-        Some(Talud { borde, pie, corte })
-    }
-}
-
-/// Cantidad de celdas para cubrir una razón positiva; satura en vez de dar la vuelta.
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // acotado en la línea
-fn celdas(razon: f64) -> u32 {
-    (razon - 1e-9).ceil().clamp(0.0, 100_000.0) as u32
 }

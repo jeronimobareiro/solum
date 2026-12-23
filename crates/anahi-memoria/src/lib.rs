@@ -81,11 +81,13 @@ pub struct Dato {
     pub unidad: String,
 }
 
-/// Factores de un material. `None` si ese factor no se usó.
+/// Factores de un material, como los usa `anahi-proyecto`. `None` si ese factor no se usó.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Factor {
     pub material: String,
+    /// Metros cúbicos sueltos de cada metro cúbico cortado.
     pub esponjamiento: Option<f64>,
+    /// Metros cúbicos de corte que pide cada metro cúbico de relleno.
     pub compactacion: Option<f64>,
 }
 
