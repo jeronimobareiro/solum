@@ -12,9 +12,9 @@ use anahi_formato::slm::Clase;
 
 use anahi_geom::Suelo;
 
-use crate::datos::{Proyecto, extremos};
 use crate::estilo::{Tema, con_signo, corto, letra, media, num, semi};
 use crate::trazo::{Marca, Que, Trazo};
+use anahi_proyecto::{Proyecto, extremos};
 
 pub struct Camara {
     pub centro: [f64; 2],
@@ -63,6 +63,8 @@ pub struct Mostrar {
     pub contornos: bool,
     pub plataforma: bool,
     pub mapa: bool,
+    /// Lo que cambió hasta el otro levantamiento. No va junto con `mapa`.
+    pub comparacion: bool,
 }
 
 pub enum Clic {
@@ -287,13 +289,25 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, p: &Proyecto, cam: &mut Camara, ver: &Most
     if ver.puntos {
         puntos(&g, r, t, p, cam, encima.filtrados.unwrap_or(&[]), &mut ocupado);
     }
-    if ver.mapa {
-        mapa(&g, t, p, &xy);
+    let movida = if ver.comparacion { p.comparacion.as_ref() } else { None };
+    if let Some(c) = movida {
+        mapa(&g, t, c.piezas.iter().map(|(v, s)| (&v[..], *s)), tope(c.alturas), &xy);
+    } else if ver.mapa {
+        let piezas = p.explanacion.piezas.iter().map(|q| (&q.vertices[..], q.suelo));
+        mapa(&g, t, piezas, tope(p.alturas), &xy);
     }
     if ver.plataforma {
-        taludes(&g, t, p, &xy, !ver.mapa);
+        taludes(&g, t, p, &xy, !ver.mapa && movida.is_none());
         for k in 0..p.plataformas.len() {
-            plataforma(&g, t, p, k, &xy, encima.plataforma == Some(k), !ver.mapa);
+            plataforma(
+                &g,
+                t,
+                p,
+                k,
+                &xy,
+                encima.plataforma == Some(k),
+                !ver.mapa && movida.is_none(),
+            );
         }
         if let (Some(_), Some((lugares, cierre))) = (encima.plataforma, &editable) {
             let mut lugares = lugares.clone();
@@ -305,9 +319,14 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, p: &Proyecto, cam: &mut Camara, ver: &Most
             manijas(&g, r, t, cam, &lugares, *cierre, suelta.is_none());
         }
     }
-    if ver.mapa {
-        diferencias(&g, r, t, p, cam);
-        leyenda(&g, r, t, tope(p));
+    if let Some(c) = movida {
+        let e = p.extension;
+        let zona = [p.esquina[0], p.esquina[1], p.esquina[0] + e[0], p.esquina[1] + e[1]];
+        diferencias(&g, r, t, cam, zona, |x, y| p.cotas_de(x, y, true));
+        leyenda(&g, r, t, tope(c.alturas));
+    } else if ver.mapa {
+        diferencias(&g, r, t, cam, p.movido, |x, y| p.cotas(x, y));
+        leyenda(&g, r, t, tope(p.alturas));
     }
     if let Some(i) = encima.punto {
         let q = p.puntos[i];
@@ -612,20 +631,27 @@ fn color_dz(t: &Tema, dz: f64, tope: f64) -> Color32 {
     if dz.abs() < 1e-3 {
         t.panel
     } else {
-        mezcla(t.panel, c, 0.12 + 0.68 * k)
+        // El salto que separa «algo» de «nada» no se aplica a las diferencias de milímetros.
+        let base = 0.12 * (dz.abs() / 0.05).min(1.0) as f32;
+        mezcla(t.panel, c, base + 0.68 * k)
     }
 }
 
 /// Altura del color más intenso: la mayor de la obra, hasta el medio metro siguiente.
-fn tope(p: &Proyecto) -> f64 {
-    ((p.alturas[0].max(p.alturas[1]) * 2.0).ceil() / 2.0).max(0.5)
+fn tope(alturas: [f64; 2]) -> f64 {
+    ((alturas[0].max(alturas[1]) * 2.0).ceil() / 2.0).max(0.5)
 }
 
-fn mapa(g: &Painter, t: &Tema, p: &Proyecto, xy: &impl Fn([f64; 2]) -> Pos2) {
+fn mapa<'a>(
+    g: &Painter,
+    t: &Tema,
+    piezas: impl Iterator<Item = (&'a [[f64; 4]], Suelo)>,
+    tope: f64,
+    xy: &impl Fn([f64; 2]) -> Pos2,
+) {
     let mut malla = Mesh::default();
-    let tope = tope(p);
-    for q in p.explanacion.piezas.iter().filter(|q| q.suelo != Suelo::Natural) {
-        abanico(&mut malla, &q.vertices, xy, |v| color_dz(t, v[3] - v[2], tope));
+    for (v, _) in piezas.filter(|(_, s)| *s != Suelo::Natural) {
+        abanico(&mut malla, v, xy, |v| color_dz(t, v[3] - v[2], tope));
     }
     g.add(Shape::mesh(malla));
 }
@@ -642,12 +668,19 @@ fn abanico(m: &mut Mesh, v: &[[f64; 4]], xy: &impl Fn([f64; 2]) -> Pos2, color: 
 }
 
 /// Diferencia en metros, escrita en su lugar sobre una grilla.
-fn diferencias(g: &Painter, r: Rect, t: &Tema, p: &Proyecto, cam: &Camara) {
+fn diferencias(
+    g: &Painter,
+    r: Rect,
+    t: &Tema,
+    cam: &Camara,
+    zona: [f64; 4],
+    cotas: impl Fn(f64, f64) -> Option<(f64, f64)>,
+) {
     let paso = paso_redondo(56.0 / cam.escala);
     let (a, b) = (cam.a_mundo(r, r.left_bottom()), cam.a_mundo(r, r.right_top()));
     // Medio paso corrida, para que los números no caigan sobre la cuadrícula.
     let en_eje = |k: usize| {
-        let (desde, hasta) = (p.movido[k].max(a[k]), p.movido[k + 2].min(b[k]));
+        let (desde, hasta) = (zona[k].max(a[k]), zona[k + 2].min(b[k]));
         let primero = (desde / paso - 0.5).ceil();
         (0..)
             .map(move |i| (primero + f64::from(i) + 0.5) * paso)
@@ -655,8 +688,8 @@ fn diferencias(g: &Painter, r: Rect, t: &Tema, p: &Proyecto, cam: &Camara) {
     };
     for y in en_eje(1) {
         for x in en_eje(0) {
-            if let Some((z, fin)) = p.cotas(x, y)
-                && (fin - z).abs() > 1e-3
+            if let Some((z, fin)) = cotas(x, y)
+                && (fin - z).abs() >= 0.005
             {
                 let c = cam.a_pantalla(r, [x, y]);
                 g.text(c, Align2::CENTER_CENTER, con_signo(fin - z, 2), media(11.0), t.texto);
@@ -926,30 +959,32 @@ fn plataforma(
     }
 }
 
-/// Lugar para el nombre: adentro, en el tramo más ancho del cuarto de arriba. Por el centro
-/// suele pasar la sección.
+/// Lugar para el nombre: el más alto entre los que tienen aire de sobra. Por el centro suele
+/// pasar la sección.
 fn rotulo_en(v: &[[f64; 2]]) -> [f64; 2] {
+    const N: u32 = 24;
     let (a, b) = extremos(v);
-    let tramo = |alto: f64| {
-        let y = a[1] + alto * (b[1] - a[1]);
-        let mut x: Vec<f64> = (0..v.len())
-            .map(|i| (v[i], v[(i + 1) % v.len()]))
-            .filter(|(p, q)| (p[1] > y) != (q[1] > y))
-            .map(|(p, q)| p[0] + (y - p[1]) / (q[1] - p[1]) * (q[0] - p[0]))
-            .collect();
-        x.sort_by(f64::total_cmp);
-        x.chunks_exact(2)
-            .map(|w| (w[1] - w[0], [f64::midpoint(w[0], w[1]), y]))
-            .max_by(|a, b| a.0.total_cmp(&b.0))
-    };
-    // Se queda con el de arriba salvo que otro sea bastante más ancho.
-    let mut mejor = (0.0, a);
-    for alto in [0.75, 0.6, 0.35, 0.2] {
-        if let Some(t) = tramo(alto).filter(|t| t.0 > 1.3 * mejor.0) {
-            mejor = t;
-        }
-    }
-    mejor.1
+    let local = |q: [f64; 2]| pos2((q[0] - a[0]) as f32, (q[1] - a[1]) as f32);
+    let k = |i: u32| f64::from(i) / f64::from(N);
+    let lugares: Vec<(f32, [f64; 2])> = (1..N)
+        .flat_map(|j| (1..N).map(move |i| (i, j)))
+        .map(|(i, j)| [a[0] + k(i) * (b[0] - a[0]), a[1] + k(j) * (b[1] - a[1])])
+        .filter(|q| anahi_geom::dentro(v, *q))
+        .map(|q| {
+            let lados = (0..v.len()).map(|k| (local(v[k]), local(v[(k + 1) % v.len()])));
+            (
+                lados.map(|(p, s)| a_segmento(local(q), p, s)).fold(f32::MAX, f32::min),
+                q,
+            )
+        })
+        .collect();
+    let mayor = lugares.iter().map(|l| l.0).fold(0.0, f32::max);
+    lugares
+        .iter()
+        .filter(|l| l.0 >= 0.6 * mayor)
+        // A igual altura, el de más aire.
+        .max_by(|p, q| p.1[1].total_cmp(&q.1[1]).then(p.0.total_cmp(&q.0)))
+        .map_or(a, |l| l.1)
 }
 
 /// `Corte 1,5:1`, sin decimales de más.

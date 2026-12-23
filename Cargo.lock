@@ -38,6 +38,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 
 [[package]]
+name = "anahi-coord"
+version = "0.0.0"
+
+[[package]]
 name = "anahi-formato"
 version = "0.0.0"
 dependencies = [
@@ -62,6 +66,14 @@ version = "0.0.0"
 dependencies = [
  "e57",
  "las",
+]
+
+[[package]]
+name = "anahi-proyecto"
+version = "0.0.0"
+dependencies = [
+ "anahi-formato",
+ "anahi-geom",
 ]
 
 [[package]]
@@ -2657,6 +2669,7 @@ version = "0.0.0"
 dependencies = [
  "anahi-formato",
  "anahi-geom",
+ "anahi-proyecto",
  "eframe",
  "egui_extras",
  "rfd",

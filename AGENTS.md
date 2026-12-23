@@ -23,6 +23,7 @@ Solum: topografía, superficies y movimiento de tierras. Todo en Rust. El núcle
 |---|---|
 | `anahi-geom` | TIN, breaklines, contornos, curvas, plataformas y volúmenes |
 | `anahi-formato` | CSV, TXT, LandXML y el proyecto `.slm` ([formato](docs/formato-slm.md)) |
+| `anahi-proyecto` | Un proyecto abierto: junta lo anterior, recalcula y lleva el historial |
 | `solum-app` | La ventana |
 
 Un formato o cálculo que no necesita los existentes va en un crate nuevo: `crates/*` ya está en el workspace, así que no hay que tocar ningún archivo compartido salvo `Cargo.lock`. Recibe y devuelve tipos simples propios (vectores de coordenadas y textos), no los de la ventana. Conectarlo a `solum-app` es un cambio aparte.

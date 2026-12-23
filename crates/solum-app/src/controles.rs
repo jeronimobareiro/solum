@@ -188,7 +188,8 @@ pub fn etapa(ui: &mut Ui, t: &Tema, nombre: &str, activa: bool, disponible: bool
 pub fn dato(ui: &mut Ui, t: &Tema, nombre: &str, valor: &str) {
     ui.horizontal(|ui| {
         etiqueta(ui, t, nombre);
-        ui.label(valor);
+        // Un nombre de archivo largo no ensancha el panel; entero se ve al pasar el ratón.
+        ui.add(eframe::egui::Label::new(valor).truncate());
     });
 }
 

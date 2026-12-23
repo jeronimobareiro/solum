@@ -7,11 +7,14 @@ use std::sync::Arc;
 use anahi_formato::slm::{self, Ajeno, Clase, Documento, Factores, Fuente, Linea, Vertice};
 use anahi_formato::{PuntoLeido, texto};
 use anahi_geom::{
-    Cruce, Estadisticas, Explanacion, Plataforma, Punto, Repetidos, Suelo, Talud, Tin, Volumen, control, cruce_propio,
-    explanar, se_superponen, unificar,
+    Comparacion, Cruce, Estadisticas, Explanacion, Plataforma, Punto, Repetidos, Suelo, Talud, Tin, Volumen, comparar,
+    control, cruce_propio, explanar, se_superponen, unificar,
 };
 
-use crate::estilo::num;
+pub mod historial;
+pub mod numeros;
+
+use numeros::num;
 
 const ESQUINA: [f64; 2] = [102.0, 112.0];
 const EXTENSION: [f64; 2] = [150.0, 83.0];
@@ -54,6 +57,23 @@ pub struct Muestra {
     pub fin: f64,
 }
 
+/// Otro levantamiento de la misma obra.
+#[derive(Clone, Debug)]
+pub struct Comparado {
+    pub fuente: Arc<Fuente>,
+    pub excluidos: Vec<usize>,
+    pub repetidos: Repetidos,
+}
+
+impl PartialEq for Comparado {
+    fn eq(&self, o: &Self) -> bool {
+        // Se compara en cada cuadro: el puntero evita recorrer miles de puntos.
+        (Arc::ptr_eq(&self.fuente, &o.fuente) || self.fuente == o.fuente)
+            && self.excluidos == o.excluidos
+            && self.repetidos == o.repetidos
+    }
+}
+
 /// Lo que la persona puede cambiar después de importar. Deshacer vuelve a uno anterior.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Estado {
@@ -63,6 +83,7 @@ pub struct Estado {
     pub lado_maximo: Option<f64>,
     pub plataformas: Vec<Obra>,
     pub factores: Factores,
+    pub comparado: Option<Comparado>,
 }
 
 /// Nombre de la fuente generada: así un ejemplo guardado sigue diciendo que no es real.
@@ -132,6 +153,10 @@ pub struct Proyecto {
     /// Caja de lo que se mueve: `[x0, y0, x1, y1]`.
     pub movido: [f64; 4],
     control: Option<Control>,
+    pub comparado: Option<Comparado>,
+    otro: Option<Tin>,
+    /// Qué cambió desde este terreno hasta el comparado.
+    pub comparacion: Option<Comparacion>,
     /// Cambia con cada recálculo, para que el visor sepa cuándo subir la malla.
     pub version: u64,
 }
@@ -291,6 +316,15 @@ impl Proyecto {
                     .all(|t| (0.01..=100.0).contains(t))
                 && f.cota.abs() < 1.0e5
         });
+        let comparado = match d.comparado {
+            Some(c) => Some(Comparado {
+                repetidos: Repetidos::de_clave(&c.duplicados)
+                    .ok_or_else(|| format!("Regla de puntos repetidos desconocida: «{}».", c.duplicados))?,
+                fuente: Arc::new(c.fuente),
+                excluidos: c.excluidos,
+            }),
+            None => None,
+        };
         let curvas = (p.cota_max - p.cota_min) / d.superficie.equidistancia;
         if !sensata || curvas > 5000.0 {
             return Err("El proyecto trae medidas fuera de lo razonable.".to_owned());
@@ -302,6 +336,7 @@ impl Proyecto {
             lado_maximo: d.superficie.lado_maximo,
             plataformas,
             factores: d.factores,
+            comparado,
         })?;
         Ok(p)
     }
@@ -334,6 +369,11 @@ impl Proyecto {
                 })
                 .collect(),
             factores: self.factores,
+            comparado: self.comparado.as_ref().map(|c| slm::Comparado {
+                fuente: Fuente::clone(&c.fuente),
+                excluidos: c.excluidos.clone(),
+                duplicados: c.repetidos.clave().to_owned(),
+            }),
             ajeno: self.ajeno.clone(),
         }
     }
@@ -346,14 +386,28 @@ impl Proyecto {
             lado_maximo: self.lado_maximo,
             plataformas: self.plataformas.clone(),
             factores: self.factores,
+            comparado: self.comparado.clone(),
         }
     }
 
     /// Pasa a otro estado y recalcula. Si no se puede, deja todo como estaba.
     pub fn aplicar(&mut self, e: Estado) -> Result<(), String> {
         self.revisar(&e.plataformas)?;
+        let otro = match &e.comparado {
+            Some(c) if self.comparado.as_ref() != Some(c) => Some(self.levantar(c)?),
+            Some(_) => self.otro.take(),
+            None => None,
+        };
         if e.excluidos != self.excluidos || e.lineas != self.lineas {
-            let nuevo = Self::armar(self.fuente.clone(), e.excluidos, e.lineas, self.repetidos)?;
+            let nuevo = match Self::armar(self.fuente.clone(), e.excluidos, e.lineas, self.repetidos) {
+                Ok(n) => n,
+                Err(m) => {
+                    if self.comparado == e.comparado {
+                        self.otro = otro;
+                    }
+                    return Err(m);
+                }
+            };
             let anterior = std::mem::replace(self, nuevo);
             self.nombre = anterior.nombre;
             self.sistema = anterior.sistema;
@@ -364,6 +418,7 @@ impl Proyecto {
         self.lado_maximo = e.lado_maximo;
         self.plataformas = e.plataformas;
         self.factores = e.factores;
+        (self.comparado, self.otro) = (e.comparado, otro);
         self.limitar();
         Ok(())
     }
@@ -495,6 +550,9 @@ impl Proyecto {
             alturas: [0.0; 2],
             movido: [0.0; 4],
             control: None,
+            comparado: None,
+            otro: None,
+            comparacion: None,
             version: 0,
         })
     }
@@ -512,6 +570,25 @@ impl Proyecto {
             })
             .collect();
         self.version += 1;
+    }
+
+    /// Superficie del otro levantamiento, en las coordenadas locales de este.
+    fn levantar(&self, c: &Comparado) -> Result<Tin, String> {
+        let puntos: Vec<Punto> = c
+            .fuente
+            .puntos
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !c.excluidos.contains(i))
+            .map(|(_, p)| local(p, self.origen))
+            .collect();
+        let (mut tin, _) = Tin::nuevo(&unificar(&puntos, TOLERANCIA, c.repetidos), &[]).map_err(|e| e.to_string())?;
+        if tin.caras.is_empty() {
+            return Err("Con esos puntos no se forma una superficie.".to_owned());
+        }
+        let lado = lado_propuesto(&tin);
+        tin.limitar(Some(lado));
+        Ok(tin)
     }
 
     /// Las plataformas no se cruzan a sí mismas ni se pisan entre ellas.
@@ -612,6 +689,7 @@ impl Proyecto {
         if !self.tin.caras.is_empty() {
             (self.cota_min, self.cota_max) = (self.resumen.cota_min, self.resumen.cota_max);
         }
+        self.comparacion = self.otro.as_ref().map(|o| comparar(&self.tin, o));
         self.trazar_curvas();
         // Lo que podía fallar ya se revisó antes de llegar acá; si igual falla, no hay diseño que mostrar.
         if self.recalcular().is_err() {
@@ -666,6 +744,15 @@ impl Proyecto {
         Ok(())
     }
 
+    /// Cota del terreno y, según se pida, la del otro levantamiento o la final.
+    pub fn cotas_de(&self, x: f64, y: f64, comparada: bool) -> Option<(f64, f64)> {
+        if comparada {
+            Some((self.tin.cota(x, y)?, self.otro.as_ref()?.cota(x, y)?))
+        } else {
+            self.cotas(x, y)
+        }
+    }
+
     pub fn volumen(&self) -> Volumen {
         self.explanacion.total()
     }
@@ -698,13 +785,15 @@ impl Proyecto {
     }
 
     /// Sección recta entre dos puntos. Fuera del levantamiento no hay muestra.
-    pub fn seccion(&self, [a, b]: [[f64; 2]; 2]) -> Vec<Muestra> {
+    ///
+    /// Con `comparada`, la superficie final es la del otro levantamiento.
+    pub fn seccion(&self, [a, b]: [[f64; 2]; 2], comparada: bool) -> Vec<Muestra> {
         const TRAMOS: u32 = 600;
         let largo = (b[0] - a[0]).hypot(b[1] - a[1]);
         (0..=TRAMOS)
             .filter_map(|i| {
                 let t = f64::from(i) / f64::from(TRAMOS);
-                self.cotas(a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]))
+                self.cotas_de(a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]), comparada)
                     .map(|(terreno, fin)| Muestra {
                         d: t * largo,
                         terreno,
@@ -853,7 +942,7 @@ mod pruebas {
     #[test]
     fn la_seccion_sigue_al_terreno_y_a_la_plataforma() {
         let p = Proyecto::ejemplo().unwrap();
-        let m = p.seccion(p.seccion_inicial());
+        let m = p.seccion(p.seccion_inicial(), false);
         assert!((m[m.len() - 1].d - 80.0).abs() < 1e-9);
         assert!((m[0].fin - m[0].terreno).abs() < 1e-9);
         assert!((m[m.len() / 2].fin - 109.5).abs() < 1e-9);
@@ -1005,6 +1094,12 @@ mod pruebas {
                 ..p.plataformas[0].forma.clone()
             },
         });
+        p.comparado = None;
+        let otro = Comparado {
+            fuente: p.fuente.clone(),
+            excluidos: vec![5, 900],
+            repetidos: Repetidos::Ultimo,
+        };
         p.factores = Factores {
             esponjamiento: 1.3,
             compactacion: 1.1,
@@ -1014,6 +1109,7 @@ mod pruebas {
             excluidos: vec![3, 700],
             lineas: con_lineas(&p),
             lado_maximo: Some(12.5),
+            comparado: Some(otro),
             ..p.estado()
         })
         .unwrap();
@@ -1022,6 +1118,9 @@ mod pruebas {
         assert_eq!(q.estado(), p.estado());
         assert_eq!(q.documento(), p.documento());
         // Idénticos, no parecidos.
+        let (a, b) = (q.comparacion.as_ref().unwrap(), p.comparacion.as_ref().unwrap());
+        assert_eq!((a.volumen, a.area), (b.volumen, b.area));
+        assert!(b.volumen.corte + b.volumen.relleno > 0.0);
         assert_eq!(q.explanacion.volumenes, p.explanacion.volumenes);
         assert!(p.volumen().corte > 0.0);
         assert_eq!(q.tin.vertices, p.tin.vertices);

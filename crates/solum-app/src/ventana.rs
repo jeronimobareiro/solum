@@ -19,7 +19,6 @@ use crate::Opciones;
 use crate::archivo;
 use crate::archivo::{Accion, Archivo};
 use crate::controles::{dato, etapa, etiqueta, fila, grupo, grupo_sobre, icono, pestana, separador, titulo_grupo};
-use crate::datos::{EQUIDISTANCIAS, Estado, Obra, Proyecto, lado_propuesto, rectangulo, vertices_de};
 use crate::estilo::{self, Tema, con_signo, corto, media, num, semi};
 use crate::iconos;
 use crate::importar::{self, Importar, Salida};
@@ -27,6 +26,7 @@ use crate::planta::{self, Camara, Clic, Encima, Mostrar};
 use crate::seccion;
 use crate::trazo::{Que, Trazo};
 use crate::vista3d::{self, Malla, Orbita};
+use anahi_proyecto::{EQUIDISTANCIAS, Estado, Obra, Proyecto, lado_propuesto, rectangulo, vertices_de};
 
 const ETAPAS: [&str; 4] = ["Terreno", "Explanación", "Volúmenes", "Memoria"];
 const TABLAS: [&str; 3] = ["Puntos", "Sección A–A′", "Volúmenes"];
@@ -43,6 +43,7 @@ enum Eleccion {
     Linea(usize),
     Plataforma(usize),
     Diferencias,
+    Comparacion,
 }
 
 /// Capas de cada etapa al entrar: cada una muestra lo suyo sin tapar el resto.
@@ -55,6 +56,7 @@ fn capas(etapa: usize) -> Mostrar {
         contornos: true,
         plataforma: etapa > 0,
         mapa: etapa == 2,
+        comparacion: false,
     }
 }
 
@@ -152,7 +154,28 @@ impl Ventana {
         if let Some(ruta) = o.abrir {
             v.abrir_proyecto(&ruta);
         }
+        if let Some(ruta) = o.comparar {
+            v.abrir_puntos(&ruta);
+            if let Some(i) = &mut v.importar {
+                i.comparar = true;
+            }
+        }
         Ok(v)
+    }
+
+    fn ver_comparacion(&mut self) {
+        self.eleccion = Eleccion::Comparacion;
+        (self.ver.mapa, self.ver.comparacion) = (false, true);
+    }
+
+    /// Elige el otro levantamiento. No reemplaza nada, así que no pregunta por cambios sin guardar.
+    fn comparar(&mut self) {
+        if let Some(r) = importar::elegir_archivo() {
+            self.abrir_puntos(&r);
+            if let Some(i) = &mut self.importar {
+                i.comparar = true;
+            }
+        }
     }
 
     fn abrir_puntos(&mut self, ruta: &Path) {
@@ -184,6 +207,17 @@ impl Ventana {
                     self.importar = None;
                     self.archivo = Archivo::sin_guardar(p.estado());
                     self.mostrar_proyecto(*p);
+                }
+                Salida::Comparado(c) => {
+                    self.importar = None;
+                    if self.cambiar(Estado {
+                        comparado: Some(c),
+                        ..self.p.estado()
+                    }) {
+                        self.en_3d = false;
+                        self.ir_a(2);
+                        self.ver_comparacion();
+                    }
                 }
             }
         }
@@ -286,7 +320,9 @@ impl Ventana {
             z.marcas.pop();
             return;
         }
-        let Some(e) = self.archivo.mover(adelante) else { return };
+        let Some(e) = self.archivo.historial.mover(adelante) else {
+            return;
+        };
         self.cambiar(e);
     }
 
@@ -297,6 +333,9 @@ impl Ventana {
             return false;
         }
         if matches!(self.eleccion, Eleccion::Linea(i) if i >= self.p.lineas.len()) {
+            self.eleccion = Eleccion::Superficie;
+        }
+        if self.eleccion == Eleccion::Comparacion && self.p.comparado.is_none() {
             self.eleccion = Eleccion::Superficie;
         }
         self.corregir_plataforma();
@@ -441,7 +480,7 @@ impl Ventana {
             // Un arrastre o un número a medio escribir es un solo paso.
             let editando = ctx.input(|i| i.pointer.any_down()) || ctx.egui_wants_keyboard_input();
             if !editando {
-                self.archivo.anotar(self.p.estado());
+                self.archivo.historial.anotar(self.p.estado());
             }
             let pulsa = |m, k| ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(m, k)));
             let mayus = Modifiers::COMMAND | Modifiers::SHIFT;
@@ -492,6 +531,7 @@ impl Ventana {
         Mostrar {
             plataforma: self.ver.plataforma && hay,
             mapa: self.ver.mapa && hay,
+            comparacion: self.ver.comparacion && self.p.comparacion.is_some(),
             ..self.ver
         }
     }
@@ -585,7 +625,7 @@ impl eframe::App for Ventana {
             .frame(marco(t, Margin::ZERO))
             .show(ui, |ui| {
                 Panel::bottom("propiedades")
-                    .default_size(400.0)
+                    .default_size(370.0)
                     .min_size(160.0)
                     .resizable(true)
                     .frame(marco(t, Margin::ZERO))
@@ -643,7 +683,7 @@ impl Ventana {
                 ("deshacer", "Deshacer (Ctrl+Z)", false),
                 ("rehacer", "Rehacer (Ctrl+Y)", true),
             ] {
-                let hay = self.archivo.puede(adelante);
+                let hay = self.archivo.historial.puede(adelante);
                 let b = ui
                     .add_enabled_ui(hay, |ui| icono(ui, t, clave, nombre, false, 28.0))
                     .inner;
@@ -651,6 +691,7 @@ impl Ventana {
                     self.deshacer(adelante);
                 }
             }
+            self.historial(ui);
             ui.label(RichText::new(&self.p.nombre).font(semi(13.0)));
             if self.archivo.con_cambios(&self.p.estado()) {
                 ui.label(RichText::new("Sin guardar").color(t.texto_3));
@@ -697,6 +738,33 @@ impl Ventana {
         );
     }
 
+    /// Lista de lo que se hizo; tocar un paso lleva a ese momento.
+    fn historial(&mut self, ui: &mut Ui) {
+        let t = self.t();
+        let boton = icono(ui, t, "historial", "Ver qué se hizo", false, 28.0);
+        let mut ir = None;
+        egui::Popup::menu(&boton).width(300.0).show(|ui| {
+            egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
+                let h = &self.archivo.historial;
+                let nombres: Vec<&str> = h.nombres().collect();
+                // Arriba lo último.
+                for (i, nombre) in nombres.iter().enumerate().rev() {
+                    let nombre = if i == 0 { "Al principio" } else { nombre };
+                    let mut texto = RichText::new(nombre);
+                    if i > h.actual() {
+                        texto = texto.color(t.texto_3);
+                    }
+                    if ui.selectable_label(i == h.actual(), texto).clicked() {
+                        ir = Some(i);
+                    }
+                }
+            });
+        });
+        if let Some(e) = ir.and_then(|i| self.archivo.historial.ir(i)) {
+            self.cambiar(e);
+        }
+    }
+
     fn cabecera(ui: &mut Ui, titulo: &str) {
         Frame::new()
             .inner_margin(Margin {
@@ -718,7 +786,8 @@ impl Ventana {
         let planta = !self.en_3d;
         let (p, v, e) = (&self.p, &mut self.ver, &mut self.eleccion);
         let (mut tabla, mut elegir) = (None, false);
-        let mut agregar = false;
+        let (mut agregar, mut comparar) = (false, false);
+        let tenia_mapa = v.mapa;
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             Frame::new().inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
                 let boton = egui::Button::new("Importar puntos…").min_size(vec2(ui.available_width(), 30.0));
@@ -785,18 +854,39 @@ impl Ventana {
             if fila(ui, t, "plataforma", "Agregar plataforma", "", false, None).clicked() {
                 agregar = true;
             }
-            if p.plataformas.is_empty() {
-                return;
+            if !p.plataformas.is_empty() {
+                let elegidas = *e == Eleccion::Diferencias;
+                let capa = Some((&mut v.mapa, planta));
+                if fila(ui, t, "mapa", "Corte y relleno", "", elegidas, capa).clicked() {
+                    *e = Eleccion::Diferencias;
+                    tabla = Some(2);
+                }
             }
-            let elegidas = *e == Eleccion::Diferencias;
-            let capa = Some((&mut v.mapa, planta));
-            if fila(ui, t, "mapa", "Corte y relleno", "", elegidas, capa).clicked() {
-                *e = Eleccion::Diferencias;
-                tabla = Some(2);
+            ui.add_space(6.0);
+            titulo_grupo(ui, t, "Otro levantamiento");
+            if let Some(c) = &p.comparado {
+                let elegida = *e == Eleccion::Comparacion;
+                let capa = Some((&mut v.comparacion, planta));
+                if fila(ui, t, "mapa", &c.fuente.archivo, "", elegida, capa).clicked() {
+                    *e = Eleccion::Comparacion;
+                    v.comparacion = true;
+                }
+            } else if fila(ui, t, "abrir", "Comparar con otro…", "", false, None)
+                .on_hover_text("Mide cuánta tierra se movió entre dos levantamientos de la misma obra")
+                .clicked()
+            {
+                comparar = true;
             }
         });
+        // Los dos mapas usan los mismos colores: se ve uno a la vez, el último que se pidió.
+        if self.ver.mapa && self.ver.comparacion {
+            (self.ver.mapa, self.ver.comparacion) = (!tenia_mapa, tenia_mapa);
+        }
         if let Some(i) = tabla {
             self.tabla = i;
+        }
+        if comparar {
+            self.comparar();
         }
         if agregar {
             self.agregar_plataforma();
@@ -862,6 +952,7 @@ impl Ventana {
                 None => "Explanación".to_owned(),
             },
             Eleccion::Diferencias => "Corte y relleno".to_owned(),
+            Eleccion::Comparacion => "Movido entre levantamientos".to_owned(),
         };
         Self::cabecera(ui, &titulo);
         let (mut curvas, mut limite, mut agregar) = (false, false, false);
@@ -987,6 +1078,7 @@ impl Ventana {
                             }
                         }
                         Eleccion::Plataforma(k) => pedido = editar_plataforma(ui, t, p, k, rechazo.as_deref()),
+                        Eleccion::Comparacion => pedido = comparacion(ui, t, p),
                         Eleccion::Diferencias => {
                             volumenes(ui, t, p, None);
                             grupo(ui, "Factores");
@@ -1029,6 +1121,13 @@ impl Ventana {
             }
             Some(Pedido::Plataformas(v)) => self.cambiar_plataformas(v),
             Some(Pedido::BorrarPlataforma(k)) => self.borrar_plataforma(k),
+            Some(Pedido::Comparar) => self.comparar(),
+            Some(Pedido::QuitarComparado) => {
+                self.cambiar(Estado {
+                    comparado: None,
+                    ..self.p.estado()
+                });
+            }
             Some(Pedido::Equilibrar(k)) => self.equilibrar(k),
             Some(Pedido::Borrar(i)) => self.borrar_linea(i),
             Some(Pedido::Filtrar) => self.filtrar(),
@@ -1085,8 +1184,14 @@ impl Ventana {
             1 => {
                 let [a, b] = self.seccion;
                 let largo = (b[0] - a[0]).hypot(b[1] - a[1]);
-                let diseno = self.visibles().plataforma || self.visibles().mapa;
-                self.marca = seccion::mostrar(ui, t, &self.p.seccion(self.seccion), largo, diseno);
+                let v = self.visibles();
+                let (diseno, nombres) = if v.comparacion {
+                    (true, ["Antes", "Después"])
+                } else {
+                    (v.plataforma || v.mapa, ["Terreno natural", "Superficie final"])
+                };
+                let m = self.p.seccion(self.seccion, v.comparacion);
+                self.marca = seccion::mostrar(ui, t, &m, largo, diseno, nombres);
             }
             _ => self.tabla_volumenes(ui),
         }
@@ -1439,10 +1544,11 @@ impl Ventana {
             if let Some(m) = self.raton {
                 ui.label(chico(format!("N {}", num(origen[1] + m[1], 2))));
                 ui.label(chico(format!("E {}", num(origen[0] + m[0], 2))));
-                if let Some((z, fin)) = self.p.cotas(m[0], m[1]) {
+                let v = self.visibles();
+                if let Some((z, fin)) = self.p.cotas_de(m[0], m[1], v.comparacion) {
                     ui.label(chico(format!("Terreno {} m", num(z, 2))));
                     let dz = fin - z;
-                    if (self.visibles().plataforma || self.visibles().mapa) && dz.abs() > 1e-3 {
+                    if (v.plataforma || v.mapa || v.comparacion) && dz.abs() > 1e-3 {
                         let (que, color) = if dz < 0.0 {
                             ("Corte", t.corte)
                         } else {
@@ -1552,6 +1658,45 @@ fn volumenes(ui: &mut Ui, t: &Tema, p: &Proyecto, de: Option<usize>) {
             );
         }
     }
+}
+
+/// Volumen movido desde el terreno del proyecto hasta el otro levantamiento.
+fn comparacion(ui: &mut Ui, t: &Tema, p: &Proyecto) -> Option<Pedido> {
+    let (Some(o), Some(c)) = (&p.comparado, &p.comparacion) else {
+        ui.label(RichText::new("No hay otro levantamiento.").color(t.texto_2));
+        return None;
+    };
+    dato(ui, t, "Antes", &p.fuente.archivo);
+    dato(ui, t, "Después", &o.fuente.archivo);
+    if c.area == 0.0 {
+        let texto = "Los dos levantamientos no se superponen: revisá que usen el mismo sistema de coordenadas.";
+        ui.label(RichText::new(texto).color(t.corte));
+    } else {
+        let v = c.volumen;
+        dato(ui, t, "Área común", &format!("{} m²", num(c.area, 1)));
+        dato(ui, t, "Corte", &format!("{} m³", num(v.corte, 1)));
+        dato(ui, t, "Relleno", &format!("{} m³", num(v.relleno, 1)));
+        let neto = v.relleno - v.corte;
+        dato(
+            ui,
+            t,
+            if neto < 0.0 { "Salió" } else { "Entró" },
+            &format!("{} m³", num(neto.abs(), 1)),
+        );
+        dato(ui, t, "Mayor corte", &format!("{} m", num(c.alturas[0], 2)));
+        dato(ui, t, "Mayor relleno", &format!("{} m", num(c.alturas[1], 2)));
+    }
+    ui.add_space(6.0);
+    let mut pedido = None;
+    ui.horizontal(|ui| {
+        if ui.button("Cambiar…").clicked() {
+            pedido = Some(Pedido::Comparar);
+        }
+        if ui.button("Quitar").clicked() {
+            pedido = Some(Pedido::QuitarComparado);
+        }
+    });
+    pedido
 }
 
 fn editar_plataforma(ui: &mut Ui, t: &Tema, p: &Proyecto, k: usize, rechazo: Option<&str>) -> Option<Pedido> {
@@ -1700,6 +1845,8 @@ enum Pedido {
     Plataformas(Vec<Obra>),
     BorrarPlataforma(usize),
     Equilibrar(usize),
+    Comparar,
+    QuitarComparado,
     Filtrar,
     Limpiar,
     UsarFiltrados(bool),

@@ -11,9 +11,9 @@ use eframe::egui_wgpu::{self, wgpu};
 
 use anahi_geom::Suelo;
 
-use crate::datos::Proyecto;
 use crate::estilo::Tema;
 use crate::planta::mezcla;
+use anahi_proyecto::Proyecto;
 
 pub const PROFUNDIDAD: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 pub const MUESTRAS: u32 = 4;
