@@ -2,20 +2,7 @@
 //! Casos con valor de referencia calculado aparte (propuesta, «Casos analíticos de volumen»).
 #![allow(clippy::unwrap_used)]
 
-use anahi_geom::{
-    Atipico, Plataforma, Punto, Repetidos, Suelo, Tin, atipicos, cruce_propio, dentro, repetidos, unificar,
-};
-
-fn base() -> Plataforma {
-    Plataforma {
-        centro: [0.0, 0.0],
-        largo: 40.0,
-        ancho: 25.0,
-        cota: 0.0,
-        talud_corte: 1.5,
-        talud_relleno: 1.5,
-    }
-}
+use anahi_geom::{Atipico, Punto, Repetidos, Tin, atipicos, cruce_propio, dentro, repetidos, unificar};
 
 fn cerca(a: f64, b: f64, rel: f64) {
     assert!((a - b).abs() <= rel * b.abs(), "{a} frente a {b}");
@@ -38,49 +25,6 @@ fn plano(gx: f64, gy: f64, z0: f64) -> Tin {
         }
     }
     Tin::nuevo(&p, &[]).unwrap().0
-}
-
-#[test]
-fn excavacion_en_terreno_plano() {
-    let t = plano(0.0, 0.0, 5.0);
-    let v = base().volumen(|x, y| t.cota(x, y), 20.0, 0.25);
-    cerca(v.corte, 7812.5, 1e-4);
-    assert_eq!((v.relleno, v.celdas_sin_terreno), (0.0, 0));
-}
-
-#[test]
-fn excavacion_en_terreno_inclinado() {
-    let t = plano(0.05, 0.02, 5.0);
-    let v = base().volumen(|x, y| t.cota(x, y), 20.0, 0.25);
-    cerca(v.corte, 7996.4835, 1e-4);
-}
-
-#[test]
-fn media_ladera_con_dos_taludes() {
-    let t = plano(0.1, 0.0, 0.0);
-    let p = Plataforma {
-        talud_corte: 1.0,
-        ..base()
-    };
-    let v = p.volumen(|x, y| t.cota(x, y), 20.0, 0.25);
-    cerca(v.corte, 588.4774, 5e-4);
-    cerca(v.relleno, 643.5986, 5e-4);
-}
-
-#[test]
-fn pie_de_talud_en_terreno_plano() {
-    let t = plano(0.0, 0.0, 5.0);
-    for s in base().taludes(|x, y| t.cota(x, y), 1.0) {
-        let pie = s.pie.unwrap();
-        assert!(s.corte);
-        assert!((base().distancia(pie[0], pie[1]) - 7.5).abs() < 1e-9);
-    }
-}
-
-#[test]
-fn talud_que_sale_del_levantamiento_se_informa() {
-    let t = plano(0.0, 0.0, 200.0);
-    assert!(base().taludes(|x, y| t.cota(x, y), 5.0).iter().all(|s| s.pie.is_none()));
 }
 
 #[test]
@@ -356,61 +300,4 @@ fn estadisticas_de_un_plano_inclinado() {
     cerca(e.pendiente_media, 0.05, 1e-9);
     cerca(e.pendiente_maxima, 0.05, 1e-6);
     cerca(e.area_real, e.area * (1.0 + 0.0025_f64).sqrt(), 1e-9);
-}
-
-/// Corte, relleno y área total sumando las piezas exactas de la superficie final.
-fn piezas(f: &Plataforma, tin: &Tin) -> [f64; 3] {
-    let mut s = [0.0; 3];
-    for c in &tin.caras {
-        f.partir(c.map(|i| tin.vertices[i]), |suelo, v| {
-            for i in 1..v.len() - 1 {
-                let t = [v[0], v[i], v[i + 1]];
-                let area =
-                    ((t[1][0] - t[0][0]) * (t[2][1] - t[0][1]) - (t[2][0] - t[0][0]) * (t[1][1] - t[0][1])) / 2.0;
-                assert!(area > -1e-9);
-                let dz = t.iter().map(|p| p[3] - p[2]).sum::<f64>() / 3.0;
-                s[2] += area;
-                match suelo {
-                    Suelo::Corte => s[0] -= area * dz,
-                    Suelo::Relleno => s[1] += area * dz,
-                    Suelo::Natural => assert_eq!(dz, 0.0),
-                }
-                // La misma superficie que da la fórmula punto a punto.
-                let g: [f64; 4] = std::array::from_fn(|k| (t[0][k] + t[1][k] + t[2][k]) / 3.0);
-                assert!((f.cota_final(g[0], g[1], g[2]) - g[3]).abs() < 1e-9);
-            }
-        });
-    }
-    s
-}
-
-#[test]
-fn la_superficie_final_en_piezas_es_exacta() {
-    // Excavación de 5 m en terreno plano: prismoide con ingletes.
-    let f = base();
-    let [corte, relleno, area] = piezas(&f, &plano(0.0, 0.0, 5.0));
-    let m = 1.5 * 5.0;
-    cerca(
-        corte,
-        5.0 * 40.0 * 25.0 + (40.0 + 25.0) * 5.0 * m + 4.0 * 5.0 * m * m / 3.0,
-        1e-9,
-    );
-    assert_eq!(relleno, 0.0);
-    cerca(area, plano(0.0, 0.0, 5.0).estadisticas().area, 1e-9);
-    // En un terreno cualquiera, lo mismo que una grilla fina.
-    let puntos: Vec<Punto> = ondulado(500, 3)
-        .iter()
-        .map(|q| p(q.x - 50.0, q.y - 50.0, q.z - 10.0))
-        .collect();
-    let tin = Tin::nuevo(&puntos, &[]).unwrap().0;
-    let f = Plataforma {
-        largo: 30.0,
-        ancho: 20.0,
-        ..f
-    };
-    let [corte, relleno, area] = piezas(&f, &tin);
-    let v = f.volumen(|x, y| tin.cota(x, y), 45.0, 0.1);
-    cerca(corte, v.corte, 1e-3);
-    cerca(relleno, v.relleno, 1e-3);
-    cerca(area, tin.estadisticas().area, 1e-9);
 }

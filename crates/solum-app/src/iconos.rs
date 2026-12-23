@@ -62,6 +62,16 @@ const SOLUM: &[(&str, f32, &str)] = &[
         24.0,
         r##"<path d="M3 3h18v18H3z"/><path d="M8 8h8v8H8z" fill="currentColor"/>"##,
     ),
+    (
+        "exportar",
+        24.0,
+        r##"<path d="M12 4v11M7.5 10.5L12 15l4.5-4.5"/><path d="M4 16v4h16v-4"/>"##,
+    ),
+    (
+        "historial",
+        24.0,
+        r##"<path d="M4 12a8 8 0 1 0 2.5-5.8L4 8.5M4 4v4.5h4.5"/><path d="M12 7.5V12l3 2"/>"##,
+    ),
     ("plataforma", 24.0, r##"<path d="M7 8h10l4 9H3z"/>"##),
     (
         "talud",

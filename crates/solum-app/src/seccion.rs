@@ -3,15 +3,15 @@
 
 use eframe::egui::{Align2, Color32, Mesh, Pos2, Rect, Sense, Shape, Stroke, Ui, epaint::PathStroke, pos2, vec2};
 
-use crate::datos::Muestra;
 use crate::estilo::{Tema, con_signo, letra, media, num};
 use crate::planta::mezcla;
+use anahi_proyecto::Muestra;
 
 /// Exageraciones verticales posibles; se usa la mayor que entra y se declara.
 const EXAGERACIONES: [f64; 7] = [20.0, 10.0, 5.0, 2.0, 1.5, 1.0, 0.5];
 
 /// Dibuja la sección y devuelve la distancia señalada con el ratón.
-pub fn mostrar(ui: &mut Ui, t: &Tema, m: &[Muestra], largo: f64, con_diseno: bool) -> Option<f64> {
+pub fn mostrar(ui: &mut Ui, t: &Tema, m: &[Muestra], largo: f64, con_diseno: bool, nombres: [&str; 2]) -> Option<f64> {
     let (r, resp) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
     let g = ui.painter_at(r);
     if m.len() < 2 {
@@ -98,7 +98,7 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, m: &[Muestra], largo: f64, con_diseno: boo
     } else {
         g.add(Shape::line(natural, PathStroke::new(1.8, t.texto_2)));
     }
-    referencias(&g, t, area, r.top() + 16.0, con_diseno, ez / ex);
+    referencias(&g, t, area, r.top() + 16.0, con_diseno.then_some(nombres), ez / ex);
 
     let raton = resp.hover_pos().filter(|p| area.x_range().contains(p.x))?;
     let d = f64::from(raton.x - area.left()) / ex;
@@ -151,23 +151,23 @@ fn relleno(g: &eframe::egui::Painter, t: &Tema, m: &[Muestra], en: &impl Fn(f64,
     g.add(Shape::mesh(malla));
 }
 
-fn referencias(g: &eframe::egui::Painter, t: &Tema, area: Rect, y: f32, con_diseno: bool, k: f64) {
+fn referencias(g: &eframe::egui::Painter, t: &Tema, area: Rect, y: f32, nombres: Option<[&str; 2]>, k: f64) {
     let mut x = area.left() + 28.0;
     let escribir = |x: f32, s: &str| {
         g.text(pos2(x, y), Align2::LEFT_CENTER, s, letra(11.0), t.texto_2)
             .right()
             + 16.0
     };
-    if con_diseno {
+    if let Some([antes, despues]) = nombres {
         g.extend(Shape::dashed_line(
             &[pos2(x, y), pos2(x + 20.0, y)],
             Stroke::new(1.4, t.texto_2),
             7.0,
             3.0,
         ));
-        x = escribir(x + 25.0, "Terreno natural");
+        x = escribir(x + 25.0, antes);
         g.hline(x..=x + 20.0, y, Stroke::new(2.2, t.acento));
-        x = escribir(x + 25.0, "Superficie final");
+        x = escribir(x + 25.0, despues);
         for (c, s) in [(t.corte, "Corte"), (t.relleno, "Relleno")] {
             let q = Rect::from_center_size(pos2(x + 5.0, y), vec2(10.0, 10.0));
             g.rect_filled(q, 2.0, mezcla(t.panel, c, 0.38));

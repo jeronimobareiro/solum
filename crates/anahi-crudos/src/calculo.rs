@@ -523,8 +523,8 @@ fn reunir(l: &Levantamiento, catalogo: &Catalogo, salida: Salida, ajustes: &Ajus
     puntos.sort_by_key(|p| p.linea);
     let mut calculo = Calculo {
         lectura: Lectura {
-            puntos: Vec::new(),
             errores,
+            ..Lectura::default()
         },
         avisos,
     };

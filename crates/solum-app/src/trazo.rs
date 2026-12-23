@@ -6,6 +6,7 @@ use anahi_formato::slm::Clase;
 #[derive(Clone, Copy, PartialEq)]
 pub enum Que {
     Linea(Clase),
+    Plataforma,
     /// Zona para filtrar puntos: no queda en el proyecto.
     Zona,
 }
@@ -39,6 +40,7 @@ impl Trazo {
             Que::Linea(Clase::Breakline) => "Tocá los puntos que une la breakline",
             Que::Linea(Clase::Contorno) => "Marcá hasta dónde llega el terreno",
             Que::Linea(Clase::Hueco) => "Marcá la zona sin terreno, como un edificio",
+            Que::Plataforma => "Marcá los vértices de la plataforma",
             Que::Zona => "Marcá la zona de los puntos que buscás",
         }
     }

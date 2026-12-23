@@ -13,8 +13,10 @@ Guarda lo que la persona aportó o decidió. Los triángulos, las curvas y los v
 | `fuentes/<sha256>/original` | El archivo importado, byte por byte. |
 | `fuentes/<sha256>/puntos.bin` | Puntos leídos: todos los nortes, todos los estes y todas las cotas, en `f64` little-endian. |
 | `fuentes/<sha256>/fichas.json` | Línea del archivo, nombre y código de cada punto. |
+| `fuentes/<sha256>/caras.json` | Solo si el archivo traía una superficie hecha: sus triángulos, por el lugar de cada punto. Con esto `fuentes` pasa a la versión 2. |
 | `terreno.json` | Puntos excluidos, breaklines, contornos, huecos y datos de la superficie. |
-| `explanacion.json` | Plataformas. |
+| `comparacion.json` y `comparacion/<sha256>/` | Opcional. Otro levantamiento de la misma obra, con los mismos tres miembros que una fuente. |
+| `explanacion.json` | Plataformas y factores de volumen. Versión 2. |
 
 ## Reglas
 
@@ -22,6 +24,8 @@ Guarda lo que la persona aportó o decidió. Los triángulos, las curvas y los v
 - Los taludes son horizontal:vertical.
 - Cada línea de `terreno.json` tiene una `clase`: `breakline`, `contorno` o `hueco`. Los contornos y los huecos son polígonos que se cierran solos; su cota no se usa y va en 0.
 - Una breakline puede traer `puntos`: para cada vértice, su lugar en la fuente o `null`. Si ese punto se excluye, la línea lo saltea.
+- Cada plataforma es un polígono: `vertices` trae norte y este de cada esquina y se cierra solo. `factores` trae `esponjamiento` (volumen suelto de cada m³ cortado) y `compactacion` (corte que pide cada m³ de relleno); los dos multiplican.
+- La versión 1 de `explanacion` guardaba rectángulos con `norte` y `este` del centro, `largo` (hacia el este) y `ancho`. Se sigue leyendo.
 - Las clases de línea que no se conocen impiden abrir.
 - Los puntos excluidos se nombran por su lugar en la fuente. La fuente no cambia nunca.
 - Cada módulo del manifiesto declara `version`, `miembros` y `requerido`. Un módulo desconocido y no requerido se conserva al guardar. Uno requerido, o de una versión más nueva, impide abrir.
@@ -31,4 +35,4 @@ Guarda lo que la persona aportó o decidió. Los triángulos, las curvas y los v
 
 ## Límites de esta versión
 
-Una sola fuente y, en la aplicación, una sola plataforma. Los pasos para deshacer no se guardan.
+Una sola fuente. Los pasos para deshacer no se guardan.

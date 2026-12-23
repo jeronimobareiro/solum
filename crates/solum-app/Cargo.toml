@@ -11,6 +11,8 @@ workspace = true
 [dependencies]
 anahi-formato = { path = "../anahi-formato" }
 anahi-geom = { path = "../anahi-geom" }
+anahi-proyecto = { path = "../anahi-proyecto" }
 eframe = { version = "=0.38.1", default-features = false, features = ["wgpu", "default_fonts", "wayland", "x11"] }
 egui_extras = { version = "=0.38.1", features = ["svg"] }
 rfd = "0.18.0"
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }

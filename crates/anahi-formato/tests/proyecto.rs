@@ -5,7 +5,8 @@
 use std::io::{Cursor, Read, Write};
 
 use anahi_formato::slm::{
-    Ajeno, Clase, Documento, Fuente, Linea, Plataforma, Superficie, Vertice, abrir, escribir, guardar, leer,
+    Ajeno, Clase, Comparado, Documento, Factores, Fuente, Linea, Plataforma, Superficie, Vertice, abrir, escribir,
+    guardar, leer,
 };
 use anahi_formato::texto;
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
@@ -33,6 +34,7 @@ fn documento() -> Documento {
         fuente: Fuente {
             archivo: "obra ñ.csv".to_owned(),
             original: t.as_bytes().to_vec(),
+            caras: Vec::new(),
             puntos: texto::leer(t, &ajuste).unwrap().puntos,
             ajuste: Some(ajuste),
         },
@@ -63,14 +65,20 @@ fn documento() -> Documento {
         },
         plataformas: vec![Plataforma {
             nombre: "P1".to_owned(),
-            norte: 7240112.123456789,
-            este: 435102.1,
-            largo: 40.0,
-            ancho: 26.0,
+            vertices: vec![
+                [7240112.123456789, 435102.1],
+                [7240112.1, 435142.1],
+                [7240138.1, 435120.0],
+            ],
             cota: 109.35,
             talud_corte: 1.0,
             talud_relleno: 1.5,
         }],
+        factores: Factores {
+            esponjamiento: 1.25,
+            compactacion: 1.1,
+        },
+        comparado: None,
         ajeno: Ajeno::default(),
     }
 }
@@ -163,7 +171,7 @@ fn rechaza_versiones_nuevas_y_datos_falsos() {
             "\"schema_version\": 2",
             "más nueva",
         ),
-        ("solum.json", "\"version\": 1", "\"version\": 2", "más nueva"),
+        ("solum.json", "\"version\": 1", "\"version\": 9", "más nueva"),
         ("solum.json", "solum.proyecto", "otra.cosa", "no es un proyecto"),
         ("proyecto.json", "\"m\"", "\"pie\"", "metros"),
         (
@@ -173,10 +181,10 @@ fn rechaza_versiones_nuevas_y_datos_falsos() {
             "dañados",
         ),
         ("terreno.json", "1\n", "7\n", "no existen"),
-        ("terreno.json", "0.5", "0.0", "positiva"),
-        ("explanacion.json", "40.0", "-40.0", "positiva"),
-        ("explanacion.json", "40.0", "1e999", "dañado"),
-        ("explanacion.json", "40.0", "NaN", "dañado"),
+        ("terreno.json", "0.5", "0.0", "válida"),
+        ("explanacion.json", "1.25", "-1.25", "válida"),
+        ("explanacion.json", "109.35", "1e999", "dañado"),
+        ("explanacion.json", "109.35", "NaN", "dañado"),
     ] {
         let e = leer(&editar(&b, miembro, de, a)).unwrap_err();
         assert!(e.contains(mensaje), "{miembro} {a}: {e}");
@@ -222,4 +230,75 @@ fn rechaza_archivos_danados_u_hostiles() {
         Some(d)
     };
     assert!(leer(&cambiar(&b, nan, &[])).is_err());
+}
+
+/// Proyectos guardados antes de las plataformas poligonales.
+#[test]
+fn abre_un_rectangulo_de_la_version_1() {
+    let viejo = br#"{"plataformas": [{"nombre": "P1", "norte": 7240100.0, "este": 435100.0, "largo": 40.0,
+        "ancho": 26.0, "cota": 109.35, "talud_corte": 1.0, "talud_relleno": 1.5}]}"#;
+    let b = editar(
+        &escribir(&documento()).unwrap(),
+        "solum.json",
+        "\"explanacion\": {\n      \"miembros\": [\n        \"explanacion.json\"\n      ],\n      \"requerido\": true,\n      \"version\": 2",
+        "\"explanacion\": {\n      \"miembros\": [\n        \"explanacion.json\"\n      ],\n      \"requerido\": true,\n      \"version\": 1",
+    );
+    let con = |v: &[u8]| {
+        cambiar(
+            &b,
+            |n, d| Some(if n == "explanacion.json" { v.to_vec() } else { d }),
+            &[],
+        )
+    };
+    let d = leer(&con(viejo)).unwrap();
+    assert_eq!(
+        d.plataformas[0].vertices,
+        [
+            [7_240_087.0, 435_080.0],
+            [7_240_087.0, 435_120.0],
+            [7_240_113.0, 435_120.0],
+            [7_240_113.0, 435_080.0],
+        ]
+    );
+    assert_eq!(
+        (d.plataformas[0].cota, d.plataformas[0].talud_relleno, d.factores),
+        (109.35, 1.5, Factores::default())
+    );
+    let malo = String::from_utf8(viejo.to_vec()).unwrap().replace("26.0", "-26.0");
+    assert!(leer(&con(malo.as_bytes())).is_err());
+}
+
+#[test]
+fn guarda_el_levantamiento_con_que_se_compara() {
+    let mut d = documento();
+    // El mismo archivo en los dos lugares no se pisa.
+    d.comparado = Some(Comparado {
+        fuente: Fuente {
+            caras: vec![[0, 1, 2]],
+            ..d.fuente.clone()
+        },
+        excluidos: vec![1],
+        duplicados: "ultimo".to_owned(),
+    });
+    let b = escribir(&d).unwrap();
+    assert_eq!(leer(&b).unwrap(), d);
+    let malo = editar(
+        &b,
+        "comparacion.json",
+        "\"excluidos\": [\n    1",
+        "\"excluidos\": [\n    9",
+    );
+    assert!(leer(&malo).unwrap_err().contains("no existen"));
+    let caras = cambiar(
+        &b,
+        |n, v| {
+            Some(if n.ends_with("caras.json") {
+                b"[[0,1,3]]".to_vec()
+            } else {
+                v
+            })
+        },
+        &[],
+    );
+    assert!(leer(&caras).unwrap_err().contains("dañados"));
 }
