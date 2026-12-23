@@ -1,0 +1,16 @@
+[package]
+name = "anahi-memoria"
+description = "Memoria de cálculo en PDF de Anahi, el núcleo de Solum"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+harfrust = "0.15.0"
+krilla = { version = "0.8.2", default-features = false, features = ["raster-images"] }
+
+[dev-dependencies]
+pdf-extract = "0.12.1"
