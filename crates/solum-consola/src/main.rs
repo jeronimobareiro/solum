@@ -16,6 +16,7 @@ solum: los cálculos de Solum sin abrir la ventana
   solum obra.slm                    resumen para leer
   solum obra.slm --json             todos los resultados, con todas sus cifras
   solum obra.slm --landxml sal.xml  puntos, terreno y superficie final
+  solum obra.slm --dxf plano.dxf    curvas, triángulos, plataformas y taludes por capas
   solum obra.slm --puntos sal.csv   puntos en uso
   solum obra.slm --volumenes s.csv  volúmenes por plataforma
 
@@ -28,6 +29,7 @@ struct Orden {
     proyecto: PathBuf,
     json: bool,
     landxml: Option<PathBuf>,
+    dxf: Option<PathBuf>,
     puntos: Option<PathBuf>,
     volumenes: Option<PathBuf>,
 }
@@ -45,6 +47,7 @@ fn leer_orden(args: impl Iterator<Item = std::ffi::OsString>) -> Result<Orden, S
         match opcion.as_ref() {
             "--json" => o.json = true,
             "--landxml" => o.landxml = Some(ruta()?),
+            "--dxf" => o.dxf = Some(ruta()?),
             "--puntos" => o.puntos = Some(ruta()?),
             "--volumenes" => o.volumenes = Some(ruta()?),
             otra if otra.starts_with("--") => return Err(format!("No conozco la opción {otra}.")),
@@ -64,16 +67,17 @@ fn hacer(o: &Orden) -> Result<String, String> {
         .file_stem()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     let mut p = Proyecto::desde(slm::abrir(&o.proyecto)?, &nombre)?;
-    let escribir = |ruta: &Option<PathBuf>, texto: &dyn Fn() -> String| match ruta {
-        Some(r) => guardar(r, &texto(), &o.proyecto),
+    let escribir = |ruta: &Option<PathBuf>, datos: &dyn Fn() -> Result<Vec<u8>, String>| match ruta {
+        Some(r) => guardar(r, &datos()?, &o.proyecto),
         None => Ok(()),
     };
     escribir(&o.landxml, &|| {
         let [dia, hora] = fecha::ahora();
-        p.landxml([&dia, &hora])
+        Ok(p.landxml([&dia, &hora]).into_bytes())
     })?;
-    escribir(&o.puntos, &|| p.csv_puntos())?;
-    escribir(&o.volumenes, &|| p.csv_volumenes())?;
+    escribir(&o.dxf, &|| p.dxf())?;
+    escribir(&o.puntos, &|| Ok(p.csv_puntos().into_bytes()))?;
+    escribir(&o.volumenes, &|| Ok(p.csv_volumenes().into_bytes()))?;
     let r = p.resultados();
     if o.json {
         serde_json::to_string_pretty(&r)
@@ -84,7 +88,7 @@ fn hacer(o: &Orden) -> Result<String, String> {
     }
 }
 
-fn guardar(ruta: &Path, texto: &str, proyecto: &Path) -> Result<(), String> {
+fn guardar(ruta: &Path, datos: &[u8], proyecto: &Path) -> Result<(), String> {
     // Un descuido al escribir la orden no puede borrar el trabajo.
     if ruta
         .canonicalize()
@@ -92,7 +96,7 @@ fn guardar(ruta: &Path, texto: &str, proyecto: &Path) -> Result<(), String> {
     {
         return Err("La salida no puede ser el mismo archivo del proyecto.".to_owned());
     }
-    std::fs::write(ruta, texto).map_err(|e| format!("No pude escribir {}: {e}", ruta.display()))
+    std::fs::write(ruta, datos).map_err(|e| format!("No pude escribir {}: {e}", ruta.display()))
 }
 
 fn resumen(r: &Resultados) -> String {

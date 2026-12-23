@@ -9,8 +9,12 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+anahi-coord = { path = "../anahi-coord" }
+anahi-crudos = { path = "../anahi-crudos" }
+anahi-dxf = { path = "../anahi-dxf" }
 anahi-formato = { path = "../anahi-formato" }
 anahi-geom = { path = "../anahi-geom" }
+anahi-nube = { path = "../anahi-nube" }
 anahi-proyecto = { path = "../anahi-proyecto" }
 eframe = { version = "=0.38.1", default-features = false, features = ["wgpu", "default_fonts", "wayland", "x11"] }
 egui_extras = { version = "=0.38.1", features = ["svg"] }

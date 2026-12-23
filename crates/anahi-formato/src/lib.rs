@@ -55,17 +55,3 @@ pub fn decodificar(datos: &[u8]) -> String {
         },
     }
 }
-
-/// Nombre del formato si el archivo trae mediciones crudas y no coordenadas.
-pub fn medicion_cruda(texto: &str) -> Option<&'static str> {
-    let inicio = texto.trim_start();
-    if inicio.starts_with("00NM") {
-        Some("SDR")
-    } else if inicio.starts_with("*11") || inicio.starts_with("11....") || inicio.starts_with("*41") {
-        Some("GSI")
-    } else if inicio.starts_with('<') && texto.contains("<JOBFile") {
-        Some("JobXML")
-    } else {
-        None
-    }
-}

@@ -2,12 +2,13 @@
 //! Importación de puntos: propone cómo leer el archivo y lo muestra antes de aceptarlo.
 
 use std::collections::HashMap;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anahi_formato::slm::Fuente;
+use anahi_formato::slm::{Fuente, Linea, Origen};
 use anahi_formato::texto::{self, Ajuste, Rol, Separador};
-use anahi_formato::{Lectura, decodificar, landxml, medicion_cruda};
+use anahi_formato::{Lectura, decodificar, landxml};
 use anahi_geom::{Atipico, Punto, Repetidos, atipicos, repetidos};
 use eframe::egui::{
     self, Align, Align2, Color32, ComboBox, Context, DragValue, Layout, Rect, RichText, ScrollArea, Sense, Stroke, Ui,
@@ -16,17 +17,12 @@ use eframe::egui::{
 use egui_extras::{Column, TableBuilder};
 
 use crate::estilo::{Tema, letra, media, num, semi};
+use crate::importar_dxf::Plano;
+use crate::importar_nube::Abierta;
 use crate::planta::mezcla;
+use anahi_proyecto::sistema;
 use anahi_proyecto::{Comparado, Proyecto, TOLERANCIA, local, origen_de};
 
-/// Solum todavía no transforma coordenadas: el sistema solo se anota.
-const SISTEMAS: [&str; 5] = [
-    "Sistema sin definir",
-    "UTM 20S",
-    "UTM 21S",
-    "UTM 22S",
-    "Coordenadas locales",
-];
 const REGLAS: [(Repetidos, &str); 5] = [
     (Repetidos::Promedio, "Promediar las cotas"),
     (Repetidos::Primero, "Usar el primero"),
@@ -43,19 +39,32 @@ pub enum Salida {
     Comparado(Comparado),
 }
 
+/// De qué clase es el archivo, con lo que se puede ajustar de cada una.
+enum De {
+    Texto,
+    LandXml,
+    Medicion,
+    Dxf(Box<Plano>),
+    Nube(Box<Abierta>),
+}
+
 pub struct Importar {
     /// En vez de un proyecto nuevo, da el levantamiento para comparar.
-    pub comparar: bool,
+    comparar: bool,
+    de: De,
     archivo: String,
     original: Vec<u8>,
     contenido: String,
-    /// Celdas crudas de cada línea, según el separador elegido. Vacío en un LandXML.
+    /// Celdas crudas de cada línea, según el separador elegido. Vacío si no es un texto.
     filas: Vec<Vec<String>>,
-    es_xml: bool,
     ajuste: Ajuste,
     automatico: Ajuste,
     orden_seguro: bool,
     lectura: Lectura,
+    /// Breaklines, contornos y huecos de un DXF.
+    lineas: Vec<Linea>,
+    /// Línea del archivo, o 0, y qué conviene revisar.
+    avisos: Vec<(usize, String)>,
     /// Qué falta para poder leer, o por qué no se pudo armar el terreno.
     problema: Option<String>,
     puntos: Vec<Punto>,
@@ -65,7 +74,9 @@ pub struct Importar {
     lugares_repetidos: usize,
     diferencia_repetidos: f64,
     regla: Repetidos,
-    sistema: usize,
+    /// Sistema del archivo, y a cuál se pasa.
+    sistema: String,
+    destino: Option<String>,
     perfiles: Vec<(String, Ajuste)>,
     perfil: Option<usize>,
     nombre_perfil: String,
@@ -75,8 +86,10 @@ pub fn elegir_archivo() -> Option<PathBuf> {
     rfd::FileDialog::new()
         .set_title("Importar puntos")
         .add_filter(
-            "Puntos (CSV, TXT, LandXML)",
-            &["csv", "txt", "xml", "asc", "pts", "xyz", "dat"],
+            "Levantamientos y dibujos",
+            &[
+                "csv", "txt", "xml", "asc", "pts", "xyz", "dat", "dxf", "las", "laz", "e57", "gsi", "sdr", "jxl", "raw",
+            ],
         )
         .add_filter("Todos los archivos", &["*"])
         .pick_file()
@@ -84,27 +97,56 @@ pub fn elegir_archivo() -> Option<PathBuf> {
 
 impl Importar {
     pub fn abrir(ruta: &Path) -> Result<Self, String> {
-        let datos = std::fs::read(ruta).map_err(|e| format!("No pude leer {}: {e}", ruta.display()))?;
-        let contenido = decodificar(&datos);
-        if let Some(formato) = medicion_cruda(&contenido) {
-            return Err(format!(
-                "El archivo trae mediciones crudas ({formato}): ángulos y distancias, sin coordenadas calculadas. \
-                 Por ahora exportá las coordenadas desde la estación en CSV, TXT o LandXML."
-            ));
+        let no_se_lee = |e: std::io::Error| format!("No pude leer {}: {e}", ruta.display());
+        // Una nube no se carga entera: puede pesar más que la memoria.
+        let mut firma = [0; 8];
+        let hay = std::fs::File::open(ruta)
+            .and_then(|mut a| a.read(&mut firma))
+            .map_err(no_se_lee)?;
+        let firma = &firma[..hay];
+        let es_nube = firma.starts_with(b"LASF") || firma == b"ASTM-E57";
+        if firma.starts_with(b"AC10") {
+            return Err(
+                "El archivo es un DWG, que es un formato cerrado. Guardalo como DXF y volvé a probar.".to_owned(),
+            );
         }
-        let es_xml = landxml::es_landxml(&contenido);
-        let d = texto::detectar(if es_xml { "" } else { &contenido });
+        let datos = if es_nube {
+            Vec::new()
+        } else {
+            std::fs::read(ruta).map_err(no_se_lee)?
+        };
+        let es_dxf = firma.starts_with(b"AutoCAD ") || ruta.extension().is_some_and(|e| e.eq_ignore_ascii_case("dxf"));
+        let contenido = if es_dxf { String::new() } else { decodificar(&datos) };
+        let de = if es_nube {
+            De::Nube(Box::new(Abierta::abrir(ruta)?))
+        } else if es_dxf {
+            De::Dxf(Box::new(Plano::abrir(&datos)?))
+        } else if anahi_crudos::reconocer(&contenido).is_some() {
+            De::Medicion
+        } else if landxml::es_landxml(&contenido) {
+            De::LandXml
+        } else {
+            De::Texto
+        };
+        let es_texto = matches!(de, De::Texto);
+        let d = texto::detectar(if es_texto { &contenido } else { "" });
+        let sistema = match &de {
+            De::Nube(n) => (n.ficha().epsg).and_then(|e| anahi_coord::Utm::desde_epsg(e.into()).ok()),
+            _ => None,
+        };
         let mut i = Self {
             comparar: false,
+            de,
             archivo: ruta
                 .file_name()
                 .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
             filas: Vec::new(),
-            es_xml,
             automatico: d.ajuste.clone(),
             ajuste: d.ajuste,
-            orden_seguro: d.orden_seguro || es_xml,
+            orden_seguro: d.orden_seguro || !es_texto,
             lectura: Lectura::default(),
+            lineas: Vec::new(),
+            avisos: Vec::new(),
             problema: None,
             puntos: Vec::new(),
             atipicos: Vec::new(),
@@ -113,21 +155,35 @@ impl Importar {
             lugares_repetidos: 0,
             diferencia_repetidos: 0.0,
             regla: Repetidos::Promedio,
-            sistema: 0,
+            sistema: sistema.map_or_else(|| sistema::SIN_DEFINIR.to_owned(), anahi_coord::Utm::nombre),
+            destino: None,
             perfiles: leer_perfiles(),
             perfil: None,
             nombre_perfil: String::new(),
             contenido,
             original: datos,
         };
-        if es_xml {
-            i.lectura = landxml::leer(&i.contenido)?;
-            i.revisar();
-        } else {
+        if es_texto {
             i.partir();
-            i.leer();
+        }
+        i.leer();
+        match i.problema.take() {
+            // En un texto se puede corregir cómo se lee; en los demás no hay nada que hacer.
+            Some(e) if !es_texto => return Err(e),
+            p => i.problema = p,
         }
         Ok(i)
+    }
+
+    /// Va a comparar con un terreno que está en ese sistema.
+    pub fn para_comparar(&mut self, sistema: &str) {
+        self.comparar = true;
+        if sistema::utm(sistema).is_some() {
+            self.destino = Some(sistema.to_owned());
+        }
+        if self.sistema == sistema::SIN_DEFINIR {
+            sistema.clone_into(&mut self.sistema);
+        }
     }
 
     fn partir(&mut self) {
@@ -139,7 +195,28 @@ impl Importar {
 
     fn leer(&mut self) {
         self.problema = None;
-        self.lectura = texto::leer(&self.contenido, &self.ajuste).unwrap_or_else(|e| {
+        self.avisos.clear();
+        self.lineas.clear();
+        let leida = match &self.de {
+            De::Texto => texto::leer(&self.contenido, &self.ajuste),
+            De::LandXml => landxml::leer(&self.contenido),
+            De::Medicion => anahi_crudos::leer(&self.contenido).map(|l| {
+                let c = anahi_crudos::calcular(&l, &anahi_crudos::Ajustes::default());
+                let texto = "Leer mediciones de la estación está en prueba: compará algunas coordenadas con las de tu \
+                             programa.";
+                self.avisos.push((0, texto.to_owned()));
+                self.avisos.extend(c.avisos);
+                c.lectura
+            }),
+            De::Dxf(p) => {
+                let t = p.traer();
+                (self.lineas, self.avisos) = (t.lineas, t.avisos);
+                Ok(t.lectura)
+            }
+            // Llegan cuando termina la lectura.
+            De::Nube(_) => return,
+        };
+        self.lectura = leida.unwrap_or_else(|e| {
             self.problema = Some(e);
             Lectura::default()
         });
@@ -176,11 +253,27 @@ impl Importar {
     }
 
     fn armar(&self) -> Result<Salida, String> {
+        let (mut puntos, mut lineas) = (self.lectura.puntos.clone(), self.lineas.clone());
+        let destino = self.destino.as_ref().filter(|d| **d != self.sistema);
+        let conversion = destino.and_then(|d| sistema::utm(&self.sistema).zip(sistema::utm(d)));
+        if let Some((de, a)) = conversion {
+            sistema::convertir(&mut puntos, &self.usar, &mut lineas, de, a)?;
+        }
         let fuente = Fuente {
             archivo: self.archivo.clone(),
-            original: self.original.clone(),
-            ajuste: (!self.es_xml).then(|| self.ajuste.clone()),
-            puntos: self.lectura.puntos.clone(),
+            original: match &self.de {
+                De::Nube(n) => n.descripcion(&self.archivo),
+                _ => self.original.clone(),
+            },
+            origen: match self.de {
+                De::Texto => Origen::Texto(self.ajuste.clone()),
+                De::LandXml => Origen::LandXml,
+                De::Medicion => Origen::Medicion,
+                De::Dxf(_) => Origen::Dxf,
+                De::Nube(_) => Origen::Nube,
+            },
+            sistema_original: conversion.is_some().then(|| self.sistema.clone()),
+            puntos,
             caras: self
                 .lectura
                 .superficie
@@ -195,11 +288,33 @@ impl Importar {
                 repetidos: self.regla,
             }));
         }
-        let p = Proyecto::importado(fuente, excluidos, self.regla, SISTEMAS[self.sistema])?;
+        let p = Proyecto::importado(
+            fuente,
+            excluidos,
+            lineas,
+            self.regla,
+            destino.filter(|_| conversion.is_some()).unwrap_or(&self.sistema),
+        )?;
         Ok(Salida::Listo(Box::new(p)))
     }
 
     pub fn mostrar(&mut self, ctx: &Context, t: &Tema) -> Salida {
+        if let De::Nube(n) = &mut self.de
+            && let Some(r) = n.recibir()
+        {
+            match r {
+                Ok(puntos) => {
+                    self.problema = None;
+                    self.avisos = n.avisos();
+                    self.lectura.puntos = puntos;
+                }
+                Err(e) => {
+                    self.problema = Some(e);
+                    self.lectura.puntos.clear();
+                }
+            }
+            self.revisar();
+        }
         let pantalla = ctx.content_rect().size();
         let tamano = vec2((pantalla.x - 90.0).min(1160.0), (pantalla.y - 100.0).min(700.0));
         let m = egui::Modal::new(egui::Id::unique("importar"))
@@ -251,7 +366,7 @@ impl Importar {
             ui.label(RichText::new(s).color(t.texto_2));
         };
         ui.horizontal(|ui| {
-            if !self.es_xml {
+            if matches!(self.de, De::Texto) {
                 rotulo(ui, "Perfil");
                 let actual = self
                     .perfil
@@ -300,13 +415,35 @@ impl Importar {
                 );
                 ui.add_space(8.0);
             }
-            rotulo(ui, "Coordenadas");
+        });
+        ui.horizontal(|ui| {
+            rotulo(ui, "Coordenadas del archivo");
             ComboBox::from_id_salt("sistema")
-                .width(150.0)
-                .selected_text(SISTEMAS[self.sistema])
+                .width(190.0)
+                .selected_text(&self.sistema)
                 .show_ui(ui, |ui| {
-                    for (i, s) in SISTEMAS.iter().enumerate() {
-                        ui.selectable_value(&mut self.sistema, i, *s);
+                    for s in sistema::lista() {
+                        ui.selectable_value(&mut self.sistema, s.clone(), s);
+                    }
+                });
+            if sistema::utm(&self.sistema).is_none() {
+                return;
+            }
+            ui.add_space(8.0);
+            if self.comparar {
+                if let Some(d) = self.destino.as_ref().filter(|d| **d != self.sistema) {
+                    rotulo(ui, &format!("Se pasan a {d}, que es el del proyecto."));
+                }
+                return;
+            }
+            rotulo(ui, "Convertir a");
+            ComboBox::from_id_salt("destino")
+                .width(190.0)
+                .selected_text(self.destino.as_deref().unwrap_or("No convertir"))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.destino, None, "No convertir");
+                    for s in sistema::lista().into_iter().filter(|s| sistema::utm(s).is_some()) {
+                        ui.selectable_value(&mut self.destino, Some(s.clone()), s);
                     }
                 });
         });
@@ -323,7 +460,17 @@ impl Importar {
 
     /// El archivo tal como está, con lo que Solum entiende de cada columna.
     fn vista_previa(&mut self, ui: &mut Ui, t: &Tema) {
-        if self.es_xml {
+        match &mut self.de {
+            De::Dxf(p) => {
+                if p.mostrar(ui, t) {
+                    self.leer();
+                }
+                return;
+            }
+            De::Nube(n) => return n.mostrar(ui, t),
+            _ => {}
+        }
+        if !matches!(self.de, De::Texto) {
             let puntos = &self.lectura.puntos;
             let titulos = ["Punto", "Norte", "Este", "Cota", "Código"];
             rejilla(ui, titulos.len(), |i, ui| {
@@ -483,6 +630,20 @@ impl Importar {
                 }
                 ui.add_space(8.0);
             }
+            if !self.avisos.is_empty() {
+                for (linea, a) in self.avisos.iter().take(LISTA) {
+                    if *linea == 0 {
+                        aviso(ui, t, a);
+                    } else {
+                        ui.label(RichText::new(format!("Línea {linea}: {a}")).color(t.texto_2));
+                    }
+                }
+                if self.avisos.len() > LISTA {
+                    let mas = self.avisos.len() - LISTA;
+                    ui.label(RichText::new(format!("Y {mas} más.")).color(t.texto_3));
+                }
+                ui.add_space(8.0);
+            }
             if let Some(s) = &self.lectura.superficie {
                 let n = |v: usize| num(v as f64, 0);
                 let mut texto = format!(
@@ -562,6 +723,7 @@ impl Importar {
         let mut salida = Salida::Sigue;
         ui.horizontal(|ui| {
             let n = self.usar.iter().filter(|u| **u).count();
+            let leyendo = matches!(&self.de, De::Nube(n) if n.leyendo());
             match &self.problema {
                 Some(p) => ui.label(RichText::new(p).color(t.corte)),
                 None => ui.label(RichText::new(format!("{} puntos para importar", num(n as f64, 0))).font(media(13.0))),
@@ -569,7 +731,7 @@ impl Importar {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let boton = egui::Button::new(RichText::new("Importar").font(media(13.0)).color(Color32::WHITE))
                     .fill(mezcla(t.acento, Color32::BLACK, if t.oscuro { 0.35 } else { 0.12 }));
-                if ui.add_enabled(n >= 3, boton).clicked() {
+                if ui.add_enabled(n >= 3 && !leyendo, boton).clicked() {
                     match self.armar() {
                         Ok(s) => salida = s,
                         Err(e) => self.problema = Some(e),
@@ -578,7 +740,7 @@ impl Importar {
                 if ui.button("Cancelar").clicked() {
                     salida = Salida::Cancelar;
                 }
-                if !self.es_xml {
+                if matches!(self.de, De::Texto) {
                     ui.add_space(16.0);
                     let nombre = self.nombre_perfil.trim().to_owned();
                     if ui
@@ -706,7 +868,7 @@ mod pruebas {
         for k in [100, 101] {
             i.usar[k] = false;
         }
-        i.comparar = true;
+        i.para_comparar("");
         assert!(matches!(i.armar(), Ok(Salida::Comparado(c)) if c.excluidos == [100, 101]));
         i.comparar = false;
         let Ok(Salida::Listo(p)) = i.armar() else { panic!() };
@@ -719,11 +881,28 @@ mod pruebas {
     }
 
     #[test]
-    fn una_medicion_cruda_se_explica() {
-        let e = abrir("cruda.gsi", "*110001+0000000000000001 21.324+0000000017920860\n")
-            .err()
-            .unwrap();
-        assert!(e.contains("GSI"));
+    fn convierte_al_sistema_elegido() {
+        let mut i = abrir("zona.csv", &plano("")).unwrap();
+        let [de, a] = ["WGS 84 / UTM 21S", "SIRGAS 2000 / UTM 20S"].map(str::to_owned);
+        (i.sistema, i.destino) = (de.clone(), Some(a.clone()));
+        let Ok(Salida::Listo(p)) = i.armar() else { panic!() };
+        assert_eq!(
+            (p.sistema.as_str(), p.fuente.sistema_original.as_ref()),
+            (a.as_str(), Some(&de))
+        );
+        assert!(p.fuente.puntos[0].este > 1.1e6, "{:?}", p.fuente.puntos[0]);
+        // Sin elegir destino queda como vino.
+        i.destino = None;
+        let Ok(Salida::Listo(p)) = i.armar() else { panic!() };
+        assert_eq!((p.sistema, p.fuente.puntos[0].este), (de, 561_800.0));
+        // Para comparar se pasa al del proyecto.
+        i.para_comparar(&a);
+        assert!(matches!(i.armar(), Ok(Salida::Comparado(c)) if c.fuente.puntos[0].este > 1.1e6));
+    }
+
+    #[test]
+    fn un_dwg_se_explica() {
+        assert!(abrir("plano.dwg", "AC1032....").err().unwrap().contains("DXF"));
     }
 
     #[test]

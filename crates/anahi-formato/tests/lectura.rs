@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used)]
 
 use anahi_formato::texto::{Ajuste, Rol, Separador, detectar, leer, numero, partir, perfil_a_linea, perfil_de_linea};
-use anahi_formato::{Lectura, PuntoLeido, decodificar, landxml, medicion_cruda};
+use anahi_formato::{Lectura, PuntoLeido, decodificar, landxml};
 
 /// Detecta, lee y comprueba que los dos primeros puntos sean siempre los mismos.
 fn comprobar(texto: &str, separador: Separador, decimal_coma: bool, orden_seguro: bool) -> Lectura {
@@ -205,16 +205,6 @@ fn landxml_en_metros() {
     assert!(landxml::leer(&t.replace("Metric", "Imperial")).is_err());
     assert!(landxml::leer("<LandXML></LandXML>").is_err());
     assert!(landxml::leer("<LandXML><CgPoint>1 2 3</X></LandXML>").is_err());
-}
-
-#[test]
-fn reconoce_mediciones_crudas() {
-    assert_eq!(
-        medicion_cruda("*110001+0000000000000001 21.324+0000000017920860"),
-        Some("GSI")
-    );
-    assert_eq!(medicion_cruda("00NMSDR33 V04-04.02"), Some("SDR"));
-    assert_eq!(medicion_cruda("1,7240112.250,435102.500,104.400"), None);
 }
 
 #[test]

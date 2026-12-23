@@ -10,6 +10,8 @@ mod estilo;
 mod iconos;
 mod iconos_nervi;
 mod importar;
+mod importar_dxf;
+mod importar_nube;
 mod planta;
 mod seccion;
 mod trazo;

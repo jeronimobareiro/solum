@@ -157,7 +157,7 @@ impl Ventana {
         if let Some(ruta) = o.comparar {
             v.abrir_puntos(&ruta);
             if let Some(i) = &mut v.importar {
-                i.comparar = true;
+                i.para_comparar(&v.p.sistema);
             }
         }
         Ok(v)
@@ -173,7 +173,7 @@ impl Ventana {
         if let Some(r) = importar::elegir_archivo() {
             self.abrir_puntos(&r);
             if let Some(i) = &mut self.importar {
-                i.comparar = true;
+                i.para_comparar(&self.p.sistema);
             }
         }
     }
@@ -809,7 +809,10 @@ impl Ventana {
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             Frame::new().inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
                 let boton = egui::Button::new("Importar puntos…").min_size(vec2(ui.available_width(), 30.0));
-                elegir = ui.add(boton).on_hover_text("CSV, TXT o LandXML").clicked();
+                elegir = ui
+                    .add(boton)
+                    .on_hover_text("CSV, TXT, LandXML, DXF, nubes LAS, LAZ y E57, y mediciones GSI, SDR y JobXML")
+                    .clicked();
             });
             let n = |v: usize| num(v as f64, 0);
             titulo_grupo(ui, t, "Terreno natural");

@@ -2822,8 +2822,12 @@ dependencies = [
 name = "solum-app"
 version = "0.0.0"
 dependencies = [
+ "anahi-coord",
+ "anahi-crudos",
+ "anahi-dxf",
  "anahi-formato",
  "anahi-geom",
+ "anahi-nube",
  "anahi-proyecto",
  "eframe",
  "egui_extras",

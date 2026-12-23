@@ -17,6 +17,7 @@ pub enum Accion {
 /// Lo que se puede exportar.
 #[derive(Clone, Copy)]
 pub enum Salidas {
+    Dxf,
     LandXml,
     Puntos,
     Volumenes,
@@ -24,11 +25,17 @@ pub enum Salidas {
 }
 
 impl Salidas {
-    pub const TODAS: [Self; 4] = [Self::LandXml, Self::Puntos, Self::Volumenes, Self::Json];
+    pub const TODAS: [Self; 5] = [Self::Dxf, Self::LandXml, Self::Puntos, Self::Volumenes, Self::Json];
 
     /// Nombre, explicación, extensión y agregado al nombre del archivo.
     fn ficha(self) -> [&'static str; 4] {
         match self {
+            Self::Dxf => [
+                "Plano en DXF…",
+                "Curvas, triángulos, plataformas, taludes, líneas y puntos, en capas separadas",
+                "dxf",
+                "",
+            ],
             Self::LandXml => [
                 "Superficies en LandXML…",
                 "Puntos, terreno natural y superficie final, para otros programas de topografía",
@@ -63,6 +70,7 @@ impl Salidas {
         // Excel solo reconoce los acentos de un CSV si empieza con la marca de UTF-8.
         let csv = |s: String| ("\u{feff}".to_owned() + &s).into_bytes();
         Ok(match self {
+            Self::Dxf => p.dxf()?,
             Self::LandXml => {
                 let [dia, hora] = fecha::ahora();
                 p.landxml([&dia, &hora]).into_bytes()
