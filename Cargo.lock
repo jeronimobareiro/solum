@@ -42,6 +42,14 @@ name = "anahi-coord"
 version = "0.0.0"
 
 [[package]]
+name = "anahi-crudos"
+version = "0.0.0"
+dependencies = [
+ "anahi-formato",
+ "quick-xml 0.43.0",
+]
+
+[[package]]
 name = "anahi-dxf"
 version = "0.0.0"
 dependencies = [

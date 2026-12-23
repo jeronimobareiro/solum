@@ -1,0 +1,13 @@
+[package]
+name = "anahi-crudos"
+description = "Mediciones crudas de estación total: GSI, SDR y JobXML"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anahi-formato = { path = "../anahi-formato" }
+quick-xml = "0.43.0"
