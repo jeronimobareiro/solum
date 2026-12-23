@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Vista en planta, dibujada con el pintor de egui.
 
+use std::collections::{HashMap, HashSet};
+
 use eframe::egui::{
     Align2, Color32, CornerRadius, Mesh, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, epaint, pos2,
     vec2,
 };
 
-use crate::datos::{Mapa, ORIGEN, Proyecto};
+use crate::datos::{Mapa, Proyecto};
 use crate::estilo::{Tema, con_signo, corto, letra, media, num, semi};
 
 pub struct Camara {
@@ -15,6 +17,8 @@ pub struct Camara {
     pub escala: f64,
     /// Todo el levantamiento a la vista, aunque cambie el tamaño del dibujo. Se apaga al mover.
     pub encuadrada: bool,
+    /// Se está arrastrando la plataforma y no la vista.
+    pub moviendo: bool,
 }
 
 impl Camara {
@@ -31,11 +35,12 @@ impl Camara {
     }
     pub fn acercar(&mut self, factor: f64) {
         self.encuadrada = false;
-        self.escala = (self.escala * factor).clamp(0.5, 400.0);
+        self.escala = (self.escala * factor).clamp(0.002, 400.0);
     }
 }
 
 /// Capas visibles.
+#[derive(Clone, Copy)]
 pub struct Mostrar {
     pub puntos: bool,
     pub triangulos: bool,
@@ -57,6 +62,8 @@ pub struct Eventos {
     pub raton: Option<[f64; 2]>,
     /// Terminó de marcarse una sección nueva.
     pub seccion_lista: bool,
+    /// Metros que se arrastró la plataforma elegida.
+    pub mover: Option<[f64; 2]>,
 }
 
 /// Lo que la planta resalta o dibuja encima de las capas.
@@ -74,12 +81,23 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, p: &Proyecto, cam: &mut Camara, ver: &Most
     let (r, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
     let mut ev = Eventos::default();
     if cam.encuadrada {
-        let e = crate::datos::EXTENSION;
-        cam.centro = Proyecto::centro();
+        let e = p.extension;
+        cam.centro = p.centro();
         // Entra todo el levantamiento, con lugar para las coordenadas del borde.
-        cam.escala = (f64::from(r.width() - 90.0) / e[0]).min(f64::from(r.height() - 50.0) / e[1]);
+        cam.escala = (f64::from(r.width() - 90.0) / e[0].max(1.0)).min(f64::from(r.height() - 50.0) / e[1].max(1.0));
     }
     let mut seccion = encima.seccion;
+    let f = &p.plataforma;
+    let cuerpo = |cam: &Camara| {
+        Rect::from_two_pos(
+            cam.a_pantalla(r, [f.centro[0] - f.largo / 2.0, f.centro[1] - f.ancho / 2.0]),
+            cam.a_pantalla(r, [f.centro[0] + f.largo / 2.0, f.centro[1] + f.ancho / 2.0]),
+        )
+    };
+    if resp.drag_started() {
+        let inicio = ui.input(|i| i.pointer.press_origin());
+        cam.moviendo = encima.plataforma && ver.plataforma && inicio.is_some_and(|m| cuerpo(cam).contains(m));
+    }
     if encima.trazando {
         ui.ctx().set_cursor_icon(eframe::egui::CursorIcon::Crosshair);
         if let (Some(s), Some(m)) = (seccion.as_deref_mut(), resp.interact_pointer_pos()) {
@@ -94,9 +112,14 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, p: &Proyecto, cam: &mut Camara, ver: &Most
         ev.seccion_lista = resp.drag_stopped();
     } else if resp.dragged() {
         let d = resp.drag_delta();
-        cam.encuadrada = false;
-        cam.centro[0] -= f64::from(d.x) / cam.escala;
-        cam.centro[1] += f64::from(d.y) / cam.escala;
+        let m = [f64::from(d.x) / cam.escala, -f64::from(d.y) / cam.escala];
+        if cam.moviendo {
+            ev.mover = Some(m);
+        } else {
+            cam.encuadrada = false;
+            cam.centro[0] -= m[0];
+            cam.centro[1] -= m[1];
+        }
     }
     if let Some(m) = resp.hover_pos() {
         let rueda = ui.input(|i| i.smooth_scroll_delta().y);
@@ -110,15 +133,11 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, p: &Proyecto, cam: &mut Camara, ver: &Most
     }
     let g = ui.painter_at(r);
     g.rect_filled(r, 0.0, t.panel);
-    rejilla(&g, r, t, cam);
+    rejilla(&g, r, t, cam, p.origen);
     let cam = &*cam;
     let xy = |q: [f64; 2]| cam.a_pantalla(r, q);
 
-    let f = &p.plataforma;
-    let cuerpo = Rect::from_two_pos(
-        xy([f.centro[0] - f.largo / 2.0, f.centro[1] - f.ancho / 2.0]),
-        xy([f.centro[0] + f.largo / 2.0, f.centro[1] + f.ancho / 2.0]),
-    );
+    let cuerpo = cuerpo(cam);
     // Rectángulos ya escritos: un rótulo nuevo que los toque no se dibuja.
     let mut ocupado = vec![
         Rect::from_min_max(pos2(r.left(), r.bottom() - 20.0), r.max),
@@ -141,6 +160,9 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, p: &Proyecto, cam: &mut Camara, ver: &Most
     if ver.triangulos {
         for c in &p.tin.caras {
             let v = c.map(|i| xy([p.tin.vertices[i].x, p.tin.vertices[i].y]));
+            if !Rect::from_points(&v).intersects(r) {
+                continue;
+            }
             g.add(Shape::closed_line(v.to_vec(), Stroke::new(0.6, t.borde_fuerte)));
         }
     }
@@ -183,7 +205,7 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, p: &Proyecto, cam: &mut Camara, ver: &Most
         let q = p.puntos[i];
         let c = xy([q.x, q.y]);
         g.circle_stroke(c, 6.0, Stroke::new(2.0, t.acento));
-        let texto = format!("{} · {}", i + 1, num(q.z, 3));
+        let texto = format!("{} · {}", p.fichas[i].nombre, num(q.z, 3));
         placa(&g, t, c + vec2(0.0, -17.0), &texto, t.acento_texto);
     }
     if let Some(s) = seccion {
@@ -229,6 +251,35 @@ fn puntos(g: &Painter, r: Rect, t: &Tema, p: &Proyecto, cam: &Camara, ocupado: &
         .map(|(i, q)| (i, cam.a_pantalla(r, [q.x, q.y])))
         .filter(|(_, c)| r.contains(*c))
         .collect();
+    // Con la vista llena de puntos las cotas no entran: alcanza un punto por lugar de la pantalla.
+    if en_vista.len() > 20_000 {
+        let lugares: HashSet<(i32, i32)> = en_vista
+            .iter()
+            .map(|(_, c)| ((c.x / 3.0) as i32, (c.y / 3.0) as i32))
+            .collect();
+        let mut malla = Mesh::default();
+        for (x, y) in lugares {
+            let c = pos2(x as f32 * 3.0 + 1.5, y as f32 * 3.0 + 1.5);
+            malla.add_colored_rect(Rect::from_center_size(c, vec2(1.0, 1.0)), t.deshabilitado);
+        }
+        g.add(Shape::mesh(malla));
+        return;
+    }
+    const CELDA: f32 = 40.0;
+    let celda = |c: Pos2| ((c.x / CELDA) as i32, (c.y / CELDA) as i32);
+    let mut vecinos: HashMap<(i32, i32), Vec<(usize, Pos2)>> = HashMap::new();
+    for (i, c) in &en_vista {
+        vecinos.entry(celda(*c)).or_default().push((*i, *c));
+    }
+    // ¿Hay otro punto debajo de ese rótulo?
+    let pisa = |zona: Rect, i: usize| {
+        let (a, b) = (celda(zona.min), celda(zona.max));
+        (a.0..=b.0)
+            .flat_map(|x| (a.1..=b.1).map(move |y| (x, y)))
+            .filter_map(|k| vecinos.get(&k))
+            .flatten()
+            .any(|(j, o)| *j != i && zona.contains(*o))
+    };
     for (i, c) in &en_vista {
         if con_cruz {
             g.line_segment([*c - vec2(2.5, 0.0), *c + vec2(2.5, 0.0)], s);
@@ -242,9 +293,7 @@ fn puntos(g: &Painter, r: Rect, t: &Tema, p: &Proyecto, cam: &Camara, ocupado: &
             vec2(36.0, if con_numero { 26.0 } else { 12.0 }),
         );
         let aire = if con_cruz { vec2(3.0, 3.0) } else { vec2(16.0, 12.0) };
-        if ocupado.iter().any(|o| o.intersects(zona.expand2(aire)))
-            || en_vista.iter().any(|(j, o)| j != i && zona.contains(*o))
-        {
+        if ocupado.iter().any(|o| o.intersects(zona.expand2(aire))) || pisa(zona, *i) {
             continue;
         }
         ocupado.push(zona);
@@ -252,7 +301,13 @@ fn puntos(g: &Painter, r: Rect, t: &Tema, p: &Proyecto, cam: &Camara, ocupado: &
         g.text(abajo, Align2::LEFT_CENTER, num(q.z, 2), letra(10.0), t.texto_2);
         if con_numero {
             let arriba = zona.left_top() + vec2(0.0, 6.0);
-            g.text(arriba, Align2::LEFT_CENTER, i + 1, letra(10.0), t.texto_3);
+            g.text(
+                arriba,
+                Align2::LEFT_CENTER,
+                &p.fichas[*i].nombre,
+                letra(10.0),
+                t.texto_3,
+            );
         }
     }
 }
@@ -408,7 +463,7 @@ fn paso_redondo(minimo: f64) -> f64 {
 }
 
 /// Cuadrícula UTM con sus coordenadas en el borde: Este abajo y Norte a la izquierda.
-fn rejilla(g: &Painter, r: Rect, t: &Tema, cam: &Camara) {
+fn rejilla(g: &Painter, r: Rect, t: &Tema, cam: &Camara, origen: [f64; 2]) {
     let paso = paso_redondo(95.0 / cam.escala);
     let (a, b) = (cam.a_mundo(r, r.left_bottom()), cam.a_mundo(r, r.right_top()));
     let s = Stroke::new(1.0, t.rejilla);
@@ -420,7 +475,7 @@ fn rejilla(g: &Painter, r: Rect, t: &Tema, cam: &Camara) {
         let px = cam.a_pantalla(r, [x, 0.0]).x;
         g.vline(px, r.y_range(), s);
         if px > r.left() + 90.0 {
-            texto(pos2(px + 3.0, r.bottom() - 9.0), Align2::LEFT_CENTER, ORIGEN[0] + x);
+            texto(pos2(px + 3.0, r.bottom() - 9.0), Align2::LEFT_CENTER, origen[0] + x);
         }
         x += paso;
     }
@@ -430,7 +485,7 @@ fn rejilla(g: &Painter, r: Rect, t: &Tema, cam: &Camara) {
         g.hline(r.x_range(), py, s);
         // El borde superior izquierdo es de los botones y el inferior, de los estes.
         if py > r.top() + 62.0 && py < r.bottom() - 20.0 {
-            texto(pos2(r.left() + 5.0, py - 7.0), Align2::LEFT_CENTER, ORIGEN[1] + y);
+            texto(pos2(r.left() + 5.0, py - 7.0), Align2::LEFT_CENTER, origen[1] + y);
         }
         y += paso;
     }

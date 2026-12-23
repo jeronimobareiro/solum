@@ -9,7 +9,7 @@ use std::sync::Arc;
 use eframe::egui::{Color32, PointerButton, Sense, Ui};
 use eframe::egui_wgpu::{self, wgpu};
 
-use crate::datos::{EXTENSION, Proyecto};
+use crate::datos::Proyecto;
 use crate::estilo::Tema;
 use crate::planta::mezcla;
 
@@ -25,13 +25,15 @@ pub struct Orbita {
     pub vertical: f32,
 }
 
-impl Default for Orbita {
-    fn default() -> Self {
+impl Orbita {
+    /// Vista inicial para un terreno de ese tamaño.
+    pub fn para(extension: [f64; 2]) -> Self {
+        let k = (extension[0].max(1.6 * extension[1]) / 150.0) as f32;
         Self {
             giro: -0.55,
             altura: 0.62,
-            distancia: 205.0,
-            blanco: [0.0, -5.0, -2.0],
+            distancia: 205.0 * k,
+            blanco: [0.0, -5.0 * k, -2.0 * k],
             vertical: 1.0,
         }
     }
@@ -54,8 +56,8 @@ impl Malla {
     /// Grilla de lado `paso`: el terreno natural o, con `diseno`, la superficie final con el corte y el
     /// relleno en su color.
     pub fn nueva(p: &Proyecto, t: &Tema, paso: f64, diseno: bool) -> Self {
-        let (e, c) = (Proyecto::esquina(), Proyecto::centro());
-        let (nx, ny) = ((EXTENSION[0] / paso) as usize, (EXTENSION[1] / paso) as usize);
+        let (e, c) = (p.esquina, p.centro());
+        let (nx, ny) = ((p.extension[0] / paso) as usize, (p.extension[1] / paso) as usize);
         let medio = f64::midpoint(p.cota_min, p.cota_max);
         let cota_final = |x, y, z| if diseno { p.plataforma.cota_final(x, y, z) } else { z };
         let nodo = |i: usize, j: usize| {
@@ -78,7 +80,7 @@ impl Malla {
                         continue;
                     };
                     let dz = (a.1 + b.1 + d.1) / 3.0;
-                    let rel = (((a.2 + b.2 + d.2) / 3.0 - p.cota_min) / (p.cota_max - p.cota_min)) as f32;
+                    let rel = (((a.2 + b.2 + d.2) / 3.0 - p.cota_min) / (p.cota_max - p.cota_min).max(0.01)) as f32;
                     let color = rgb(if dz < -1e-3 {
                         mezcla(t.terreno_alto, t.corte, 0.55)
                     } else if dz > 1e-3 {
@@ -107,7 +109,7 @@ impl Malla {
                         m.lineas.push([
                             (q[0] - c[0]) as f32,
                             (q[1] - c[1]) as f32,
-                            (c2.cota - medio) as f32 + 0.06,
+                            (c2.cota - medio) as f32 + 0.24 * paso as f32,
                             color[0],
                             color[1],
                             color[2],
@@ -303,7 +305,7 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, o: &mut Orbita, malla: &Arc<Malla>, versio
     }
     if resp.hovered() {
         let rueda = ui.input(|i| i.smooth_scroll_delta().y);
-        o.distancia = (o.distancia * (-rueda / 300.0).exp()).clamp(10.0, 900.0);
+        o.distancia = (o.distancia * (-rueda / 300.0).exp()).clamp(5.0, 50_000.0);
     }
     ui.painter().rect_filled(r, 0.0, t.fondo);
     let matriz = camara(o, r.width() / r.height().max(1.0));

@@ -1,0 +1,12 @@
+[package]
+name = "anahi-formato"
+description = "Lectura de archivos de Anahi, el núcleo de Solum"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+quick-xml = "0.43.0"

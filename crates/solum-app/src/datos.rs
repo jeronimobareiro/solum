@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Levantamiento de ejemplo, generado: no es un terreno real.
+//! El terreno abierto con su plataforma, y el levantamiento de ejemplo, que es generado.
 
-use anahi_geom::{Plataforma, Punto, Talud, Tin, Volumen};
+use anahi_geom::{Plataforma, Punto, Repetidos, Talud, Tin, Volumen, unificar};
 
-/// Origen local, múltiplo de 1.000 m: restarlo es exacto en f64.
-pub const ORIGEN: [f64; 2] = [435_000.0, 7_240_000.0];
 const ESQUINA: [f64; 2] = [102.0, 112.0];
-pub const EXTENSION: [f64; 2] = [150.0, 83.0];
+const EXTENSION: [f64; 2] = [150.0, 83.0];
+/// Dos puntos a menos de esto en planta son el mismo (ADR 2).
+pub const TOLERANCIA: f64 = 0.001;
 /// Equidistancias que se ofrecen, en metros.
-pub const EQUIDISTANCIAS: [f64; 4] = [0.25, 0.5, 1.0, 2.0];
+pub const EQUIDISTANCIAS: [f64; 7] = [0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0];
 /// Una curva de cada cinco es maestra, como en la cartografía topográfica.
 const CADA_MAESTRA: i64 = 5;
-/// Lado de celda del cálculo de volumen, en metros.
-pub const PASO_VOLUMEN: f64 = 0.25;
+/// Lado de celda más fino del cálculo de volumen y del mapa; crecen si la zona es grande.
+const PASO_VOLUMEN: f64 = 0.25;
 const PASO_MAPA: f64 = 0.5;
 
 pub struct Curva {
@@ -41,17 +41,48 @@ pub struct Muestra {
     pub fin: f64,
 }
 
-pub struct Proyecto {
+/// Nombre y código de un punto, como vinieron en el archivo.
+pub struct Ficha {
+    pub nombre: String,
+    pub codigo: String,
+}
+
+/// Lo que hace falta para armar un terreno.
+pub struct Levantamiento {
+    pub nombre: String,
+    pub sistema: String,
+    pub origen: [f64; 2],
     pub puntos: Vec<Punto>,
+    pub fichas: Vec<Ficha>,
+    pub breaklines: Vec<Vec<Punto>>,
+    pub repetidos: Repetidos,
+}
+
+pub struct Proyecto {
+    pub nombre: String,
+    pub sistema: String,
+    /// `true` si es el terreno inventado con que arranca la prueba.
+    pub ejemplo: bool,
+    /// Origen local, múltiplo de 1.000 m: restarlo es exacto en f64.
+    pub origen: [f64; 2],
+    pub esquina: [f64; 2],
+    pub extension: [f64; 2],
+    pub puntos: Vec<Punto>,
+    pub fichas: Vec<Ficha>,
     pub breaklines: Vec<Vec<Punto>>,
     pub tin: Tin,
+    /// Lado exterior máximo de un triángulo del borde.
+    pub lado_maximo: Option<f64>,
     pub curvas: Vec<Curva>,
     pub equidistancia: f64,
     pub cota_min: f64,
     pub cota_max: f64,
+    /// Un terreno recién importado todavía no tiene plataforma.
+    pub hay_plataforma: bool,
     pub plataforma: Plataforma,
     pub taludes: Vec<Talud>,
     pub volumen: Volumen,
+    pub paso_volumen: f64,
     pub mapa: Mapa,
     /// Cambia con cada recálculo, para que el visor sepa cuándo subir la malla.
     pub version: u64,
@@ -124,15 +155,26 @@ impl Proyecto {
             v
         })
         .collect();
-        let (tin, omitidas) = Tin::nuevo(&puntos, &breaklines).map_err(|e| e.to_string())?;
-        if omitidas > 0 {
-            return Err(format!("{omitidas} tramos de breakline se cruzan"));
-        }
-        let (cota_min, cota_max) = tin
-            .vertices
-            .iter()
-            .fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p.z), b.max(p.z)));
-        let plataforma = Plataforma {
+        let fichas = (1..=puntos.len())
+            .map(|i| Ficha {
+                nombre: i.to_string(),
+                codigo: "TN".to_owned(),
+            })
+            .collect();
+        let mut p = Self::nuevo(Levantamiento {
+            nombre: "Terreno de ejemplo".to_owned(),
+            sistema: "UTM 21S".to_owned(),
+            origen: [435_000.0, 7_240_000.0],
+            puntos,
+            fichas,
+            breaklines,
+            repetidos: Repetidos::Promedio,
+        })?;
+        p.ejemplo = true;
+        p.lado_maximo = None;
+        p.tin.limitar(None);
+        p.hay_plataforma = true;
+        p.plataforma = Plataforma {
             centro: [ESQUINA[0] + 78.0, ESQUINA[1] + 42.0],
             largo: 40.0,
             ancho: 26.0,
@@ -140,17 +182,65 @@ impl Proyecto {
             talud_corte: 1.0,
             talud_relleno: 1.5,
         };
+        p.trazar_curvas();
+        p.recalcular();
+        Ok(p)
+    }
+
+    /// Triangula un levantamiento y elige la equidistancia y el límite de lado según sus datos.
+    pub fn nuevo(l: Levantamiento) -> Result<Self, String> {
+        let unicos = unificar(&l.puntos, TOLERANCIA, l.repetidos);
+        if unicos.len() < 3 {
+            return Err("Hacen falta al menos tres puntos en lugares distintos.".to_owned());
+        }
+        let (mut tin, omitidas) = Tin::nuevo(&unicos, &l.breaklines).map_err(|e| e.to_string())?;
+        if omitidas > 0 {
+            return Err(format!("{omitidas} tramos de breakline se cruzan"));
+        }
+        if tin.caras.is_empty() {
+            return Err("Todos los puntos están sobre una misma recta: no forman una superficie.".to_owned());
+        }
+        let lado = lado_propuesto(&tin);
+        tin.limitar(Some(lado));
+        let caja = |eje: fn(&Punto) -> f64| {
+            tin.vertices
+                .iter()
+                .map(eje)
+                .fold((f64::MAX, f64::MIN), |(a, b), v| (a.min(v), b.max(v)))
+        };
+        let ((x0, x1), (y0, y1), (cota_min, cota_max)) = (caja(|p| p.x), caja(|p| p.y), caja(|p| p.z));
+        let equidistancia = EQUIDISTANCIAS
+            .into_iter()
+            .find(|e| (cota_max - cota_min) / e <= 30.0)
+            .unwrap_or(10.0);
         let mut p = Self {
-            puntos,
-            breaklines,
+            nombre: l.nombre,
+            sistema: l.sistema,
+            ejemplo: false,
+            origen: l.origen,
+            esquina: [x0, y0],
+            extension: [x1 - x0, y1 - y0],
+            puntos: l.puntos,
+            fichas: l.fichas,
+            breaklines: l.breaklines,
             tin,
+            lado_maximo: Some(lado),
             curvas: Vec::new(),
-            equidistancia: 0.5,
+            equidistancia,
             cota_min,
             cota_max,
-            plataforma,
+            hay_plataforma: false,
+            plataforma: Plataforma {
+                centro: [f64::midpoint(x0, x1), f64::midpoint(y0, y1)],
+                largo: 40.0,
+                ancho: 26.0,
+                cota: cota_min,
+                talud_corte: 1.0,
+                talud_relleno: 1.5,
+            },
             taludes: Vec::new(),
             volumen: Volumen::default(),
+            paso_volumen: PASO_VOLUMEN,
             mapa: Mapa::default(),
             version: 0,
         };
@@ -174,40 +264,80 @@ impl Proyecto {
         self.version += 1;
     }
 
+    /// Pone una plataforma a nivel del terreno, en `cerca` si ahí hay terreno.
+    pub fn agregar_plataforma(&mut self, cerca: [f64; 2]) {
+        let [a, b, d] = self.tin.caras[self.tin.caras.len() / 2].map(|i| self.tin.vertices[i]);
+        let en_cara = [(a.x + b.x + d.x) / 3.0, (a.y + b.y + d.y) / 3.0];
+        let (centro, z) = [cerca, self.centro(), en_cara]
+            .into_iter()
+            .find_map(|c| self.tin.cota(c[0], c[1]).map(|z| (c, z)))
+            .unwrap_or((en_cara, a.z));
+        let lado = |maximo: f64| {
+            let l = maximo.min(0.3 * self.extension[0].min(self.extension[1]));
+            (l * 2.0).round().max(2.0) / 2.0
+        };
+        self.plataforma = Plataforma {
+            centro,
+            largo: lado(40.0),
+            ancho: lado(26.0),
+            cota: (z * 20.0).round() / 20.0,
+            talud_corte: 1.0,
+            talud_relleno: 1.5,
+        };
+        self.hay_plataforma = true;
+        self.recalcular();
+    }
+
+    /// Cambia el límite de lado del borde y rehace lo que depende de la superficie.
+    pub fn limitar(&mut self) {
+        self.tin.limitar(self.lado_maximo);
+        self.trazar_curvas();
+        self.recalcular();
+    }
+
     pub fn recalcular(&mut self) {
+        self.version += 1;
+        if !self.hay_plataforma {
+            self.taludes.clear();
+            self.volumen = Volumen::default();
+            self.mapa = Mapa::default();
+            return;
+        }
         let terreno = |x, y| self.tin.cota(x, y);
         let f = self.plataforma;
         self.taludes = f.taludes(terreno, 1.0);
         // La grilla llega hasta el pie más lejano; si un talud no cierra, hasta donde haya terreno.
+        let todo = self.extension[0].max(self.extension[1]);
         let margen = self
             .taludes
             .iter()
-            .map(|s| s.pie.map_or(EXTENSION[0], |p| f.distancia(p[0], p[1])))
+            .map(|s| s.pie.map_or(todo, |p| f.distancia(p[0], p[1])))
             .fold(0.0, f64::max)
             + 1.0;
-        self.volumen = f.volumen(terreno, margen, PASO_VOLUMEN);
-        self.mapa = self.mapa(margen);
-        self.version += 1;
+        let area = (f.largo + 2.0 * margen) * (f.ancho + 2.0 * margen);
+        self.paso_volumen = paso_para(area, PASO_VOLUMEN, 1.0e6);
+        self.volumen = f.volumen(terreno, margen, self.paso_volumen);
+        self.mapa = self.mapa(margen, paso_para(area, PASO_MAPA, 4.0e4));
     }
 
-    fn mapa(&self, margen: f64) -> Mapa {
+    fn mapa(&self, margen: f64, paso: f64) -> Mapa {
         let f = &self.plataforma;
         let esquina = [
-            (f.centro[0] - f.largo / 2.0 - margen).max(ESQUINA[0]),
-            (f.centro[1] - f.ancho / 2.0 - margen).max(ESQUINA[1]),
+            (f.centro[0] - f.largo / 2.0 - margen).max(self.esquina[0]),
+            (f.centro[1] - f.ancho / 2.0 - margen).max(self.esquina[1]),
         ];
         let otra = [
-            (f.centro[0] + f.largo / 2.0 + margen).min(ESQUINA[0] + EXTENSION[0]),
-            (f.centro[1] + f.ancho / 2.0 + margen).min(ESQUINA[1] + EXTENSION[1]),
+            (f.centro[0] + f.largo / 2.0 + margen).min(self.esquina[0] + self.extension[0]),
+            (f.centro[1] + f.ancho / 2.0 + margen).min(self.esquina[1] + self.extension[1]),
         ];
-        let n = |k: usize| ((otra[k] - esquina[k]) / PASO_MAPA) as usize + 1;
+        let n = |k: usize| ((otra[k] - esquina[k]) / paso) as usize + 1;
         let (columnas, filas) = (n(0), n(1));
         let mut tope: f64 = 0.0;
         let mut dz = Vec::with_capacity(columnas * filas);
         for j in 0..filas {
             for i in 0..columnas {
                 let v = self
-                    .cotas(esquina[0] + i as f64 * PASO_MAPA, esquina[1] + j as f64 * PASO_MAPA)
+                    .cotas(esquina[0] + i as f64 * paso, esquina[1] + j as f64 * paso)
                     .map(|(z, fin)| fin - z);
                 tope = tope.max(v.unwrap_or(0.0).abs());
                 dz.push(v);
@@ -215,7 +345,7 @@ impl Proyecto {
         }
         Mapa {
             esquina,
-            paso: PASO_MAPA,
+            paso,
             columnas,
             dz,
             tope: ((tope * 2.0).ceil() / 2.0).max(0.5),
@@ -224,7 +354,14 @@ impl Proyecto {
 
     /// Cota del terreno y de la superficie final.
     pub fn cotas(&self, x: f64, y: f64) -> Option<(f64, f64)> {
-        self.tin.cota(x, y).map(|z| (z, self.plataforma.cota_final(x, y, z)))
+        self.tin.cota(x, y).map(|z| {
+            let fin = if self.hay_plataforma {
+                self.plataforma.cota_final(x, y, z)
+            } else {
+                z
+            };
+            (z, fin)
+        })
     }
 
     /// Sección recta entre dos puntos. Fuera del levantamiento no hay muestra.
@@ -244,20 +381,38 @@ impl Proyecto {
             .collect()
     }
 
-    /// Sección inicial: de oeste a este por el centro de la plataforma.
+    /// Sección inicial: de oeste a este por el centro de la plataforma o del terreno.
     pub fn seccion_inicial(&self) -> [[f64; 2]; 2] {
         let f = &self.plataforma;
-        let m = f.largo / 2.0 + 20.0;
+        let m = if self.hay_plataforma {
+            f.largo / 2.0 + 20.0
+        } else {
+            self.extension[0] / 2.0
+        };
         [[f.centro[0] - m, f.centro[1]], [f.centro[0] + m, f.centro[1]]]
     }
 
-    pub fn centro() -> [f64; 2] {
-        [ESQUINA[0] + EXTENSION[0] / 2.0, ESQUINA[1] + EXTENSION[1] / 2.0]
+    pub fn centro(&self) -> [f64; 2] {
+        [
+            self.esquina[0] + self.extension[0] / 2.0,
+            self.esquina[1] + self.extension[1] / 2.0,
+        ]
     }
+}
 
-    pub fn esquina() -> [f64; 2] {
-        ESQUINA
+/// Cuatro lados típicos, redondeados a 5 m: deja pasar los huecos normales y corta los
+/// entrantes del borde.
+pub fn lado_propuesto(tin: &Tin) -> f64 {
+    (4.0 * tin.lado_mediano() / 5.0).ceil().max(1.0) * 5.0
+}
+
+/// Lado de celda: el más fino que no pase de `maximo` celdas, creciendo de a dobles.
+pub fn paso_para(area: f64, fino: f64, maximo: f64) -> f64 {
+    let mut paso = fino;
+    while area / (paso * paso) > maximo {
+        paso *= 2.0;
     }
+    paso
 }
 
 #[cfg(test)]
@@ -307,5 +462,52 @@ mod pruebas {
         assert!((m[m.len() - 1].d - 80.0).abs() < 1e-9);
         assert!((m[0].fin - m[0].terreno).abs() < 1e-9);
         assert!((m[m.len() / 2].fin - 109.5).abs() < 1e-9);
+    }
+
+    fn levantamiento(puntos: Vec<Punto>) -> Levantamiento {
+        Levantamiento {
+            nombre: "prueba".to_owned(),
+            sistema: String::new(),
+            origen: [0.0; 2],
+            fichas: Vec::new(),
+            puntos,
+            breaklines: Vec::new(),
+            repetidos: Repetidos::Promedio,
+        }
+    }
+
+    #[test]
+    fn puntos_que_no_forman_superficie_dan_un_mensaje() {
+        let p = |x: f64, y: f64| Punto { x, y, z: 1.0 };
+        for v in [
+            vec![],
+            vec![p(0.0, 0.0), p(0.0, 0.0), p(1.0, 0.0)],
+            vec![p(0.0, 0.0), p(1.0, 1.0), p(2.0, 2.0)],
+        ] {
+            assert!(Proyecto::nuevo(levantamiento(v)).is_err());
+        }
+    }
+
+    #[test]
+    fn plataforma_nueva_en_un_terreno_plano_no_mueve_tierra() {
+        let v = (0..400).map(|k| Punto {
+            x: f64::from(k % 20) * 10.0,
+            y: f64::from(k / 20) * 10.0,
+            z: 50.0,
+        });
+        let mut p = Proyecto::nuevo(levantamiento(v.collect())).unwrap();
+        assert_eq!(p.volumen, Volumen::default());
+        p.agregar_plataforma([1.0e6, 0.0]);
+        assert!(p.volumen.corte + p.volumen.relleno < 1e-9);
+        p.plataforma.cota = 49.0;
+        p.recalcular();
+        // Prismoide de excavación con ingletes: 1 m de hondo y taludes 1:1.
+        let (a, b) = (p.plataforma.largo, p.plataforma.ancho);
+        let exacto = a * b + (a + b) + 4.0 / 3.0;
+        assert!(
+            (p.volumen.corte / exacto - 1.0).abs() < 2e-3,
+            "{} {exacto}",
+            p.volumen.corte
+        );
     }
 }

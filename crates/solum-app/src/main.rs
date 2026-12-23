@@ -9,6 +9,7 @@ mod datos;
 mod estilo;
 mod iconos;
 mod iconos_nervi;
+mod importar;
 mod planta;
 mod seccion;
 mod ventana;
@@ -24,6 +25,7 @@ pub struct Opciones {
     pub etapa: usize,
     pub malla: Option<f64>,
     pub medir: Option<u32>,
+    pub importar: Option<std::path::PathBuf>,
 }
 
 fn opciones() -> Opciones {
@@ -41,6 +43,7 @@ fn opciones() -> Opciones {
                     .unwrap_or(0)
             }
             "--malla" => o.malla = v.parse().ok().filter(|p: &f64| *p >= 0.05),
+            "--importar" => o.importar = Some(v.into()),
             "--medir" => o.medir = v.parse().ok(),
             _ => eprintln!("opción desconocida: {a}"),
         }

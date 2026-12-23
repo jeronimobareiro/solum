@@ -9,6 +9,8 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+anahi-formato = { path = "../anahi-formato" }
 anahi-geom = { path = "../anahi-geom" }
 eframe = { version = "=0.38.1", default-features = false, features = ["wgpu", "default_fonts", "wayland", "x11"] }
 egui_extras = { version = "=0.38.1", features = ["svg"] }
+rfd = "0.18.0"

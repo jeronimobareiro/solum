@@ -1,0 +1,706 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Importación de puntos: propone cómo leer el archivo y lo muestra antes de aceptarlo.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use anahi_formato::texto::{self, Ajuste, Rol, Separador};
+use anahi_formato::{Lectura, decodificar, landxml, medicion_cruda};
+use anahi_geom::{Atipico, Punto, Repetidos, atipicos, repetidos};
+use eframe::egui::{
+    self, Align, Align2, Color32, ComboBox, Context, DragValue, Layout, Rect, RichText, ScrollArea, Sense, Stroke, Ui,
+    pos2, vec2,
+};
+use egui_extras::{Column, TableBuilder};
+
+use crate::datos::{Ficha, Levantamiento, Proyecto, TOLERANCIA};
+use crate::estilo::{Tema, letra, media, num, semi};
+use crate::planta::mezcla;
+
+/// Solum todavía no transforma coordenadas: el sistema solo se anota.
+const SISTEMAS: [&str; 5] = [
+    "Sistema sin definir",
+    "UTM 20S",
+    "UTM 21S",
+    "UTM 22S",
+    "Coordenadas locales",
+];
+const REGLAS: [(Repetidos, &str); 5] = [
+    (Repetidos::Promedio, "Promediar las cotas"),
+    (Repetidos::Primero, "Usar el primero"),
+    (Repetidos::Ultimo, "Usar el último"),
+    (Repetidos::Minima, "Usar la cota más baja"),
+    (Repetidos::Maxima, "Usar la cota más alta"),
+];
+
+pub enum Salida {
+    Sigue,
+    Cancelar,
+    Listo(Box<Proyecto>),
+}
+
+pub struct Importar {
+    archivo: String,
+    contenido: String,
+    /// Celdas crudas de cada línea, según el separador elegido. Vacío en un LandXML.
+    filas: Vec<Vec<String>>,
+    es_xml: bool,
+    ajuste: Ajuste,
+    automatico: Ajuste,
+    orden_seguro: bool,
+    lectura: Lectura,
+    /// Qué falta para poder leer, o por qué no se pudo armar el terreno.
+    problema: Option<String>,
+    origen: [f64; 2],
+    puntos: Vec<Punto>,
+    atipicos: Vec<(usize, Atipico)>,
+    usar: Vec<bool>,
+    errores: HashMap<usize, String>,
+    lugares_repetidos: usize,
+    diferencia_repetidos: f64,
+    regla: Repetidos,
+    sistema: usize,
+    perfiles: Vec<(String, Ajuste)>,
+    perfil: Option<usize>,
+    nombre_perfil: String,
+}
+
+pub fn elegir_archivo() -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .set_title("Importar puntos")
+        .add_filter(
+            "Puntos (CSV, TXT, LandXML)",
+            &["csv", "txt", "xml", "asc", "pts", "xyz", "dat"],
+        )
+        .add_filter("Todos los archivos", &["*"])
+        .pick_file()
+}
+
+impl Importar {
+    pub fn abrir(ruta: &Path) -> Result<Self, String> {
+        let datos = std::fs::read(ruta).map_err(|e| format!("No pude leer {}: {e}", ruta.display()))?;
+        let contenido = decodificar(&datos);
+        if let Some(formato) = medicion_cruda(&contenido) {
+            return Err(format!(
+                "El archivo trae mediciones crudas ({formato}): ángulos y distancias, sin coordenadas calculadas. \
+                 Por ahora exportá las coordenadas desde la estación en CSV, TXT o LandXML."
+            ));
+        }
+        let es_xml = landxml::es_landxml(&contenido);
+        let d = texto::detectar(if es_xml { "" } else { &contenido });
+        let mut i = Self {
+            archivo: ruta
+                .file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+            filas: Vec::new(),
+            es_xml,
+            automatico: d.ajuste.clone(),
+            ajuste: d.ajuste,
+            orden_seguro: d.orden_seguro || es_xml,
+            lectura: Lectura::default(),
+            problema: None,
+            origen: [0.0; 2],
+            puntos: Vec::new(),
+            atipicos: Vec::new(),
+            usar: Vec::new(),
+            errores: HashMap::new(),
+            lugares_repetidos: 0,
+            diferencia_repetidos: 0.0,
+            regla: Repetidos::Promedio,
+            sistema: 0,
+            perfiles: leer_perfiles(),
+            perfil: None,
+            nombre_perfil: String::new(),
+            contenido,
+        };
+        if es_xml {
+            i.lectura = landxml::leer(&i.contenido)?;
+            i.revisar();
+        } else {
+            i.partir();
+            i.leer();
+        }
+        Ok(i)
+    }
+
+    fn partir(&mut self) {
+        let s = self.ajuste.separador;
+        self.filas = self.contenido.lines().map(|l| texto::partir(l, s)).collect();
+        let ancho = self.filas.iter().take(500).map(Vec::len).max().unwrap_or(0);
+        self.ajuste.columnas.resize(ancho, Rol::Ignorar);
+    }
+
+    fn leer(&mut self) {
+        self.problema = None;
+        self.lectura = texto::leer(&self.contenido, &self.ajuste).unwrap_or_else(|e| {
+            self.problema = Some(e);
+            Lectura::default()
+        });
+        self.revisar();
+    }
+
+    /// Pasa a coordenadas locales y busca lo que conviene mirar antes de aceptar.
+    fn revisar(&mut self) {
+        let l = &self.lectura;
+        // La mediana y no el mínimo: un punto en 0,0 no puede arrastrar el origen.
+        let origen = |eje: fn(&anahi_formato::PuntoLeido) -> f64| {
+            let mut v: Vec<f64> = l.puntos.iter().map(eje).collect();
+            v.sort_by(f64::total_cmp);
+            (v.get(v.len() / 2).copied().unwrap_or(0.0) / 1000.0).floor() * 1000.0
+        };
+        self.origen = [origen(|p| p.este), origen(|p| p.norte)];
+        self.puntos = l
+            .puntos
+            .iter()
+            .map(|p| Punto {
+                x: p.este - self.origen[0],
+                y: p.norte - self.origen[1],
+                z: p.cota,
+            })
+            .collect();
+        self.errores = l.errores.iter().cloned().collect();
+        self.usar = vec![true; self.puntos.len()];
+        self.atipicos = atipicos(&self.puntos);
+        let grupos = repetidos(&self.puntos, TOLERANCIA);
+        self.lugares_repetidos = grupos.len();
+        self.diferencia_repetidos = grupos
+            .iter()
+            .map(|g| {
+                let (a, b) = g.iter().fold((f64::MAX, f64::MIN), |(a, b), i| {
+                    (a.min(self.puntos[*i].z), b.max(self.puntos[*i].z))
+                });
+                b - a
+            })
+            .fold(0.0, f64::max);
+    }
+
+    fn armar(&self) -> Result<Proyecto, String> {
+        let elegidos = || (0..self.puntos.len()).filter(|i| self.usar[*i]);
+        Proyecto::nuevo(Levantamiento {
+            nombre: self.archivo.clone(),
+            sistema: SISTEMAS[self.sistema].to_owned(),
+            origen: self.origen,
+            puntos: elegidos().map(|i| self.puntos[i]).collect(),
+            fichas: elegidos()
+                .map(|i| Ficha {
+                    nombre: self.lectura.puntos[i].nombre.clone(),
+                    codigo: self.lectura.puntos[i].codigo.clone(),
+                })
+                .collect(),
+            breaklines: Vec::new(),
+            repetidos: self.regla,
+        })
+    }
+
+    pub fn mostrar(&mut self, ctx: &Context, t: &Tema) -> Salida {
+        let pantalla = ctx.content_rect().size();
+        let tamano = vec2((pantalla.x - 90.0).min(1160.0), (pantalla.y - 100.0).min(700.0));
+        let m = egui::Modal::new(egui::Id::unique("importar"))
+            .frame(egui::Frame::popup(&ctx.global_style()).inner_margin(18))
+            .show(ctx, |ui| {
+                ui.set_min_size(tamano);
+                ui.set_max_size(tamano);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Importar puntos").font(semi(15.0)));
+                    ui.label(RichText::new(&self.archivo).color(t.texto_2));
+                });
+                ui.add_space(4.0);
+                self.opciones(ui, t);
+                ui.add_space(6.0);
+                let alto = ui.available_height() - 46.0;
+                let ancho_mapa = 350.0;
+                ui.allocate_ui_with_layout(vec2(tamano.x, alto), Layout::left_to_right(Align::Min), |ui| {
+                    let tabla = vec2(tamano.x - ancho_mapa - 16.0, alto);
+                    ui.allocate_ui_with_layout(tabla, Layout::top_down(Align::Min), |ui| {
+                        ui.set_min_size(tabla);
+                        self.vista_previa(ui, t);
+                    });
+                    ui.add_space(8.0);
+                    ui.allocate_ui_with_layout(vec2(ancho_mapa, alto), Layout::top_down(Align::Min), |ui| {
+                        self.mapa(ui, t);
+                        ui.add_space(6.0);
+                        self.revision(ui, t);
+                    });
+                });
+                ui.add_space(8.0);
+                self.pie(ui, t)
+            });
+        if m.should_close() && matches!(m.inner, Salida::Sigue) {
+            return Salida::Cancelar;
+        }
+        m.inner
+    }
+
+    fn opciones(&mut self, ui: &mut Ui, t: &Tema) {
+        let antes = self.ajuste.clone();
+        let rotulo = |ui: &mut Ui, s: &str| {
+            ui.label(RichText::new(s).color(t.texto_2));
+        };
+        ui.horizontal(|ui| {
+            if !self.es_xml {
+                rotulo(ui, "Perfil");
+                let actual = self
+                    .perfil
+                    .map_or("Automático", |i| self.perfiles[i].0.as_str())
+                    .to_owned();
+                ComboBox::from_id_salt("perfil")
+                    .width(130.0)
+                    .selected_text(actual)
+                    .show_ui(ui, |ui| {
+                        if ui.selectable_label(self.perfil.is_none(), "Automático").clicked() {
+                            self.perfil = None;
+                            self.ajuste = self.automatico.clone();
+                        }
+                        for (i, (nombre, a)) in self.perfiles.iter().enumerate() {
+                            if ui.selectable_label(self.perfil == Some(i), nombre).clicked() {
+                                self.perfil = Some(i);
+                                self.ajuste = a.clone();
+                            }
+                        }
+                    });
+                ui.add_space(8.0);
+                rotulo(ui, "Separador");
+                ComboBox::from_id_salt("separador")
+                    .width(110.0)
+                    .selected_text(self.ajuste.separador.nombre())
+                    .show_ui(ui, |ui| {
+                        for s in Separador::TODOS {
+                            ui.selectable_value(&mut self.ajuste.separador, s, s.nombre());
+                        }
+                    });
+                ui.add_space(8.0);
+                rotulo(ui, "Decimal");
+                ComboBox::from_id_salt("decimal")
+                    .width(76.0)
+                    .selected_text(if self.ajuste.decimal_coma { "Coma" } else { "Punto" })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.ajuste.decimal_coma, false, "Punto");
+                        ui.selectable_value(&mut self.ajuste.decimal_coma, true, "Coma");
+                    });
+                ui.add_space(8.0);
+                rotulo(ui, "Líneas de encabezado");
+                ui.add(
+                    DragValue::new(&mut self.ajuste.encabezado)
+                        .range(0..=self.filas.len())
+                        .speed(0.05),
+                );
+                ui.add_space(8.0);
+            }
+            rotulo(ui, "Coordenadas");
+            ComboBox::from_id_salt("sistema")
+                .width(150.0)
+                .selected_text(SISTEMAS[self.sistema])
+                .show_ui(ui, |ui| {
+                    for (i, s) in SISTEMAS.iter().enumerate() {
+                        ui.selectable_value(&mut self.sistema, i, *s);
+                    }
+                });
+        });
+        if self.ajuste != antes {
+            if self.ajuste.separador != antes.separador {
+                self.partir();
+            }
+            self.ajuste
+                .columnas
+                .resize(antes.columnas.len().max(self.ajuste.columnas.len()), Rol::Ignorar);
+            self.leer();
+        }
+    }
+
+    /// El archivo tal como está, con lo que Solum entiende de cada columna.
+    fn vista_previa(&mut self, ui: &mut Ui, t: &Tema) {
+        if self.es_xml {
+            let puntos = &self.lectura.puntos;
+            let titulos = ["Punto", "Norte", "Este", "Cota", "Código"];
+            rejilla(ui, titulos.len(), |i, ui| {
+                ui.label(RichText::new(titulos[i]).font(media(12.0)).color(t.texto_3));
+            })
+            .body(|b| {
+                b.rows(22.0, puntos.len(), |mut f| {
+                    let p = &puntos[f.index()];
+                    for c in [&p.nombre, &num(p.norte, 3), &num(p.este, 3), &num(p.cota, 3), &p.codigo] {
+                        f.col(|ui| {
+                            ui.label(c);
+                        });
+                    }
+                });
+            });
+            return;
+        }
+        let mut cambio = None;
+        let columnas = self.ajuste.columnas.clone();
+        let (filas, errores, encabezado) = (&self.filas, &self.errores, self.ajuste.encabezado);
+        ScrollArea::horizontal().auto_shrink(false).show(ui, |ui| {
+            rejilla(ui, columnas.len() + 1, |i, ui| {
+                if i == 0 {
+                    ui.label(RichText::new("Línea").font(media(12.0)).color(t.texto_3));
+                    return;
+                }
+                let mut rol = columnas[i - 1];
+                ComboBox::from_id_salt(("columna", i))
+                    .width(ui.available_width() - 6.0)
+                    .selected_text(RichText::new(rol.nombre()).color(if rol == Rol::Ignorar {
+                        t.texto_3
+                    } else {
+                        t.acento_texto
+                    }))
+                    .show_ui(ui, |ui| {
+                        for r in Rol::TODOS {
+                            if ui.selectable_value(&mut rol, r, r.nombre()).changed() {
+                                cambio = Some((i - 1, r));
+                            }
+                        }
+                    });
+            })
+            .body(|b| {
+                b.rows(22.0, filas.len(), |mut f| {
+                    let i = f.index();
+                    let error = errores.get(&(i + 1));
+                    let color = if error.is_some() {
+                        t.corte
+                    } else if i < encabezado {
+                        t.texto_3
+                    } else {
+                        t.texto
+                    };
+                    f.col(|ui| {
+                        ui.label(RichText::new((i + 1).to_string()).color(t.texto_3));
+                    });
+                    for k in 0..columnas.len() {
+                        f.col(|ui| {
+                            let r = ui.label(RichText::new(filas[i].get(k).map_or("", |c| c)).color(color));
+                            if let Some(e) = error {
+                                r.on_hover_text(e);
+                            }
+                        });
+                    }
+                });
+            });
+        });
+        if let Some((k, r)) = cambio {
+            // Cada dato sale de una sola columna: la que lo tenía queda libre.
+            for c in &mut self.ajuste.columnas {
+                if *c == r {
+                    *c = Rol::Ignorar;
+                }
+            }
+            self.ajuste.columnas[k] = r;
+            self.orden_seguro = true;
+            self.leer();
+        }
+    }
+
+    /// Los puntos en planta: un Norte y un Este cambiados se notan enseguida.
+    fn mapa(&self, ui: &mut Ui, t: &Tema) {
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 230.0), Sense::hover());
+        let g = ui.painter_at(r);
+        g.rect(r, 6.0, t.fondo, Stroke::new(1.0, t.borde), egui::StrokeKind::Inside);
+        let lejos = |i: usize| self.atipicos.iter().any(|(j, a)| *j == i && *a == Atipico::Lejos);
+        let cerca: Vec<usize> = if self.atipicos.iter().any(|(_, a)| *a == Atipico::Lejos) {
+            (0..self.puntos.len()).filter(|i| !lejos(*i)).collect()
+        } else {
+            (0..self.puntos.len()).collect()
+        };
+        if cerca.is_empty() {
+            let texto = "Sin puntos para mostrar";
+            g.text(r.center(), Align2::CENTER_CENTER, texto, letra(12.0), t.texto_3);
+            return;
+        }
+        let caja = |eje: fn(&Punto) -> f64| {
+            cerca
+                .iter()
+                .map(|i| eje(&self.puntos[*i]))
+                .fold((f64::MAX, f64::MIN), |(a, b), v| (a.min(v), b.max(v)))
+        };
+        let ((x0, x1), (y0, y1)) = (caja(|p| p.x), caja(|p| p.y));
+        let util = Rect::from_min_max(r.min + vec2(14.0, 14.0), r.max - vec2(14.0, 30.0));
+        let k = (f64::from(util.width()) / (x1 - x0).max(0.1)).min(f64::from(util.height()) / (y1 - y0).max(0.1));
+        let (cx, cy) = (f64::midpoint(x0, x1), f64::midpoint(y0, y1));
+        let en = |p: &Punto| {
+            pos2(
+                util.center().x + ((p.x - cx) * k) as f32,
+                util.center().y - ((p.y - cy) * k) as f32,
+            )
+        };
+        // Con cientos de miles de puntos alcanza una muestra.
+        let salto = cerca.len().div_ceil(6000);
+        for k in 0..cerca.len() / salto {
+            // Salteado y no parejo: una grilla muestreada parejo dibuja franjas que no existen.
+            let i = cerca[k * salto + k * 7919 % salto];
+            g.circle_filled(en(&self.puntos[i]), 1.3, t.texto_2);
+        }
+        for (i, a) in &self.atipicos {
+            if *a != Atipico::Lejos {
+                let color = if self.usar[*i] { t.corte } else { t.texto_3 };
+                g.circle_stroke(en(&self.puntos[*i]), 5.0, Stroke::new(1.6, color));
+            }
+        }
+        let abajo = r.left_bottom() + vec2(12.0, -14.0);
+        let texto = format!("Este-oeste {} m · Norte-sur {} m", num(x1 - x0, 0), num(y1 - y0, 0));
+        g.text(abajo, Align2::LEFT_CENTER, texto, letra(11.0), t.texto_2);
+        g.text(
+            r.right_top() + vec2(-14.0, 14.0),
+            Align2::CENTER_CENTER,
+            "N ↑",
+            semi(11.0),
+            t.texto_2,
+        );
+    }
+
+    fn revision(&mut self, ui: &mut Ui, t: &Tema) {
+        const LISTA: usize = 200;
+        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if !self.orden_seguro && !self.puntos.is_empty() {
+                aviso(
+                    ui,
+                    t,
+                    "El archivo no dice cuál columna es Norte y cuál es Este. Compará el mapa con tu terreno.",
+                );
+                if ui.button("Intercambiar Norte y Este").clicked() {
+                    for c in &mut self.ajuste.columnas {
+                        *c = match *c {
+                            Rol::Norte => Rol::Este,
+                            Rol::Este => Rol::Norte,
+                            c => c,
+                        };
+                    }
+                    self.leer();
+                }
+                ui.add_space(8.0);
+            }
+            if !self.atipicos.is_empty() {
+                let n = self.atipicos.len();
+                let titulo = if n == 1 {
+                    "1 punto llama la atención".to_owned()
+                } else {
+                    format!("{n} puntos llaman la atención")
+                };
+                aviso(ui, t, &format!("{titulo}. Destildá los que no quieras usar."));
+                for (i, a) in self.atipicos.iter().take(LISTA) {
+                    let p = &self.lectura.puntos[*i];
+                    let que = match a {
+                        Atipico::Lejos => "muy lejos del resto".to_owned(),
+                        Atipico::Cota(d) if *d > 0.0 => format!("{} m sobre sus vecinos", num(*d, 2)),
+                        Atipico::Cota(d) => format!("{} m bajo sus vecinos", num(-d, 2)),
+                    };
+                    let texto = format!("Punto {} · cota {} · {que}", p.nombre, num(p.cota, 2));
+                    ui.checkbox(&mut self.usar[*i], texto);
+                }
+                ui.add_space(8.0);
+            }
+            if self.lugares_repetidos > 0 {
+                let texto = format!(
+                    "Puntos repetidos en {} {}, con hasta {} m de diferencia de cota.",
+                    self.lugares_repetidos,
+                    if self.lugares_repetidos == 1 {
+                        "lugar"
+                    } else {
+                        "lugares"
+                    },
+                    num(self.diferencia_repetidos, 3)
+                );
+                aviso(ui, t, &texto);
+                let nombre = REGLAS.iter().find(|(r, _)| *r == self.regla).map_or("", |(_, n)| n);
+                ComboBox::from_id_salt("regla")
+                    .width(200.0)
+                    .selected_text(nombre)
+                    .show_ui(ui, |ui| {
+                        for (r, n) in REGLAS {
+                            ui.selectable_value(&mut self.regla, r, n);
+                        }
+                    });
+                ui.add_space(8.0);
+            }
+            let malas = &self.lectura.errores;
+            if !malas.is_empty() {
+                let n = malas.len();
+                let titulo = if n == 1 {
+                    "1 fila no se pudo leer".to_owned()
+                } else {
+                    format!("{n} filas no se pudieron leer")
+                };
+                aviso(ui, t, &format!("{titulo}:"));
+                for (linea, e) in malas.iter().take(LISTA) {
+                    ui.label(RichText::new(format!("Línea {linea}: {e}")).color(t.texto_2));
+                }
+                if n > LISTA {
+                    ui.label(RichText::new(format!("Y {} más.", n - LISTA)).color(t.texto_3));
+                }
+            }
+        });
+    }
+
+    fn pie(&mut self, ui: &mut Ui, t: &Tema) -> Salida {
+        let mut salida = Salida::Sigue;
+        ui.horizontal(|ui| {
+            let n = self.usar.iter().filter(|u| **u).count();
+            match &self.problema {
+                Some(p) => ui.label(RichText::new(p).color(t.corte)),
+                None => ui.label(RichText::new(format!("{} puntos para importar", num(n as f64, 0))).font(media(13.0))),
+            };
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let boton = egui::Button::new(RichText::new("Importar").font(media(13.0)).color(Color32::WHITE))
+                    .fill(mezcla(t.acento, Color32::BLACK, if t.oscuro { 0.35 } else { 0.12 }));
+                if ui.add_enabled(n >= 3, boton).clicked() {
+                    match self.armar() {
+                        Ok(p) => salida = Salida::Listo(Box::new(p)),
+                        Err(e) => self.problema = Some(e),
+                    }
+                }
+                if ui.button("Cancelar").clicked() {
+                    salida = Salida::Cancelar;
+                }
+                if !self.es_xml {
+                    ui.add_space(16.0);
+                    let nombre = self.nombre_perfil.trim().to_owned();
+                    if ui
+                        .add_enabled(!nombre.is_empty(), egui::Button::new("Guardar perfil"))
+                        .clicked()
+                    {
+                        self.guardar_perfil(nombre);
+                    }
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.nombre_perfil)
+                            .hint_text("Nombre del equipo")
+                            .desired_width(150.0),
+                    );
+                }
+            });
+        });
+        salida
+    }
+
+    fn guardar_perfil(&mut self, nombre: String) {
+        let i = self
+            .perfiles
+            .iter()
+            .position(|(n, _)| *n == nombre)
+            .unwrap_or(self.perfiles.len());
+        if i == self.perfiles.len() {
+            self.perfiles.push((nombre, self.ajuste.clone()));
+        } else {
+            self.perfiles[i].1 = self.ajuste.clone();
+        }
+        self.perfil = Some(i);
+        self.nombre_perfil.clear();
+        if let Err(e) = escribir_perfiles(&self.perfiles) {
+            self.problema = Some(format!("No pude guardar el perfil: {e}"));
+        }
+    }
+}
+
+fn aviso(ui: &mut Ui, t: &Tema, texto: &str) {
+    ui.label(RichText::new(texto).font(media(12.5)).color(t.texto));
+}
+
+fn rejilla<'a>(ui: &'a mut Ui, columnas: usize, mut titulo: impl FnMut(usize, &mut Ui)) -> egui_extras::Table<'a> {
+    let ancho = ((ui.available_width() - 80.0) / (columnas.max(2) - 1) as f32 - 8.0).max(112.0);
+    let mut tb = TableBuilder::new(ui)
+        .striped(true)
+        .cell_layout(Layout::left_to_right(Align::Center))
+        .min_scrolled_height(0.0)
+        .auto_shrink(false);
+    for i in 0..columnas {
+        tb = tb.column(Column::exact(if i == 0 { 62.0 } else { ancho }).clip(true));
+    }
+    tb.header(32.0, |mut h| {
+        for i in 0..columnas {
+            h.col(|ui| titulo(i, ui));
+        }
+    })
+}
+
+/// Archivo de perfiles en la carpeta de configuración de cada sistema.
+fn ruta_perfiles() -> Option<PathBuf> {
+    let de = |v: &str| std::env::var_os(v).filter(|s| !s.is_empty()).map(PathBuf::from);
+    let base = if cfg!(windows) {
+        de("APPDATA")
+    } else if cfg!(target_os = "macos") {
+        de("HOME").map(|h| h.join("Library/Application Support"))
+    } else {
+        de("XDG_CONFIG_HOME").or_else(|| de("HOME").map(|h| h.join(".config")))
+    };
+    base.map(|b| b.join("solum").join("perfiles.txt"))
+}
+
+fn leer_perfiles() -> Vec<(String, Ajuste)> {
+    ruta_perfiles()
+        .and_then(|r| std::fs::read_to_string(r).ok())
+        .map(|s| s.lines().filter_map(texto::perfil_de_linea).collect())
+        .unwrap_or_default()
+}
+
+fn escribir_perfiles(p: &[(String, Ajuste)]) -> std::io::Result<()> {
+    let ruta = ruta_perfiles().ok_or_else(|| std::io::Error::other("no encontré la carpeta de configuración"))?;
+    if let Some(c) = ruta.parent() {
+        std::fs::create_dir_all(c)?;
+    }
+    let s: String = p.iter().map(|(n, a)| texto::perfil_a_linea(n, a) + "\n").collect();
+    std::fs::write(ruta, s)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod pruebas {
+    use super::*;
+
+    fn abrir(nombre: &str, texto: &str) -> Result<Importar, String> {
+        let ruta = std::env::temp_dir().join(format!("solum-{}-{nombre}", std::process::id()));
+        std::fs::write(&ruta, texto).unwrap();
+        let i = Importar::abrir(&ruta);
+        std::fs::remove_file(&ruta).unwrap();
+        i
+    }
+
+    /// Plano inclinado de 10 × 10 puntos cada 10 m, en UTM, con lo que se agregue al final.
+    fn plano(extra: &str) -> String {
+        let fila = |k: u32| {
+            let (x, y) = (k % 10 * 10, k / 10 * 10);
+            format!(
+                "{},{},{},{:.2},TN\n",
+                k + 1,
+                7_201_350 + y,
+                561_800 + x,
+                100.0 + f64::from(x) * 0.05
+            )
+        };
+        (0..100).map(fila).collect::<String>() + extra
+    }
+
+    #[test]
+    fn del_archivo_al_terreno() {
+        // Un punto con la cota mal tipeada, otro en 0,0 y uno repetido a 10 cm más de cota.
+        let extra = "101,7201355,561805,1002.5,X\n102,0,0,0,X\n103,7201350,561800,100.10,BASE\n";
+        let mut i = abrir("plano.csv", &plano(extra)).unwrap();
+        assert_eq!(i.atipicos.iter().map(|(k, _)| *k).collect::<Vec<_>>(), [100, 101]);
+        assert_eq!(i.lugares_repetidos, 1);
+        assert!((i.diferencia_repetidos - 0.1).abs() < 1e-9);
+        for k in [100, 101] {
+            i.usar[k] = false;
+        }
+        let p = i.armar().unwrap();
+        assert_eq!((p.puntos.len(), p.tin.vertices.len()), (101, 100));
+        assert_eq!(p.origen, [561_000.0, 7_201_000.0]);
+        assert!((p.tin.area() - 8100.0).abs() < 1e-6);
+        assert!((p.tin.cota(845.0, 395.0).unwrap() - 102.25).abs() < 1e-9);
+        assert!((p.tin.cota(800.0, 350.0).unwrap() - 100.05).abs() < 1e-9);
+        assert_eq!(p.fichas[100].codigo, "BASE");
+    }
+
+    #[test]
+    fn una_medicion_cruda_se_explica() {
+        let e = abrir("cruda.gsi", "*110001+0000000000000001 21.324+0000000017920860\n")
+            .err()
+            .unwrap();
+        assert!(e.contains("GSI"));
+    }
+
+    #[test]
+    fn un_archivo_sin_puntos_no_se_puede_importar() {
+        for t in ["", "hola\n", "1,2\n3,4\n"] {
+            let i = abrir("vacio.txt", t).unwrap();
+            assert!(i.puntos.is_empty() && i.problema.is_some());
+        }
+    }
+}
