@@ -1,0 +1,9 @@
+[package]
+name = "anahi-coord"
+description = "Conversión de coordenadas UTM de Anahi, el núcleo de Solum"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
