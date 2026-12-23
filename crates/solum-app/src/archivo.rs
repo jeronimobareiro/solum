@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 
+use crate::estilo::{NORMAL, SEMI};
 use anahi_proyecto::historial::Historial;
 use anahi_proyecto::{Estado, Proyecto, fecha};
 
@@ -17,6 +18,7 @@ pub enum Accion {
 /// Lo que se puede exportar.
 #[derive(Clone, Copy)]
 pub enum Salidas {
+    Memoria,
     Dxf,
     LandXml,
     Puntos,
@@ -25,11 +27,24 @@ pub enum Salidas {
 }
 
 impl Salidas {
-    pub const TODAS: [Self; 5] = [Self::Dxf, Self::LandXml, Self::Puntos, Self::Volumenes, Self::Json];
+    pub const TODAS: [Self; 6] = [
+        Self::Memoria,
+        Self::Dxf,
+        Self::LandXml,
+        Self::Puntos,
+        Self::Volumenes,
+        Self::Json,
+    ];
 
     /// Nombre, explicación, extensión y agregado al nombre del archivo.
     fn ficha(self) -> [&'static str; 4] {
         match self {
+            Self::Memoria => [
+                "Memoria en PDF…",
+                "Bases del cálculo, volúmenes y planos a escala, para entregar",
+                "pdf",
+                " memoria",
+            ],
             Self::Dxf => [
                 "Plano en DXF…",
                 "Curvas, triángulos, plataformas, taludes, líneas y puntos, en capas separadas",
@@ -70,6 +85,10 @@ impl Salidas {
         // Excel solo reconoce los acentos de un CSV si empieza con la marca de UTF-8.
         let csv = |s: String| ("\u{feff}".to_owned() + &s).into_bytes();
         Ok(match self {
+            Self::Memoria => {
+                let letras = anahi_memoria::Letras::nuevas(NORMAL, SEMI)?;
+                anahi_memoria::escribir(&p.memoria(fecha::local()), &letras)?
+            }
             Self::Dxf => p.dxf()?,
             Self::LandXml => {
                 let [dia, hora] = fecha::ahora();
@@ -174,6 +193,7 @@ mod pruebas {
             factores: Default::default(),
             comparado: None,
             sistema: String::new(),
+            caratula: Default::default(),
         }
     }
 

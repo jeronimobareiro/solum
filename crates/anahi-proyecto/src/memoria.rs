@@ -1,0 +1,607 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! La memoria del proyecto. Todos los números salen de [`Resultados`](crate::salidas::Resultados).
+
+use anahi_formato::slm::Clase as Linea;
+use anahi_geom::Tin;
+use anahi_memoria::{
+    Bloque, Capitulo, Celda, Clase, Dato, Excluida, Factor, Fecha, Mapa, Memoria, Planta, Rotulo, Tabla, Trazo,
+};
+
+use crate::numeros::{corto, num};
+use crate::salidas::{Movimiento, Resultados};
+use crate::sistema::utm;
+use crate::{Curva, Proyecto};
+
+/// Celdas del lado más largo del mapa de corte y relleno: alcanza para media hoja impresa.
+const CELDAS: f64 = 260.0;
+/// Puntos excluidos que se nombran uno por uno.
+const NOMBRADOS: usize = 200;
+
+fn dato(nombre: &str, valor: impl Into<Celda>, unidad: &str) -> Dato {
+    Dato {
+        nombre: nombre.to_owned(),
+        valor: valor.into(),
+        unidad: unidad.to_owned(),
+    }
+}
+
+fn numero(nombre: &str, v: f64, decimales: usize, unidad: &str) -> Dato {
+    dato(nombre, Celda::Numero(v, decimales), unidad)
+}
+
+fn columnas<const N: usize>(c: [&str; N]) -> Vec<String> {
+    c.map(str::to_owned).into()
+}
+
+impl Proyecto {
+    /// Arma la memoria completa. Para el PDF, [`anahi_memoria::escribir`].
+    pub fn memoria(&mut self, fecha: Fecha) -> Memoria {
+        let r = self.resultados();
+        let c = self.caratula.clone();
+        let tierra = !r.plataformas.is_empty() || r.comparacion.is_some();
+        let mut capitulos = vec![self.del_terreno(&r)];
+        if !r.plataformas.is_empty() {
+            capitulos.push(plataformas(&r));
+            capitulos.push(self.de_volumenes(&r));
+        }
+        if let Some(c) = self.de_comparacion(&r) {
+            capitulos.push(c);
+        }
+        if c.con_puntos {
+            capitulos.push(self.lista_de_puntos());
+        }
+        let mut avisos = r.avisos.clone();
+        if self.ejemplo {
+            avisos.insert(
+                0,
+                "El terreno es generado y no real: sirve solo para probar el programa.".to_owned(),
+            );
+        }
+        avisos.extend(self.cruces.iter().map(|x| {
+            format!(
+                "Dos breaklines se cruzan en N {}, E {} con {} m de diferencia de cota. Se usó el promedio.",
+                num(self.origen[1] + x.lugar[1], 2),
+                num(self.origen[0] + x.lugar[0], 2),
+                num(x.diferencia, 2)
+            )
+        }));
+        if utm(&r.sistema).is_none() {
+            avisos.push(
+                "El sistema de coordenadas no está definido como UTM: las coordenadas no ubican la obra en el mundo."
+                    .to_owned(),
+            );
+        }
+        let datos = [
+            ("Ubicación", &c.ubicacion),
+            ("Comitente", &c.comitente),
+            ("Profesional", &c.profesional),
+        ];
+        Memoria {
+            titulo: if tierra {
+                "Memoria de movimiento de tierras"
+            } else {
+                "Memoria del terreno"
+            }
+            .to_owned(),
+            proyecto: if c.obra.trim().is_empty() {
+                r.proyecto.clone()
+            } else {
+                c.obra.clone()
+            },
+            datos: (datos.iter())
+                .filter(|(_, v)| !v.trim().is_empty())
+                .map(|(n, v)| ((*n).to_owned(), v.trim().to_owned()))
+                .collect(),
+            fecha,
+            sistema: match utm(&r.sistema) {
+                // Un proyecto viejo dice la zona y no el datum.
+                Some(_) if r.sistema.starts_with("UTM ") => format!("{} (datum sin indicar)", r.sistema),
+                Some(u) => format!("{} (EPSG:{})", u.nombre(), u.epsg()),
+                None => r.sistema.clone(),
+            },
+            generador: format!("Solum {}", r.version_solum),
+            responsabilidad: "Hecha con Solum, software libre en desarrollo. Los resultados tienen que ser revisados \
+                              por un profesional habilitado, que es quien firma y responde por el cálculo."
+                .to_owned(),
+            parametros: parametros(&r),
+            factores: (!r.plataformas.is_empty())
+                .then(|| Factor {
+                    material: "Suelo".to_owned(),
+                    esponjamiento: Some(r.parametros.esponjamiento),
+                    compactacion: Some(r.parametros.compactacion),
+                })
+                .into_iter()
+                .collect(),
+            excluidas: excluidos(&r),
+            avisos,
+            capitulos,
+        }
+    }
+
+    fn del_terreno(&self, r: &Resultados) -> Capitulo {
+        let t = r.terreno;
+        let mut trazos = self.curvas_en_planta(&self.curvas);
+        let rotulos = rotulos(&self.curvas, self.origen);
+        for (l, v) in self.lineas.iter().zip(&self.trazos) {
+            let clase = match l.clase {
+                Linea::Breakline => Clase::Breakline,
+                Linea::Contorno => Clase::Contorno,
+                Linea::Hueco => Clase::Hueco,
+            };
+            trazos.push(self.trazo(clase, v.iter().map(|(_, p)| [p.x, p.y]), l.clase != Linea::Breakline));
+        }
+        trazos.extend(self.plataformas_en_planta());
+        if !self.excluidos.is_empty() {
+            let lugares = self.excluidos.iter().map(|i| [self.puntos[*i].x, self.puntos[*i].y]);
+            // Un punto en 0,0 achicaría el dibujo hasta perderlo.
+            let [x, y] = self.esquina;
+            let cerca = lugares
+                .filter(|p| (x..=x + self.extension[0]).contains(&p[0]) && (y..=y + self.extension[1]).contains(&p[1]));
+            trazos.push(self.trazo(Clase::PuntoExcluido, cerca, false));
+        }
+        trazos.retain(|t| !t.puntos.is_empty());
+        Capitulo {
+            titulo: "Terreno".to_owned(),
+            bloques: vec![
+                Bloque::Datos(vec![
+                    numero("Puntos en uso", self.en_uso() as f64, 0, ""),
+                    numero("Triángulos", t.triangulos as f64, 0, ""),
+                    numero("Área en planta", t.area, 1, "m²"),
+                    numero("Área real", t.area_real, 1, "m²"),
+                    numero("Cota mínima", t.cota_minima, 3, "m"),
+                    numero("Cota máxima", t.cota_maxima, 3, "m"),
+                    numero("Pendiente media", t.pendiente_media * 100.0, 1, "%"),
+                    numero("Pendiente máxima", t.pendiente_maxima * 100.0, 1, "%"),
+                ]),
+                Bloque::Planta(Planta {
+                    titulo: format!("Terreno natural, curvas cada {} m", corto(r.parametros.equidistancia)),
+                    mapa: None,
+                    trazos,
+                    rotulos,
+                }),
+            ],
+        }
+    }
+
+    fn de_volumenes(&self, r: &Resultados) -> Capitulo {
+        let fila = |nombre: &str, cota: Celda, area: f64, m: Movimiento| {
+            let mut v = vec![Celda::from(nombre), cota, Celda::Numero(area, 1)];
+            v.extend([m.corte, m.relleno, m.corte_suelto, m.corte_para_relleno, m.neto].map(|n| Celda::Numero(n, 1)));
+            v
+        };
+        let mut bloques =
+            vec![
+            Bloque::Parrafo(
+                "Volúmenes en banco entre el terreno natural y la superficie final, taludes incluidos. Se calculan \
+                 triángulo contra triángulo, sin grilla. Sobra o falta es el corte menos el corte que pide el \
+                 relleno: positivo si sobra tierra."
+                    .to_owned(),
+            ),
+            Bloque::Tabla(Tabla {
+                titulo: "Corte y relleno, en m³".to_owned(),
+                columnas: columnas([
+                    "Plataforma",
+                    "Cota (m)",
+                    "Área (m²)",
+                    "Corte",
+                    "Relleno",
+                    "Corte suelto",
+                    "Corte para relleno",
+                    "Sobra o falta",
+                ]),
+                filas: (r.plataformas.iter())
+                    .map(|f| fila(&f.nombre, Celda::Numero(f.cota, 3), f.area, f.volumen))
+                    .collect(),
+                total: Some(fila("Total", "".into(), r.plataformas.iter().map(|f| f.area).sum(), r.total)),
+                nota: String::new(),
+            }),
+        ];
+        if let Some(c) = r.control {
+            bloques.push(Bloque::Subtitulo("Control independiente".to_owned()));
+            bloques.push(Bloque::Tabla(Tabla {
+                titulo: format!("Total por una grilla de {} m de lado", corto(c.celda)),
+                columnas: columnas(["Cálculo", "Corte (m³)", "Relleno (m³)"]),
+                filas: vec![
+                    vec![
+                        "Por triángulos".into(),
+                        Celda::Numero(r.total.corte, 1),
+                        Celda::Numero(r.total.relleno, 1),
+                    ],
+                    vec![
+                        "Por grilla".into(),
+                        Celda::Numero(c.corte, 1),
+                        Celda::Numero(c.relleno, 1),
+                    ],
+                ],
+                total: None,
+                nota: "La grilla no comparte el método con el cálculo: sirve para descubrir un error grueso."
+                    .to_owned(),
+            }));
+        }
+        let mut trazos = self.plataformas_en_planta();
+        for ([a, b], corte) in &self.pies {
+            let clase = if *corte { Clase::PieCorte } else { Clase::PieRelleno };
+            trazos.push(self.trazo(clase, [*a, *b], false));
+        }
+        let mapa = self.mapa(self.movido, self.alturas, |p, x, y| {
+            p.cotas_de(x, y, false).map(|(z, fin)| fin - z)
+        });
+        bloques.push(Bloque::Planta(Planta {
+            titulo: "Corte y relleno".to_owned(),
+            mapa,
+            trazos,
+            rotulos: (self.plataformas.iter())
+                .map(|o| {
+                    let c = self.dentro_de(&o.forma.vertices);
+                    Rotulo {
+                        clase: Clase::Plataforma,
+                        en: [self.origen[0] + c[0], self.origen[1] + c[1]],
+                        texto: format!("{} · {}", o.nombre, num(o.forma.cota, 2)).into(),
+                        giro: 0.0,
+                    }
+                })
+                .collect(),
+        }));
+        Capitulo {
+            titulo: "Volúmenes".to_owned(),
+            bloques,
+        }
+    }
+
+    fn de_comparacion(&self, r: &Resultados) -> Option<Capitulo> {
+        let (c, d) = (r.comparacion.as_ref()?, self.comparacion.as_ref()?);
+        let caja = [
+            self.esquina[0],
+            self.esquina[1],
+            self.esquina[0] + self.extension[0],
+            self.esquina[1] + self.extension[1],
+        ];
+        Some(Capitulo {
+            titulo: "Movido entre levantamientos".to_owned(),
+            bloques: vec![
+                Bloque::Parrafo(format!(
+                    "Diferencia entre {} y {}, en la zona que cubren los dos.",
+                    r.fuente.archivo, c.archivo
+                )),
+                Bloque::Datos(vec![
+                    numero("Área común", c.area_comun, 1, "m²"),
+                    numero("Corte", c.corte, 1, "m³"),
+                    numero("Relleno", c.relleno, 1, "m³"),
+                ]),
+                Bloque::Planta(Planta {
+                    titulo: "Diferencia de cota entre levantamientos".to_owned(),
+                    mapa: self.mapa(caja, d.alturas, |p, x, y| {
+                        p.cotas_de(x, y, true).map(|(z, fin)| fin - z)
+                    }),
+                    trazos: self.curvas_en_planta(&self.curvas),
+                    rotulos: Vec::new(),
+                }),
+            ],
+        })
+    }
+
+    fn lista_de_puntos(&self) -> Capitulo {
+        Capitulo {
+            titulo: "Puntos en uso".to_owned(),
+            bloques: vec![Bloque::Tabla(Tabla {
+                titulo: "Coordenadas".to_owned(),
+                columnas: columnas(["Punto", "Norte (m)", "Este (m)", "Cota (m)", "Código"]),
+                filas: (self.fuente.puntos.iter().zip(&self.usado))
+                    .filter(|(_, u)| **u)
+                    .map(|(p, _)| {
+                        let mut v = vec![Celda::from(p.nombre.as_str())];
+                        v.extend([p.norte, p.este, p.cota].map(|n| Celda::Numero(n, 3)));
+                        v.push(p.codigo.as_str().into());
+                        v
+                    })
+                    .collect(),
+                ..Tabla::default()
+            })],
+        }
+    }
+
+    fn trazo(&self, clase: Clase, puntos: impl IntoIterator<Item = [f64; 2]>, cerrado: bool) -> Trazo {
+        Trazo {
+            clase,
+            puntos: puntos
+                .into_iter()
+                .map(|[x, y]| [self.origen[0] + x, self.origen[1] + y])
+                .collect(),
+            cerrado,
+        }
+    }
+
+    fn curvas_en_planta(&self, curvas: &[Curva]) -> Vec<Trazo> {
+        (curvas.iter())
+            .flat_map(|c| {
+                let clase = if c.maestra { Clase::CurvaMaestra } else { Clase::Curva };
+                c.lineas
+                    .iter()
+                    .map(move |l| self.trazo(clase, l.iter().copied(), false))
+            })
+            .collect()
+    }
+
+    fn plataformas_en_planta(&self) -> Vec<Trazo> {
+        (self.plataformas.iter())
+            .map(|o| self.trazo(Clase::Plataforma, o.forma.vertices.iter().copied(), true))
+            .collect()
+    }
+
+    /// Un lugar adentro del polígono para su nombre: el centro, o el del triángulo más grande si es una L.
+    fn dentro_de(&self, v: &[[f64; 2]]) -> [f64; 2] {
+        let n = v.len() as f64;
+        let c = [
+            v.iter().map(|p| p[0]).sum::<f64>() / n,
+            v.iter().map(|p| p[1]).sum::<f64>() / n,
+        ];
+        if self
+            .plataformas
+            .iter()
+            .any(|o| o.forma.vertices == v && o.forma.contiene(c))
+        {
+            return c;
+        }
+        let puntos: Vec<_> = v
+            .iter()
+            .map(|[x, y]| anahi_geom::Punto { x: *x, y: *y, z: 0.0 })
+            .collect();
+        let Ok((mut t, _)) = Tin::nuevo(&puntos, &[]) else {
+            return c;
+        };
+        if t.recortar(vec![v.to_vec()], Vec::new()).is_err() {
+            return c;
+        }
+        let area = |f: &[usize; 3]| {
+            let [a, b, c] = f.map(|i| t.vertices[i]);
+            ((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)).abs()
+        };
+        (t.caras.iter().max_by(|a, b| area(a).total_cmp(&area(b)))).map_or(c, |f| {
+            let p = f.map(|i| t.vertices[i]);
+            [
+                p.iter().map(|p| p.x).sum::<f64>() / 3.0,
+                p.iter().map(|p| p.y).sum::<f64>() / 3.0,
+            ]
+        })
+    }
+
+    fn mapa(
+        &self,
+        [x0, y0, x1, y1]: [f64; 4],
+        alturas: [f64; 2],
+        diferencia: impl Fn(&Self, f64, f64) -> Option<f64>,
+    ) -> Option<Mapa> {
+        let paso = (x1 - x0).max(y1 - y0) / CELDAS;
+        if paso.is_nan() || paso <= 0.0 {
+            return None;
+        }
+        let celdas = |a: f64, b: f64| ((b - a) / paso).ceil().max(1.0) as usize;
+        let (columnas, filas) = (celdas(x0, x1), celdas(y0, y1));
+        let centro = |i: usize, desde: f64| desde + (i as f64 + 0.5) * paso;
+        Some(Mapa {
+            esquina: [self.origen[0] + centro(0, x0), self.origen[1] + centro(0, y0)],
+            paso,
+            columnas,
+            dz: (0..filas * columnas)
+                .map(|i| diferencia(self, centro(i % columnas, x0), centro(i / columnas, y0)))
+                .map(|d| d.filter(|d| d.abs() > 1e-3))
+                .collect(),
+            tope: alturas[0].max(alturas[1]).max(0.01),
+        })
+    }
+}
+
+fn parametros(r: &Resultados) -> Vec<Dato> {
+    let mut v = vec![dato("Archivo de puntos", r.fuente.archivo.as_str(), "")];
+    if let Some(s) = &r.fuente.sistema_original {
+        v.push(dato("Convertido desde", s.as_str(), ""));
+    }
+    let repetidos = match r.fuente.puntos_repetidos {
+        "promedio" => "Se promedia la cota",
+        "primero" => "Vale el primero",
+        "ultimo" => "Vale el último",
+        "minima" => "Vale la cota más baja",
+        "maxima" => "Vale la cota más alta",
+        otro => otro,
+    };
+    v.push(dato("Puntos en el mismo lugar", repetidos, ""));
+    v.push(match r.parametros.lado_maximo {
+        Some(l) => numero("Lado máximo en el borde", l, 2, "m"),
+        None => dato("Lado máximo en el borde", "Sin límite", ""),
+    });
+    v.push(numero("Equidistancia de curvas", r.parametros.equidistancia, 2, "m"));
+    if let Some(c) = r.cuadricula {
+        v.push(numero("Factor combinado de cuadrícula", c.factor_combinado, 8, ""));
+        let area = 100.0 * (1.0 / (c.factor_combinado * c.factor_combinado) - 1.0);
+        v.push(numero("Área real menos área de cuadrícula", area, 3, "%"));
+    }
+    v
+}
+
+fn excluidos(r: &Resultados) -> Vec<Excluida> {
+    let nombres = &r.fuente.excluidos;
+    if nombres.is_empty() {
+        return Vec::new();
+    }
+    let mut detalle = nombres[..nombres.len().min(NOMBRADOS)].join(", ");
+    if nombres.len() > NOMBRADOS {
+        detalle += &format!(" y {} más", num((nombres.len() - NOMBRADOS) as f64, 0));
+    }
+    vec![Excluida {
+        entrada: "Puntos".to_owned(),
+        cantidad: nombres.len(),
+        motivo: "Quien hizo el proyecto eligió no usarlos".to_owned(),
+        detalle,
+    }]
+}
+
+fn plataformas(r: &Resultados) -> Capitulo {
+    let talud = |t: f64| Celda::from(format!("{}:1", corto(t)));
+    let mut bloques = vec![Bloque::Tabla(Tabla {
+        titulo: "Plataformas".to_owned(),
+        columnas: columnas([
+            "Plataforma",
+            "Cota (m)",
+            "Área (m²)",
+            "Talud de corte",
+            "Talud de relleno",
+        ]),
+        filas: (r.plataformas.iter())
+            .map(|f| {
+                vec![
+                    f.nombre.as_str().into(),
+                    Celda::Numero(f.cota, 3),
+                    Celda::Numero(f.area, 1),
+                    talud(f.talud_corte),
+                    talud(f.talud_relleno),
+                ]
+            })
+            .collect(),
+        total: None,
+        nota: "Los taludes son horizontal:vertical.".to_owned(),
+    })];
+    bloques.push(Bloque::Tabla(Tabla {
+        titulo: "Vértices, para replantear".to_owned(),
+        columnas: columnas(["Plataforma", "Vértice", "Norte (m)", "Este (m)"]),
+        filas: (r.plataformas.iter())
+            .flat_map(|f| {
+                (f.vertices.iter().zip(1..)).map(|([n, e], i)| {
+                    vec![
+                        f.nombre.as_str().into(),
+                        Celda::Numero(f64::from(i), 0),
+                        Celda::Numero(*n, 3),
+                        Celda::Numero(*e, 3),
+                    ]
+                })
+            })
+            .collect(),
+        ..Tabla::default()
+    }));
+    Capitulo {
+        titulo: "Explanación".to_owned(),
+        bloques,
+    }
+}
+
+/// La cota de cada curva maestra, en el medio de su tramo más largo y derecha para leer.
+fn rotulos(curvas: &[Curva], origen: [f64; 2]) -> Vec<Rotulo> {
+    let largo = |l: &[[f64; 2]]| -> f64 { l.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).sum() };
+    (curvas.iter().filter(|c| c.maestra))
+        .filter_map(|c| {
+            let l = c.lineas.iter().max_by(|a, b| largo(a).total_cmp(&largo(b)))?;
+            let mitad = largo(l) / 2.0;
+            let mut va = 0.0;
+            let w = l.windows(2).find(|w| {
+                va += largo(w);
+                va >= mitad
+            })?;
+            let (dx, dy) = (w[1][0] - w[0][0], w[1][1] - w[0][1]);
+            let giro = if dx == 0.0 { 90.0 } else { (dy / dx).atan().to_degrees() };
+            Some(Rotulo {
+                clase: Clase::CurvaMaestra,
+                en: [
+                    origen[0] + f64::midpoint(w[0][0], w[1][0]),
+                    origen[1] + f64::midpoint(w[0][1], w[1][1]),
+                ],
+                texto: corto(c.cota).into(),
+                giro,
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod pruebas {
+    use anahi_memoria::{Letras, escribir};
+
+    use super::*;
+    use crate::Estado;
+
+    fn letras() -> Letras {
+        let de = |n: &str| std::fs::read(format!("{}/../solum-app/recursos/{n}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        Letras::nuevas(de("Inter-Regular.otf"), de("Inter-SemiBold.otf")).unwrap()
+    }
+
+    #[test]
+    fn los_numeros_son_los_del_proyecto() {
+        let mut p = Proyecto::ejemplo().unwrap();
+        p.aplicar(Estado {
+            excluidos: vec![3, 700],
+            ..p.estado()
+        })
+        .unwrap();
+        p.agregar_plataforma(p.rectangulo_nuevo([130.0, 130.0])).unwrap();
+        p.caratula.con_puntos = true;
+        p.caratula.comitente = " Cooperativa Ñandutí ".to_owned();
+        let r = p.resultados();
+        let m = p.memoria(crate::fecha::local());
+        let titulos: Vec<_> = m.capitulos.iter().map(|c| c.titulo.as_str()).collect();
+        assert_eq!(titulos, ["Terreno", "Explanación", "Volúmenes", "Puntos en uso"]);
+        assert_eq!(m.datos, [("Comitente".to_owned(), "Cooperativa Ñandutí".to_owned())]);
+        assert_eq!(
+            (m.excluidas[0].cantidad, m.excluidas[0].detalle.as_str()),
+            (2, "4, 701")
+        );
+        let tablas: Vec<&Tabla> = (m.capitulos.iter().flat_map(|c| &c.bloques))
+            .filter_map(|b| if let Bloque::Tabla(t) = b { Some(t) } else { None })
+            .collect();
+        let n = |c: &Celda| if let Celda::Numero(v, _) = c { *v } else { f64::NAN };
+        let volumenes = tablas[2];
+        for (f, q) in volumenes.filas.iter().zip(&r.plataformas) {
+            let v = q.volumen;
+            let numeros: Vec<f64> = f[1..].iter().map(n).collect();
+            assert_eq!(
+                numeros,
+                [
+                    q.cota,
+                    q.area,
+                    v.corte,
+                    v.relleno,
+                    v.corte_suelto,
+                    v.corte_para_relleno,
+                    v.neto
+                ]
+            );
+        }
+        let total = volumenes.total.as_ref().unwrap();
+        assert_eq!(
+            [n(&total[3]), n(&total[4]), n(&total[7])],
+            [r.total.corte, r.total.relleno, r.total.neto]
+        );
+        assert_eq!(tablas[4].filas.len(), 1418);
+        assert!(escribir(&m, &letras()).unwrap().starts_with(b"%PDF"));
+    }
+
+    /// El mapa impreso encierra el mismo volumen que las tablas, salvo por el tamaño de la celda.
+    #[test]
+    fn el_mapa_es_el_de_los_volumenes() {
+        let mut p = Proyecto::ejemplo().unwrap();
+        let m = p.memoria(crate::fecha::local());
+        let Some(Bloque::Planta(Planta { mapa: Some(mapa), .. })) = m.capitulos[2].bloques.last() else {
+            panic!()
+        };
+        let suma = |signo: f64| -> f64 {
+            mapa.dz.iter().flatten().map(|d| (d * signo).max(0.0)).sum::<f64>() * mapa.paso * mapa.paso
+        };
+        let v = p.volumen();
+        assert!((suma(-1.0) / v.corte - 1.0).abs() < 0.01, "{} {}", suma(-1.0), v.corte);
+        assert!(
+            (suma(1.0) / v.relleno - 1.0).abs() < 0.01,
+            "{} {}",
+            suma(1.0),
+            v.relleno
+        );
+    }
+
+    #[test]
+    fn un_terreno_solo_tambien_tiene_memoria() {
+        let mut p = Proyecto::ejemplo().unwrap();
+        p.poner_plataformas(Vec::new()).unwrap();
+        p.sistema.clear();
+        let m = p.memoria(crate::fecha::local());
+        assert_eq!((m.titulo.as_str(), m.capitulos.len()), ("Memoria del terreno", 1));
+        // Sin nombre de sistema no se inventa uno: se dice.
+        assert!(escribir(&m, &letras()).is_err() || !m.sistema.is_empty());
+    }
+}

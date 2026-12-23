@@ -12,9 +12,10 @@ use std::time::Duration;
 use anahi_formato::PuntoLeido;
 use anahi_nube::{Ajuste, Aligerado, Ficha, Formato, Nube, Recuento, Unidad, nombre_clase};
 use anahi_proyecto::importacion::de_nube;
-use eframe::egui::{DragValue, ProgressBar, RichText, ScrollArea, Ui};
+use eframe::egui::{ProgressBar, RichText, ScrollArea, Ui};
 
 use crate::estilo::{Tema, media, num};
+use crate::ventana::numero;
 
 /// Con más que esto el terreno se arma, pero la ventana deja de responder con soltura.
 const TOPE: usize = 500_000;
@@ -235,7 +236,12 @@ impl Abierta {
                 ui.label("Un punto cada");
                 let mut celda = self.ajuste.celda * self.metros[0];
                 if ui
-                    .add(DragValue::new(&mut celda).range(0.05..=100.0).speed(0.02).suffix(" m"))
+                    .add(
+                        numero(&mut celda, 0.02)
+                            .range(0.05..=100.0)
+                            .suffix(" m")
+                            .custom_formatter(|n, _| num(n, 2)),
+                    )
                     .changed()
                 {
                     self.ajuste.celda = celda / self.metros[0];
@@ -249,7 +255,10 @@ impl Abierta {
                 let mut e = self.ajuste.error_max.unwrap_or(0.1 / self.metros[1]) * self.metros[1];
                 ui.add_enabled(
                     pone,
-                    DragValue::new(&mut e).range(0.01..=10.0).speed(0.005).suffix(" m"),
+                    numero(&mut e, 0.005)
+                        .range(0.01..=10.0)
+                        .suffix(" m")
+                        .custom_formatter(|n, _| num(n, 2)),
                 );
                 self.ajuste.error_max = pone.then_some(e / self.metros[1]);
             });

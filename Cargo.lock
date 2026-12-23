@@ -59,11 +59,11 @@ checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 
 [[package]]
 name = "anahi-coord"
-version = "0.0.0"
+version = "0.6.0"
 
 [[package]]
 name = "anahi-crudos"
-version = "0.0.0"
+version = "0.6.0"
 dependencies = [
  "anahi-formato",
  "quick-xml 0.43.0",
@@ -71,7 +71,7 @@ dependencies = [
 
 [[package]]
 name = "anahi-dxf"
-version = "0.0.0"
+version = "0.6.0"
 dependencies = [
  "anahi-geom",
  "dxf",
@@ -79,7 +79,7 @@ dependencies = [
 
 [[package]]
 name = "anahi-formato"
-version = "0.0.0"
+version = "0.6.0"
 dependencies = [
  "anahi-geom",
  "quick-xml 0.43.0",
@@ -91,14 +91,14 @@ dependencies = [
 
 [[package]]
 name = "anahi-geom"
-version = "0.0.0"
+version = "0.6.0"
 dependencies = [
  "spade",
 ]
 
 [[package]]
 name = "anahi-memoria"
-version = "0.0.0"
+version = "0.6.0"
 dependencies = [
  "harfrust",
  "krilla",
@@ -107,7 +107,7 @@ dependencies = [
 
 [[package]]
 name = "anahi-nube"
-version = "0.0.0"
+version = "0.6.0"
 dependencies = [
  "e57",
  "las",
@@ -115,13 +115,15 @@ dependencies = [
 
 [[package]]
 name = "anahi-proyecto"
-version = "0.0.0"
+version = "0.6.0"
 dependencies = [
  "anahi-coord",
  "anahi-dxf",
  "anahi-formato",
  "anahi-geom",
+ "anahi-memoria",
  "anahi-nube",
+ "chrono",
  "serde",
  "serde_json",
 ]
@@ -3186,13 +3188,14 @@ dependencies = [
 
 [[package]]
 name = "solum-app"
-version = "0.0.0"
+version = "0.6.0"
 dependencies = [
  "anahi-coord",
  "anahi-crudos",
  "anahi-dxf",
  "anahi-formato",
  "anahi-geom",
+ "anahi-memoria",
  "anahi-nube",
  "anahi-proyecto",
  "eframe",
@@ -3203,9 +3206,10 @@ dependencies = [
 
 [[package]]
 name = "solum-consola"
-version = "0.0.0"
+version = "0.6.0"
 dependencies = [
  "anahi-formato",
+ "anahi-memoria",
  "anahi-proyecto",
  "serde_json",
 ]

@@ -171,10 +171,22 @@ pub struct Comparado {
     pub duplicados: String,
 }
 
+/// Lo que la memoria dice de la obra y no sale del cálculo.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Caratula {
+    pub obra: String,
+    pub ubicacion: String,
+    pub comitente: String,
+    pub profesional: String,
+    pub con_puntos: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Documento {
     /// Sistema de coordenadas, como lo eligió la persona.
     pub sistema: String,
+    pub caratula: Caratula,
     pub fuente: Fuente,
     /// Índices de los puntos de la fuente que no se usan.
     pub excluidos: Vec<usize>,
@@ -205,6 +217,8 @@ struct Modulo {
 struct DatosProyecto {
     sistema: String,
     unidad: String,
+    #[serde(default)]
+    caratula: Caratula,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -430,6 +444,7 @@ pub fn escribir(d: &Documento) -> Result<Vec<u8>, String> {
     let proyecto = DatosProyecto {
         sistema: d.sistema.clone(),
         unidad: "m".to_owned(),
+        caratula: d.caratula.clone(),
     };
     let explanacion = Explanacion {
         plataformas: d.plataformas.clone(),
@@ -663,6 +678,7 @@ pub fn leer(datos: &[u8]) -> Result<Documento, String> {
     ajeno.miembros = m.into_iter().collect();
     Ok(Documento {
         sistema: proyecto.sistema,
+        caratula: proyecto.caratula,
         fuente,
         excluidos: excluidos.into_iter().collect(),
         lineas,

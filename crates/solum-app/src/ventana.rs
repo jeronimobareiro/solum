@@ -26,6 +26,7 @@ use crate::planta::{self, Camara, Clic, Encima, Mostrar};
 use crate::seccion;
 use crate::trazo::{Que, Trazo};
 use crate::vista3d::{self, Malla, Orbita};
+use anahi_proyecto::sistema;
 use anahi_proyecto::{EQUIDISTANCIAS, Estado, Obra, Proyecto, lado_propuesto, rectangulo, vertices_de};
 
 const ETAPAS: [&str; 4] = ["Terreno", "Explanación", "Volúmenes", "Memoria"];
@@ -44,6 +45,7 @@ enum Eleccion {
     Plataforma(usize),
     Diferencias,
     Comparacion,
+    Memoria,
 }
 
 /// Capas de cada etapa al entrar: cada una muestra lo suyo sin tapar el resto.
@@ -55,13 +57,18 @@ fn capas(etapa: usize) -> Mostrar {
         breaklines: etapa == 0,
         contornos: true,
         plataforma: etapa > 0,
-        mapa: etapa == 2,
+        mapa: etapa >= 2,
         comparacion: false,
     }
 }
 
 fn eleccion(etapa: usize) -> Eleccion {
-    [Eleccion::Superficie, Eleccion::Plataforma(0), Eleccion::Diferencias][etapa.min(2)]
+    [
+        Eleccion::Superficie,
+        Eleccion::Plataforma(0),
+        Eleccion::Diferencias,
+        Eleccion::Memoria,
+    ][etapa.min(3)]
 }
 
 pub struct Ventana {
@@ -119,7 +126,7 @@ impl Ventana {
             aviso: None,
             oscuro: o.oscuro,
             etapa: o.etapa,
-            tabla: o.etapa,
+            tabla: o.etapa.min(2),
             en_3d: o.en_3d,
             trazando: false,
             trazo: None,
@@ -552,7 +559,7 @@ impl Ventana {
 
     fn ir_a(&mut self, etapa: usize) {
         self.etapa = etapa;
-        self.tabla = etapa;
+        self.tabla = etapa.min(2);
         self.eleccion = eleccion(etapa);
         self.ver = capas(etapa);
         self.trazando = false;
@@ -743,12 +750,8 @@ impl Ventana {
             |ui| {
                 grupo(ui, t, |ui| {
                     for (i, nombre) in ETAPAS.iter().enumerate() {
-                        let lista = i < 3;
-                        let resp = etapa(ui, t, nombre, self.etapa == i, lista);
-                        if lista && resp.clicked() {
+                        if etapa(ui, t, nombre, self.etapa == i).clicked() {
                             self.ir_a(i);
-                        } else if !lista {
-                            resp.on_hover_text("Llega con el hito 6 de la Fase 1");
                         }
                     }
                 });
@@ -974,6 +977,7 @@ impl Ventana {
             },
             Eleccion::Diferencias => "Corte y relleno".to_owned(),
             Eleccion::Comparacion => "Movido entre levantamientos".to_owned(),
+            Eleccion::Memoria => "Memoria".to_owned(),
         };
         Self::cabecera(ui, &titulo);
         let (mut curvas, mut limite, mut agregar) = (false, false, false);
@@ -1100,6 +1104,7 @@ impl Ventana {
                         }
                         Eleccion::Plataforma(k) => pedido = editar_plataforma(ui, t, p, k, rechazo.as_deref()),
                         Eleccion::Comparacion => pedido = comparacion(ui, t, p),
+                        Eleccion::Memoria => pedido = memoria(ui, t, p),
                         Eleccion::Diferencias => {
                             volumenes(ui, t, p, None);
                             grupo(ui, "Factores");
@@ -1130,6 +1135,7 @@ impl Ventana {
                 self.excluir(quitar);
             }
             Some(Pedido::Dibujar(que)) => self.empezar(que),
+            Some(Pedido::Memoria) => self.exportar(Salidas::Memoria),
             Some(Pedido::Mirar(lugar)) => {
                 self.en_3d = false;
                 self.ver.breaklines = true;
@@ -1554,12 +1560,54 @@ impl Ventana {
         }
     }
 
+    /// Sistema de coordenadas del proyecto: se toca para cambiarlo y ver el factor de cuadrícula.
+    fn sistema(&mut self, ui: &mut Ui) {
+        let t = self.t();
+        let nombre = if self.p.sistema.is_empty() {
+            sistema::SIN_DEFINIR.to_owned()
+        } else {
+            self.p.sistema.clone()
+        };
+        let boton = ui.add(egui::Button::new(RichText::new(&nombre).size(12.0).color(t.texto_2)).frame(false));
+        egui::Popup::menu(&boton)
+            .width(330.0)
+            .layout(Layout::top_down(Align::Min))
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                ui.label(RichText::new("Sistema de coordenadas").font(semi(13.0)));
+                egui::ComboBox::from_id_salt("sistema_proyecto")
+                    .width(300.0)
+                    .selected_text(&nombre)
+                    .show_ui(ui, |ui| {
+                        for s in sistema::lista() {
+                            ui.selectable_value(&mut self.p.sistema, s.clone(), s);
+                        }
+                    });
+                let nota = "Cambiarlo acá dice en qué sistema están los puntos y no los mueve. Para pasarlos a otro, usá Convertir a, al importar.";
+                ui.label(RichText::new(nota).color(t.texto_3));
+                let Some(c) = self.p.cuadricula() else { return };
+                ui.add_space(6.0);
+                ui.label(RichText::new("De la cuadrícula al terreno").font(media(12.0)).color(t.texto_3));
+                dato(ui, t, "Escala", &num(c.factor_escala, 8));
+                dato(ui, t, "Altura", &num(c.factor_altura, 8));
+                dato(ui, t, "Combinado", &num(c.factor_combinado, 8));
+                let k = c.factor_combinado;
+                ui.label(format!(
+                    "100 m medidos en el plano son {} m con cinta en la obra. Las áreas y los volúmenes reales difieren {} %.",
+                    num(100.0 / k, 3),
+                    num(100.0 * (1.0 / (k * k) - 1.0), 3)
+                ));
+                let nota = format!("En el centro del terreno, a {} m de altura.", num(c.altura, 0));
+                ui.label(RichText::new(nota).color(t.texto_3));
+            });
+    }
+
     fn estado(&mut self, ui: &mut Ui) {
         let t = self.t();
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 18.0;
             let chico = |s: String| RichText::new(s).size(12.0).color(t.texto_2);
-            ui.label(chico(self.p.sistema.clone()));
+            self.sistema(ui);
             let origen = self.p.origen;
             if let Some(m) = self.raton {
                 ui.label(chico(format!("N {}", num(origen[1] + m[1], 2))));
@@ -1593,7 +1641,7 @@ impl Ventana {
 }
 
 /// Número editable, con coma o con punto decimal; los miles con punto, como se muestran.
-fn numero(v: &mut f64, paso: f64) -> DragValue<'_> {
+pub fn numero(v: &mut f64, paso: f64) -> DragValue<'_> {
     DragValue::new(v)
         .speed(paso)
         .custom_parser(|s| texto::numero(s.trim(), true).or_else(|| s.trim().parse().ok()))
@@ -1620,6 +1668,34 @@ fn campo(
         .changed()
     })
     .inner
+}
+
+/// Datos de la carátula. Lo demás de la memoria sale del proyecto.
+fn memoria(ui: &mut Ui, t: &Tema, p: &mut Proyecto) -> Option<Pedido> {
+    let nombre = p.nombre.clone();
+    let c = &mut p.caratula;
+    for (que, v, ayuda) in [
+        ("Obra", &mut c.obra, nombre.as_str()),
+        ("Ubicación", &mut c.ubicacion, ""),
+        ("Comitente", &mut c.comitente, ""),
+        ("Profesional", &mut c.profesional, ""),
+    ] {
+        ui.horizontal(|ui| {
+            etiqueta(ui, t, que);
+            let ancho = ui.available_width();
+            ui.add(egui::TextEdit::singleline(v).hint_text(ayuda).desired_width(ancho));
+        });
+    }
+    ui.checkbox(&mut c.con_puntos, "Agregar la lista de puntos");
+    ui.add_space(6.0);
+    let pedido = ui
+        .button("Guardar la memoria en PDF…")
+        .clicked()
+        .then_some(Pedido::Memoria);
+    ui.add_space(4.0);
+    let nota = "Trae avisos, bases del cálculo, terreno, plataformas, volúmenes con su control y planos a escala. Los números son los de esta pantalla.";
+    ui.label(RichText::new(nota).color(t.texto_3));
+    pedido
 }
 
 /// Corte, relleno y qué sobra o falta, de una plataforma o de toda la obra.
@@ -1834,6 +1910,7 @@ enum Pedido {
     QuitarComparado,
     Filtrar,
     Limpiar,
+    Memoria,
     UsarFiltrados(bool),
 }
 

@@ -120,7 +120,7 @@ pub fn fila(
             (_, true) => format!("Ocultar {}", nombre.to_lowercase()),
             _ => format!("Mostrar {}", nombre.to_lowercase()),
         };
-        ojo.widget_info(|| WidgetInfo::selected(Role::Button, disponible, *visible, &ayuda));
+        ojo.widget_info(|| WidgetInfo::selected(Role::Button, true, *visible, &ayuda));
         if ojo.on_hover_text(ayuda).clicked() && disponible {
             *visible = !*visible;
         }
@@ -159,14 +159,8 @@ pub fn pestana(ui: &mut Ui, t: &Tema, nombre: &str, activa: bool) -> Response {
 }
 
 /// Etapa del flujo de trabajo, en la barra de título.
-pub fn etapa(ui: &mut Ui, t: &Tema, nombre: &str, activa: bool, disponible: bool) -> Response {
-    let color = if !disponible {
-        t.deshabilitado
-    } else if activa {
-        t.acento_texto
-    } else {
-        t.texto_2
-    };
+pub fn etapa(ui: &mut Ui, t: &Tema, nombre: &str, activa: bool) -> Response {
+    let color = if activa { t.acento_texto } else { t.texto_2 };
     let gal = ui
         .painter()
         .layout_no_wrap(nombre.to_owned(), if activa { media(13.0) } else { letra(13.0) }, color);
@@ -181,7 +175,7 @@ pub fn etapa(ui: &mut Ui, t: &Tema, nombre: &str, activa: bool, disponible: bool
         );
     }
     ui.painter().galley(r.center() - gal.size() / 2.0, gal, color);
-    resp.widget_info(|| WidgetInfo::selected(Role::Button, disponible, activa, nombre));
+    resp.widget_info(|| WidgetInfo::selected(Role::Button, true, activa, nombre));
     resp
 }
 

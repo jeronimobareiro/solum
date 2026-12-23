@@ -8,7 +8,7 @@ Guarda lo que la persona aportó o decidió. Los triángulos, las curvas y los v
 |---|---|
 | `mimetype` | `application/x-solum-proyecto`. Va primero y sin comprimir. |
 | `solum.json` | Manifiesto: `formato` (`solum.proyecto`), `schema_version`, `generador` y `modulos`. |
-| `proyecto.json` | Sistema de coordenadas y unidad. |
+| `proyecto.json` | Sistema de coordenadas, unidad y datos de la carátula de la memoria. |
 | `fuentes.json` | Archivo importado: nombre, SHA-256, cómo se leyó y descripción del bloque de puntos. |
 | `fuentes/<sha256>/original` | El archivo importado, byte por byte. De una nube de puntos va una ficha en JSON, porque el archivo puede pesar gigabytes. |
 | `fuentes/<sha256>/puntos.bin` | Puntos leídos: todos los nortes, todos los estes y todas las cotas, en `f64` little-endian. |

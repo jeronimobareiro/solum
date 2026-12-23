@@ -97,25 +97,21 @@ pub fn semi(t: f32) -> FontId {
     FontId::new(t, FontFamily::Name("semi".into()))
 }
 
+/// Las usan la ventana y el PDF.
+pub const NORMAL: &[u8] = include_bytes!("../recursos/Inter-Regular.otf");
+pub const SEMI: &[u8] = include_bytes!("../recursos/Inter-SemiBold.otf");
+
 pub fn instalar_letras(ctx: &egui::Context) {
     let mut f = egui::FontDefinitions::default();
     let respaldo = f.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
     for (familia, nombre, datos) in [
-        (
-            FontFamily::Proportional,
-            "inter",
-            include_bytes!("../recursos/Inter-Regular.otf").as_slice(),
-        ),
+        (FontFamily::Proportional, "inter", NORMAL),
         (
             FontFamily::Name("media".into()),
             "inter-media",
             include_bytes!("../recursos/Inter-Medium.otf"),
         ),
-        (
-            FontFamily::Name("semi".into()),
-            "inter-semi",
-            include_bytes!("../recursos/Inter-SemiBold.otf"),
-        ),
+        (FontFamily::Name("semi".into()), "inter-semi", SEMI),
     ] {
         f.font_data.insert(
             nombre.to_owned(),

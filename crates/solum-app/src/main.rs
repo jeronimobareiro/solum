@@ -46,7 +46,7 @@ fn opciones() -> Opciones {
             "--tema" => o.oscuro = v == "oscuro",
             "--vista" => o.en_3d = v == "3d",
             "--etapa" => {
-                o.etapa = ["terreno", "explanacion", "volumenes"]
+                o.etapa = ["terreno", "explanacion", "volumenes", "memoria"]
                     .iter()
                     .position(|e| *e == v)
                     .unwrap_or(0)

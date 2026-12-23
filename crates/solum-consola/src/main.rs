@@ -17,6 +17,7 @@ solum: los cálculos de Solum sin abrir la ventana
   solum obra.slm --json             todos los resultados, con todas sus cifras
   solum obra.slm --landxml sal.xml  puntos, terreno y superficie final
   solum obra.slm --dxf plano.dxf    curvas, triángulos, plataformas y taludes por capas
+  solum obra.slm --memoria mem.pdf  memoria de cálculo
   solum obra.slm --puntos sal.csv   puntos en uso
   solum obra.slm --volumenes s.csv  volúmenes por plataforma
 
@@ -30,6 +31,7 @@ struct Orden {
     json: bool,
     landxml: Option<PathBuf>,
     dxf: Option<PathBuf>,
+    memoria: Option<PathBuf>,
     puntos: Option<PathBuf>,
     volumenes: Option<PathBuf>,
 }
@@ -48,6 +50,7 @@ fn leer_orden(args: impl Iterator<Item = std::ffi::OsString>) -> Result<Orden, S
             "--json" => o.json = true,
             "--landxml" => o.landxml = Some(ruta()?),
             "--dxf" => o.dxf = Some(ruta()?),
+            "--memoria" => o.memoria = Some(ruta()?),
             "--puntos" => o.puntos = Some(ruta()?),
             "--volumenes" => o.volumenes = Some(ruta()?),
             otra if otra.starts_with("--") => return Err(format!("No conozco la opción {otra}.")),
@@ -78,6 +81,13 @@ fn hacer(o: &Orden) -> Result<String, String> {
     escribir(&o.dxf, &|| p.dxf())?;
     escribir(&o.puntos, &|| Ok(p.csv_puntos().into_bytes()))?;
     escribir(&o.volumenes, &|| Ok(p.csv_volumenes().into_bytes()))?;
+    if let Some(ruta) = &o.memoria {
+        guardar(
+            ruta,
+            &anahi_memoria::escribir(&p.memoria(fecha::local()), &letras()?)?,
+            &o.proyecto,
+        )?;
+    }
     let r = p.resultados();
     if o.json {
         serde_json::to_string_pretty(&r)
@@ -86,6 +96,13 @@ fn hacer(o: &Orden) -> Result<String, String> {
     } else {
         Ok(resumen(&r))
     }
+}
+
+fn letras() -> Result<anahi_memoria::Letras, String> {
+    anahi_memoria::Letras::nuevas(
+        include_bytes!("../../solum-app/recursos/Inter-Regular.otf").as_slice(),
+        include_bytes!("../../solum-app/recursos/Inter-SemiBold.otf").as_slice(),
+    )
 }
 
 fn guardar(ruta: &Path, datos: &[u8], proyecto: &Path) -> Result<(), String> {

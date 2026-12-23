@@ -11,6 +11,9 @@ cargo test
 
 - `crates/anahi-formato`: lectura de puntos en CSV, TXT y LandXML, y proyectos `.slm` ([formato](docs/formato-slm.md)).
 - `crates/anahi-geom`: geometría de Anahi, el núcleo de Solum.
+- `crates/anahi-dxf`, `anahi-nube`, `anahi-crudos`: dibujos DXF, nubes LAS, LAZ y E57, y mediciones de estación total.
+- `crates/anahi-coord`: coordenadas UTM y factor de cuadrícula.
+- `crates/anahi-memoria`: la memoria de cálculo en PDF.
 - `crates/anahi-proyecto`: un proyecto abierto, con sus resultados y su historial.
 - `crates/solum-app`: la ventana.
 - `crates/solum-consola`: el programa `solum`, que da los mismos resultados sin abrir la ventana.

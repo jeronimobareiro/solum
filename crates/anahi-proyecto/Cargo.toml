@@ -13,8 +13,10 @@ anahi-coord = { path = "../anahi-coord" }
 anahi-dxf = { path = "../anahi-dxf" }
 anahi-formato = { path = "../anahi-formato" }
 anahi-geom = { path = "../anahi-geom" }
+anahi-memoria = { path = "../anahi-memoria" }
 anahi-nube = { path = "../anahi-nube" }
 serde = { version = "1.0.230", features = ["derive"] }
+chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 
 [dev-dependencies]
 serde_json = { version = "1.0.157", features = ["float_roundtrip"] }

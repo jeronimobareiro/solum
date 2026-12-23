@@ -23,6 +23,11 @@ Solum: topografía, superficies y movimiento de tierras. Todo en Rust. El núcle
 |---|---|
 | `anahi-geom` | TIN, breaklines, contornos, curvas, plataformas y volúmenes |
 | `anahi-formato` | CSV, TXT, LandXML y el proyecto `.slm` ([formato](docs/formato-slm.md)) |
+| `anahi-dxf` | Leer y escribir DXF |
+| `anahi-nube` | Nubes LAS, LAZ y E57, por bloques, y su aligerado |
+| `anahi-crudos` | Mediciones de estación total GSI, SDR y JobXML, y su cálculo |
+| `anahi-coord` | UTM en WGS 84 y SIRGAS 2000, conversión y factor de cuadrícula |
+| `anahi-memoria` | El PDF de la memoria |
 | `anahi-proyecto` | Un proyecto abierto: junta lo anterior, recalcula y lleva el historial |
 | `solum-app` | La ventana |
 | `solum-consola` | El mismo cálculo sin ventana: `solum obra.slm --json` |

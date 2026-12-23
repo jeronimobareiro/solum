@@ -136,6 +136,9 @@ pub fn describir(a: &Estado, b: &Estado) -> String {
     if a.sistema != b.sistema {
         return format!("Coordenadas en {}", b.sistema);
     }
+    if a.caratula != b.caratula {
+        return "Cambiar los datos de la memoria".to_owned();
+    }
     if a.factores != b.factores {
         let f = b.factores;
         return format!(
@@ -175,6 +178,7 @@ mod pruebas {
             factores: Default::default(),
             comparado: None,
             sistema: String::new(),
+            caratula: Default::default(),
         }
     }
 

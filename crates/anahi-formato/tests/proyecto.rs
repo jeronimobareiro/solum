@@ -5,8 +5,8 @@
 use std::io::{Cursor, Read, Write};
 
 use anahi_formato::slm::{
-    Ajeno, Clase, Comparado, Documento, Factores, Fuente, Linea, Origen, Plataforma, Superficie, Vertice, abrir,
-    escribir, guardar, leer,
+    Ajeno, Caratula, Clase, Comparado, Documento, Factores, Fuente, Linea, Origen, Plataforma, Superficie, Vertice,
+    abrir, escribir, guardar, leer,
 };
 use anahi_formato::texto;
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
@@ -31,6 +31,11 @@ fn documento() -> Documento {
     let ajuste = texto::detectar(t).ajuste;
     Documento {
         sistema: "UTM 21S".to_owned(),
+        caratula: Caratula {
+            obra: "Loteo «Ñandutí»".to_owned(),
+            con_puntos: true,
+            ..Caratula::default()
+        },
         fuente: Fuente {
             archivo: "obra ñ.csv".to_owned(),
             original: t.as_bytes().to_vec(),

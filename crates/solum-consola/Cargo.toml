@@ -14,5 +14,6 @@ workspace = true
 
 [dependencies]
 anahi-formato = { path = "../anahi-formato" }
+anahi-memoria = { path = "../anahi-memoria" }
 anahi-proyecto = { path = "../anahi-proyecto" }
 serde_json = { version = "1.0.157", features = ["float_roundtrip"] }

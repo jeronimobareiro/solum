@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use anahi_formato::slm::{self, Ajeno, Clase, Documento, Factores, Fuente, Linea, Origen, Vertice};
+use anahi_formato::slm::{self, Ajeno, Caratula, Clase, Documento, Factores, Fuente, Linea, Origen, Vertice};
 use anahi_formato::{PuntoLeido, texto};
 use anahi_geom::{
     Comparacion, Cruce, Estadisticas, Explanacion, Plataforma, Punto, Repetidos, Suelo, Talud, Tin, Volumen, comparar,
@@ -14,6 +14,7 @@ use anahi_geom::{
 pub mod fecha;
 pub mod historial;
 pub mod importacion;
+pub mod memoria;
 pub mod numeros;
 pub mod salidas;
 pub mod sistema;
@@ -90,6 +91,7 @@ pub struct Estado {
     pub comparado: Option<Comparado>,
     /// Nombre del sistema de coordenadas. Cambiarlo no mueve nada.
     pub sistema: String,
+    pub caratula: Caratula,
 }
 
 /// Nombre de la fuente generada: así un ejemplo guardado sigue diciendo que no es real.
@@ -118,6 +120,7 @@ pub fn local(p: &PuntoLeido, origen: [f64; 2]) -> Punto {
 pub struct Proyecto {
     pub nombre: String,
     pub sistema: String,
+    pub caratula: Caratula,
     /// `true` si es el terreno inventado con que arranca la prueba.
     pub ejemplo: bool,
     /// Archivo importado, que no cambia nunca.
@@ -262,7 +265,7 @@ impl Proyecto {
         };
         let mut p = Self::armar(Arc::new(fuente), Vec::new(), lineas, Repetidos::Promedio)?;
         p.nombre = "Terreno de ejemplo".to_owned();
-        p.sistema = "UTM 21S".to_owned();
+        p.sistema = "WGS 84 / UTM 21S".to_owned();
         p.lado_maximo = None;
         p.plataformas.push(Obra {
             nombre: "P1".to_owned(),
@@ -346,6 +349,7 @@ impl Proyecto {
             factores: d.factores,
             comparado,
             sistema: d.sistema,
+            caratula: d.caratula,
         })?;
         Ok(p)
     }
@@ -353,6 +357,7 @@ impl Proyecto {
     pub fn documento(&self) -> Documento {
         Documento {
             sistema: self.sistema.clone(),
+            caratula: self.caratula.clone(),
             fuente: Fuente::clone(&self.fuente),
             excluidos: self.excluidos.clone(),
             lineas: self.lineas.clone(),
@@ -397,6 +402,7 @@ impl Proyecto {
             factores: self.factores,
             comparado: self.comparado.clone(),
             sistema: self.sistema.clone(),
+            caratula: self.caratula.clone(),
         }
     }
 
@@ -424,6 +430,7 @@ impl Proyecto {
             self.version = anterior.version;
         }
         self.sistema = e.sistema;
+        self.caratula = e.caratula;
         self.equidistancia = e.equidistancia;
         self.lado_maximo = e.lado_maximo;
         self.plataformas = e.plataformas;
@@ -536,6 +543,7 @@ impl Proyecto {
         Ok(Self {
             nombre: fuente.archivo.clone(),
             sistema: String::new(),
+            caratula: Caratula::default(),
             ejemplo: fuente.archivo == EJEMPLO,
             fuente,
             excluidos,
