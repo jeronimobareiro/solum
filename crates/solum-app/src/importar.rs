@@ -19,6 +19,7 @@ use egui_extras::{Column, TableBuilder};
 use crate::config;
 use crate::estilo::{Tema, letra, media, num, semi};
 use crate::importar_dxf::Plano;
+use crate::importar_grilla::Malla;
 use crate::importar_medicion::Libreta;
 use crate::importar_nube::Abierta;
 use crate::planta::mezcla;
@@ -49,6 +50,7 @@ enum De {
     Medicion(Box<Libreta>),
     Dxf(Box<Plano>),
     Nube(Box<Abierta>),
+    Grilla(Box<Malla>),
 }
 
 pub struct Importar {
@@ -91,7 +93,8 @@ pub fn elegir_archivo() -> Option<PathBuf> {
         .add_filter(
             "Levantamientos y dibujos",
             &[
-                "csv", "txt", "xml", "asc", "pts", "xyz", "dat", "dxf", "las", "laz", "e57", "gsi", "sdr", "jxl", "raw",
+                "csv", "txt", "xml", "asc", "pts", "xyz", "dat", "dxf", "las", "laz", "e57", "gsi", "sdr", "jxl",
+                "raw", "tif", "tiff",
             ],
         )
         .add_filter("Todos los archivos", &["*"])
@@ -113,14 +116,21 @@ impl Importar {
                 "El archivo es un DWG, que es un formato cerrado. Guardalo como DXF y volvé a probar.".to_owned(),
             );
         }
-        let datos = if es_nube {
+        let mut es_grilla = anahi_grilla::es_tiff(firma);
+        let mut datos = if es_nube || es_grilla {
             Vec::new()
         } else {
             std::fs::read(ruta).map_err(no_se_lee)?
         };
         let es_dxf = firma.starts_with(b"AutoCAD ") || ruta.extension().is_some_and(|e| e.eq_ignore_ascii_case("dxf"));
-        let contenido = if es_dxf { String::new() } else { decodificar(&datos) };
-        let de = if es_nube {
+        let mut contenido = if es_dxf { String::new() } else { decodificar(&datos) };
+        if anahi_grilla::es_asc(&contenido) {
+            // También puede pesar gigabytes: no se guarda ni se muestra como texto.
+            (es_grilla, datos, contenido) = (true, Vec::new(), String::new());
+        }
+        let de = if es_grilla {
+            De::Grilla(Box::new(Malla::abrir(ruta)?))
+        } else if es_nube {
             De::Nube(Box::new(Abierta::abrir(ruta)?))
         } else if es_dxf {
             De::Dxf(Box::new(Plano::abrir(&datos)?))
@@ -135,6 +145,7 @@ impl Importar {
         let d = texto::detectar(if es_texto { &contenido } else { "" });
         let sistema = match &de {
             De::Nube(n) => (n.ficha().epsg).and_then(|e| anahi_coord::Utm::desde_epsg(e.into()).ok()),
+            De::Grilla(m) => m.sistema,
             _ => None,
         };
         let mut i = Self {
@@ -216,6 +227,10 @@ impl Importar {
                 (self.lineas, self.avisos) = (t.lineas, t.avisos);
                 Ok(t.lectura)
             }
+            De::Grilla(m) => {
+                self.avisos = m.avisos();
+                m.leer()
+            }
             // Llegan cuando termina la lectura.
             De::Nube(_) => return,
         };
@@ -266,6 +281,7 @@ impl Importar {
             archivo: self.archivo.clone(),
             original: match &self.de {
                 De::Nube(n) => n.descripcion(&self.archivo),
+                De::Grilla(m) => m.descripcion(&self.archivo),
                 _ => self.original.clone(),
             },
             origen: match &self.de {
@@ -276,6 +292,7 @@ impl Importar {
                 },
                 De::Dxf(_) => Origen::Dxf,
                 De::Nube(_) => Origen::Nube,
+                De::Grilla(_) => Origen::Grilla,
             },
             sistema_original: conversion.is_some().then(|| self.sistema.clone()),
             puntos,
@@ -351,8 +368,11 @@ impl Importar {
                     });
                     ui.add_space(8.0);
                     ui.allocate_ui_with_layout(vec2(ancho_mapa, alto), Layout::top_down(Align::Min), |ui| {
-                        self.mapa(ui, t);
-                        ui.add_space(6.0);
+                        // La grilla ya se ve en grande.
+                        if !matches!(self.de, De::Grilla(_)) {
+                            self.mapa(ui, t);
+                            ui.add_space(6.0);
+                        }
                         self.revision(ui, t);
                     });
                 });
@@ -473,6 +493,12 @@ impl Importar {
                 return;
             }
             De::Nube(n) => return n.mostrar(ui, t),
+            De::Grilla(m) => {
+                if m.mostrar(ui, t) {
+                    self.leer();
+                }
+                return;
+            }
             De::Medicion(l) => {
                 ui.horizontal(|ui| {
                     ui.selectable_value(&mut l.ver_mediciones, false, "Coordenadas");
@@ -662,7 +688,12 @@ impl Importar {
                 }
                 ui.add_space(8.0);
             }
-            if let Some(s) = &self.lectura.superficie {
+            if let Some(s) = self
+                .lectura
+                .superficie
+                .as_ref()
+                .filter(|_| !matches!(self.de, De::Grilla(_)))
+            {
                 let n = |v: usize| num(v as f64, 0);
                 let mut texto = format!(
                     "Trae la superficie «{}» con {} triángulos: se usa tal cual.",
@@ -896,6 +927,16 @@ mod pruebas {
         // Para comparar se pasa al del proyecto.
         i.para_comparar(&a);
         assert!(matches!(i.armar(), Ok(Salida::Comparado(c)) if c.fuente.puntos[0].este > 1.1e6));
+    }
+
+    #[test]
+    fn una_grilla_ascii() {
+        let texto = "ncols 3\nnrows 3\nxllcorner 435000\nyllcorner 7240000\ncellsize 5\n1 2 3\n4 5 6\n7 8 9\n";
+        let i = abrir("grilla.asc", texto).unwrap();
+        let Ok(Salida::Listo(p)) = i.armar() else { panic!() };
+        assert_eq!((p.fuente.origen.clone(), p.tin.caras.len()), (Origen::Grilla, 8));
+        assert_eq!(p.fuente.puntos[0].norte, 7_240_012.5);
+        assert!(String::from_utf8_lossy(&p.fuente.original).contains("nodo_noroeste"));
     }
 
     #[test]

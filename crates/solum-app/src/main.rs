@@ -13,6 +13,7 @@ mod iconos;
 mod iconos_nervi;
 mod importar;
 mod importar_dxf;
+mod importar_grilla;
 mod importar_medicion;
 mod importar_nube;
 mod planta;

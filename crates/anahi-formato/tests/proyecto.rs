@@ -310,3 +310,11 @@ fn guarda_el_levantamiento_con_que_se_compara() {
     );
     assert!(leer(&caras).unwrap_err().contains("dañados"));
 }
+
+#[test]
+fn una_grilla_vuelve_igual() {
+    let mut d = documento();
+    d.fuente.origen = Origen::Grilla;
+    let b = escribir(&d).unwrap();
+    assert_eq!(leer(&b).unwrap(), d);
+}

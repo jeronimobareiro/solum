@@ -15,6 +15,7 @@ anahi-crudos = { path = "../anahi-crudos" }
 anahi-dxf = { path = "../anahi-dxf" }
 anahi-formato = { path = "../anahi-formato" }
 anahi-geom = { path = "../anahi-geom" }
+anahi-grilla = { path = "../anahi-grilla" }
 anahi-memoria = { path = "../anahi-memoria" }
 anahi-nube = { path = "../anahi-nube" }
 anahi-proyecto = { path = "../anahi-proyecto" }

@@ -23,10 +23,10 @@ const ESQUEMA: u32 = 1;
 /// Módulos que esta versión entiende y hasta qué versión de cada uno.
 const PROPIOS: [(&str, u32); 5] = [
     ("proyecto", 1),
-    ("fuentes", 3),
+    ("fuentes", 4),
     ("terreno", 1),
     ("explanacion", 2),
-    ("comparacion", 3),
+    ("comparacion", 4),
 ];
 /// Tope de lo que se descomprime: un archivo hostil de pocos KB puede declarar terabytes.
 const TOPE: u64 = 1 << 30;
@@ -45,6 +45,8 @@ pub enum Origen {
     /// Nube de puntos aligerada. El original no se guarda, porque puede pesar gigabytes: en su lugar va
     /// una ficha en JSON.
     Nube,
+    /// Grilla de alturas, recortada y con los nodos elegidos. Lleva una ficha igual que la nube.
+    Grilla,
 }
 
 /// Archivo importado, con sus bytes y lo que se leyó de él.
@@ -267,6 +269,8 @@ enum LecturaDe {
         correcciones: Vec<String>,
     },
     Nube,
+    // Desde la versión 4.
+    Grilla,
 }
 
 /// Bloque binario: columnas seguidas, en little-endian.
@@ -349,6 +353,7 @@ fn escribir_fuente(f: &Fuente, carpeta: &str) -> Result<(DatosFuente, Vec<Miembr
                 correcciones: correcciones.clone(),
             },
             Origen::Nube => LecturaDe::Nube,
+            Origen::Grilla => LecturaDe::Grilla,
         },
         puntos: Bloque {
             tipo: "f64".to_owned(),
@@ -416,6 +421,7 @@ pub fn escribir(d: &Documento) -> Result<Vec<u8>, String> {
     };
     // Una versión anterior de Solum abre lo que no usa nada nuevo.
     let version = |f: &Fuente| match f.origen {
+        Origen::Grilla => 4,
         Origen::Texto(_) | Origen::LandXml if f.sistema_original.is_none() => 1 + u32::from(!f.caras.is_empty()),
         _ => 3,
     };
@@ -732,6 +738,7 @@ fn leer_fuente(m: &mut BTreeMap<String, Vec<u8>>, d: DatosFuente, carpeta: &str)
         LecturaDe::Dxf => Origen::Dxf,
         LecturaDe::Medicion { correcciones } => Origen::Medicion { correcciones },
         LecturaDe::Nube => Origen::Nube,
+        LecturaDe::Grilla => Origen::Grilla,
         LecturaDe::Texto {
             separador,
             decimal_coma,

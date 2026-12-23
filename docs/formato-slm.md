@@ -10,7 +10,7 @@ Guarda lo que la persona aportó o decidió. Los triángulos, las curvas y los v
 | `solum.json` | Manifiesto: `formato` (`solum.proyecto`), `schema_version`, `generador` y `modulos`. |
 | `proyecto.json` | Sistema de coordenadas, unidad y datos de la carátula de la memoria. |
 | `fuentes.json` | Archivo importado: nombre, SHA-256, cómo se leyó y descripción del bloque de puntos. |
-| `fuentes/<sha256>/original` | El archivo importado, byte por byte. De una nube de puntos va una ficha en JSON, porque el archivo puede pesar gigabytes. |
+| `fuentes/<sha256>/original` | El archivo importado, byte por byte. De una nube de puntos o una grilla va una ficha en JSON, porque el archivo puede pesar gigabytes. |
 | `fuentes/<sha256>/puntos.bin` | Puntos leídos: todos los nortes, todos los estes y todas las cotas, en `f64` little-endian. |
 | `fuentes/<sha256>/fichas.json` | Línea del archivo, nombre y código de cada punto. |
 | `fuentes/<sha256>/caras.json` | Solo si el archivo traía una superficie hecha: sus triángulos, por el lugar de cada punto. Con esto `fuentes` pasa a la versión 2. |
@@ -24,7 +24,7 @@ Guarda lo que la persona aportó o decidió. Los triángulos, las curvas y los v
 - Los taludes son horizontal:vertical.
 - Cada línea de `terreno.json` tiene una `clase`: `breakline`, `contorno` o `hueco`. Los contornos y los huecos son polígonos que se cierran solos; su cota no se usa y va en 0.
 - Una fuente leída de una medición de estación trae `correcciones`: las alturas que se cambiaron a mano.
-- Una fuente leída de DXF, de una medición de estación o de una nube, o convertida desde otro sistema de coordenadas (`sistema_original`), lleva `fuentes` a la versión 3.
+- Una fuente leída de DXF, de una medición de estación o de una nube, o convertida desde otro sistema de coordenadas (`sistema_original`), lleva `fuentes` a la versión 3. Una leída de una grilla de alturas la lleva a la 4.
 - Una breakline puede traer `puntos`: para cada vértice, su lugar en la fuente o `null`. Si ese punto se excluye, la línea lo saltea.
 - Cada plataforma es un polígono: `vertices` trae norte y este de cada esquina y se cierra solo. `factores` trae `esponjamiento` (volumen suelto de cada m³ cortado) y `compactacion` (corte que pide cada m³ de relleno); los dos multiplican.
 - La versión 1 de `explanacion` guardaba rectángulos con `norte` y `este` del centro, `largo` (hacia el este) y `ancho`. Se sigue leyendo.

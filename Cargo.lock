@@ -101,6 +101,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "anahi-grilla"
+version = "0.6.0"
+dependencies = [
+ "tiff",
+]
+
+[[package]]
 name = "anahi-memoria"
 version = "0.6.0"
 dependencies = [
@@ -126,6 +133,7 @@ dependencies = [
  "anahi-dxf",
  "anahi-formato",
  "anahi-geom",
+ "anahi-grilla",
  "anahi-memoria",
  "anahi-nube",
  "chrono",
@@ -3201,6 +3209,7 @@ dependencies = [
  "anahi-dxf",
  "anahi-formato",
  "anahi-geom",
+ "anahi-grilla",
  "anahi-memoria",
  "anahi-nube",
  "anahi-proyecto",
