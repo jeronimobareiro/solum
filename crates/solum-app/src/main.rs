@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Prueba de interfaz de la Fase 0: la pantalla de la maqueta en egui.
+
+// En Windows, sin ventana de consola detrás.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+mod controles;
+mod datos;
+mod estilo;
+mod iconos;
+mod iconos_nervi;
+mod planta;
+mod ventana;
+mod vista3d;
+
+use eframe::{egui, egui_wgpu, wgpu};
+
+/// Opciones para capturas y mediciones: `--tema oscuro --vista 3d --etapa volumenes --malla 0.25 --medir 60`.
+#[derive(Default)]
+pub struct Opciones {
+    pub oscuro: bool,
+    pub en_3d: bool,
+    pub etapa: usize,
+    pub malla: Option<f64>,
+    pub medir: Option<u32>,
+}
+
+fn opciones() -> Opciones {
+    let mut o = Opciones::default();
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        let v = args.next().unwrap_or_default();
+        match a.as_str() {
+            "--tema" => o.oscuro = v == "oscuro",
+            "--vista" => o.en_3d = v == "3d",
+            "--etapa" => {
+                o.etapa = ["terreno", "explanacion", "volumenes"]
+                    .iter()
+                    .position(|e| *e == v)
+                    .unwrap_or(0)
+            }
+            "--malla" => o.malla = v.parse().ok().filter(|p: &f64| *p >= 0.05),
+            "--medir" => o.medir = v.parse().ok(),
+            _ => eprintln!("opción desconocida: {a}"),
+        }
+    }
+    o
+}
+
+fn main() -> eframe::Result {
+    let o = opciones();
+    let nativas = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Solum")
+            .with_app_id("solum")
+            .with_inner_size([1500.0, 860.0])
+            .with_min_inner_size([1000.0, 620.0])
+            .with_decorations(false),
+        depth_buffer: 32,
+        multisampling: vista3d::MUESTRAS as u16,
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Solum",
+        nativas,
+        Box::new(move |cc| {
+            let estado: &egui_wgpu::RenderState = cc.wgpu_render_state.as_ref().ok_or("sin wgpu")?;
+            let info: wgpu::AdapterInfo = estado.adapter.get_info();
+            println!("adaptador: {} ({:?})", info.name, info.backend);
+            vista3d::instalar(estado);
+            estilo::instalar_letras(&cc.egui_ctx);
+            iconos::instalar(&cc.egui_ctx);
+            Ok(Box::new(ventana::Ventana::nueva(&cc.egui_ctx, o)?))
+        }),
+    )
+}

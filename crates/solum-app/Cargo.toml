@@ -1,0 +1,14 @@
+[package]
+name = "solum-app"
+description = "Interfaz de Solum"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anahi-geom = { path = "../anahi-geom" }
+eframe = { version = "=0.38.1", default-features = false, features = ["wgpu", "default_fonts", "wayland", "x11"] }
+egui_extras = { version = "=0.38.1", features = ["svg"] }

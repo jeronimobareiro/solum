@@ -1,0 +1,5 @@
+# Configuración de clippy (ver [workspace.lints] en Cargo.toml).
+# En las pruebas, un unwrap/expect/panic que falla es justamente la prueba que falla.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
