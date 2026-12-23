@@ -17,7 +17,7 @@ use crate::Opciones;
 use crate::archivo;
 use crate::archivo::{Accion, Archivo};
 use crate::controles::{dato, etapa, etiqueta, fila, grupo, grupo_sobre, icono, pestana, separador, titulo_grupo};
-use crate::datos::{EQUIDISTANCIAS, Estado, Proyecto, lado_propuesto, paso_para};
+use crate::datos::{EQUIDISTANCIAS, Estado, Proyecto, lado_propuesto};
 use crate::estilo::{self, Tema, con_signo, corto, media, num, semi};
 use crate::iconos;
 use crate::importar::{self, Importar, Salida};
@@ -76,7 +76,6 @@ pub struct Ventana {
     ver: Mostrar,
     /// Con la versión de los datos y si incluye el diseño.
     malla: Option<((u64, bool), Arc<Malla>)>,
-    paso_malla: Option<f64>,
     version_malla: u64,
     raton: Option<[f64; 2]>,
     medicion: Option<Medicion>,
@@ -115,7 +114,6 @@ impl Ventana {
             },
             ver: capas(o.etapa),
             malla: None,
-            paso_malla: o.malla,
             version_malla: 0,
             raton: None,
             medicion: o.medir.map(|n| Medicion {
@@ -699,7 +697,7 @@ impl Ventana {
                             }
                         }
                         Eleccion::Superficie => {
-                            dato(ui, t, "Área", &format!("{} m²", num(p.tin.area(), 0)));
+                            dato(ui, t, "Área", &format!("{} m²", num(p.tin.estadisticas().area, 0)));
                             dato(ui, t, "Cantidad", &num(p.tin.caras.len() as f64, 0));
                             dato(ui, t, "Cota mínima", &format!("{} m", num(p.cota_min, 2)));
                             dato(ui, t, "Cota máxima", &format!("{} m", num(p.cota_max, 2)));
@@ -927,9 +925,7 @@ impl Ventana {
             let clave = (self.p.version, visibles.plataforma);
             if self.malla.as_ref().is_none_or(|(v, _)| *v != clave) {
                 self.version_malla += 1;
-                let area = self.p.extension[0] * self.p.extension[1];
-                let paso = self.paso_malla.unwrap_or_else(|| paso_para(area, 0.25, 2.5e5));
-                self.malla = Some((clave, Arc::new(Malla::nueva(&self.p, t, paso, clave.1))));
+                self.malla = Some((clave, Arc::new(Malla::nueva(&self.p, t, clave.1))));
             }
             if let Some((_, m)) = &self.malla {
                 vista3d::mostrar(ui, t, &mut self.orbita, m, self.version_malla, self.ver.curvas);

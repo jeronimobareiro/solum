@@ -373,10 +373,7 @@ impl Proyecto {
         if unicos.len() < 3 {
             return Err("Hacen falta al menos tres puntos en lugares distintos.".to_owned());
         }
-        let (mut tin, omitidas) = Tin::nuevo(&unicos, &breaklines).map_err(|e| e.to_string())?;
-        if omitidas > 0 {
-            return Err(format!("{omitidas} tramos de breakline se cruzan"));
-        }
+        let (mut tin, _) = Tin::nuevo(&unicos, &breaklines).map_err(|e| e.to_string())?;
         if tin.caras.is_empty() {
             return Err("Todos los puntos están sobre una misma recta: no forman una superficie.".to_owned());
         }

@@ -9,6 +9,8 @@ use std::sync::Arc;
 use eframe::egui::{Color32, PointerButton, Sense, Ui};
 use eframe::egui_wgpu::{self, wgpu};
 
+use anahi_geom::Suelo;
+
 use crate::datos::Proyecto;
 use crate::estilo::Tema;
 use crate::planta::mezcla;
@@ -53,69 +55,66 @@ fn rgb(c: Color32) -> [f32; 3] {
 }
 
 impl Malla {
-    /// Grilla de lado `paso`: el terreno natural o, con `diseno`, la superficie final con el corte y el
-    /// relleno en su color.
-    pub fn nueva(p: &Proyecto, t: &Tema, paso: f64, diseno: bool) -> Self {
-        let (e, c) = (p.esquina, p.centro());
-        let (nx, ny) = ((p.extension[0] / paso) as usize, (p.extension[1] / paso) as usize);
+    /// Los triángulos del terreno o, con `diseno`, los de la superficie final, cortados justo en
+    /// las aristas, el pie de talud y la línea de paso entre corte y relleno.
+    pub fn nueva(p: &Proyecto, t: &Tema, diseno: bool) -> Self {
+        let c = p.centro();
         let medio = f64::midpoint(p.cota_min, p.cota_max);
-        let cota_final = |x, y, z| if diseno { p.plataforma.cota_final(x, y, z) } else { z };
-        let nodo = |i: usize, j: usize| {
-            let (x, y) = (e[0] + i as f64 * paso, e[1] + j as f64 * paso);
-            p.tin.cota(x, y).map(|z| {
-                let f = cota_final(x, y, z);
-                ([(x - c[0]) as f32, (y - c[1]) as f32, (f - medio) as f32], f - z, z)
-            })
+        // Las curvas van apenas por encima de la superficie, para que no se corten con ella.
+        let alza = 4e-4 * p.extension[0].hypot(p.extension[1]);
+        let vertice = |x: f64, y: f64, z: f64, [r, g, b]: [f32; 3]| {
+            [(x - c[0]) as f32, (y - c[1]) as f32, (z - medio) as f32, r, g, b]
         };
-        let nodos: Vec<_> = (0..=ny)
-            .flat_map(|j| (0..=nx).map(move |i| (i, j)))
-            .map(|(i, j)| nodo(i, j))
-            .collect();
+        let corte = rgb(mezcla(t.terreno_alto, t.corte, 0.55));
+        let relleno = rgb(mezcla(t.terreno_alto, t.relleno, 0.60));
+        let desnivel = (p.cota_max - p.cota_min).max(0.01);
+        let natural = |z: f64| {
+            rgb(mezcla(
+                t.terreno_bajo,
+                t.terreno_alto,
+                ((z - p.cota_min) / desnivel) as f32,
+            ))
+        };
         let mut m = Self::default();
-        for j in 0..ny {
-            for i in 0..nx {
-                let k = j * (nx + 1) + i;
-                for [a, b, d] in [[k, k + 1, k + nx + 2], [k, k + nx + 2, k + nx + 1]] {
-                    let (Some(a), Some(b), Some(d)) = (nodos[a], nodos[b], nodos[d]) else {
-                        continue;
-                    };
-                    let dz = (a.1 + b.1 + d.1) / 3.0;
-                    let rel = (((a.2 + b.2 + d.2) / 3.0 - p.cota_min) / (p.cota_max - p.cota_min).max(0.01)) as f32;
-                    let color = rgb(if dz < -1e-3 {
-                        mezcla(t.terreno_alto, t.corte, 0.55)
-                    } else if dz > 1e-3 {
-                        mezcla(t.terreno_alto, t.relleno, 0.60)
-                    } else {
-                        mezcla(t.terreno_bajo, t.terreno_alto, rel)
-                    });
-                    for q in [a, b, d] {
-                        m.caras.push([q.0[0], q.0[1], q.0[2], color[0], color[1], color[2]]);
+        let mut pieza = |suelo: Suelo, v: &[[f64; 4]]| {
+            let en = |q: &[f64; 4]| {
+                let color = match suelo {
+                    Suelo::Corte => corte,
+                    Suelo::Relleno => relleno,
+                    Suelo::Natural => natural(q[3]),
+                };
+                vertice(q[0], q[1], q[3], color)
+            };
+            for w in v[1..].windows(2) {
+                m.caras.extend([en(&v[0]), en(&w[0]), en(&w[1])]);
+                m.triangulos += 1;
+            }
+            // Donde la explanación cambió el terreno, la curva natural ya no vale.
+            if suelo != Suelo::Natural {
+                return;
+            }
+            let (z0, z1) = v
+                .iter()
+                .fold((f64::MAX, f64::MIN), |(a, b), q| (a.min(q[3]), b.max(q[3])));
+            let desde = p.curvas.partition_point(|c| c.cota <= z0);
+            for curva in p.curvas[desde..].iter().take_while(|c| c.cota <= z1) {
+                let color = rgb(if curva.maestra { t.curva_maestra } else { t.curva });
+                for (i, a) in v.iter().enumerate() {
+                    let b = &v[(i + 1) % v.len()];
+                    if (a[3] >= curva.cota) != (b[3] >= curva.cota) {
+                        let k = (curva.cota - a[3]) / (b[3] - a[3]);
+                        let (x, y) = (a[0] + k * (b[0] - a[0]), a[1] + k * (b[1] - a[1]));
+                        m.lineas.push(vertice(x, y, curva.cota + alza, color));
                     }
-                    m.triangulos += 1;
                 }
             }
-        }
-        for c2 in &p.curvas {
-            let color = rgb(if c2.maestra { t.curva_maestra } else { t.curva });
-            for l in &c2.lineas {
-                for w in l.windows(2) {
-                    // Donde la explanación cambió el terreno, la curva natural ya no vale.
-                    if w.iter()
-                        .any(|q| (cota_final(q[0], q[1], c2.cota) - c2.cota).abs() > 1e-3)
-                    {
-                        continue;
-                    }
-                    for q in w {
-                        m.lineas.push([
-                            (q[0] - c[0]) as f32,
-                            (q[1] - c[1]) as f32,
-                            (c2.cota - medio) as f32 + 0.24 * paso as f32,
-                            color[0],
-                            color[1],
-                            color[2],
-                        ]);
-                    }
-                }
+        };
+        for cara in &p.tin.caras {
+            let q = cara.map(|i| p.tin.vertices[i]);
+            if diseno {
+                p.plataforma.partir(q, &mut pieza);
+            } else {
+                pieza(Suelo::Natural, &q.map(|q| [q.x, q.y, q.z, q.z]));
             }
         }
         m

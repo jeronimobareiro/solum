@@ -662,7 +662,7 @@ mod pruebas {
         let p = i.armar().unwrap();
         assert_eq!((p.puntos.len(), p.tin.vertices.len()), (101, 100));
         assert_eq!(p.origen, [561_000.0, 7_201_000.0]);
-        assert!((p.tin.area() - 8100.0).abs() < 1e-6);
+        assert!((p.tin.estadisticas().area - 8100.0).abs() < 1e-6);
         assert!((p.tin.cota(845.0, 395.0).unwrap() - 102.25).abs() < 1e-9);
         assert!((p.tin.cota(800.0, 350.0).unwrap() - 100.05).abs() < 1e-9);
         assert_eq!(p.fichas[100].codigo, "BASE");

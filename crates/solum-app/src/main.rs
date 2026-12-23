@@ -18,13 +18,12 @@ mod vista3d;
 
 use eframe::{egui, egui_wgpu, wgpu};
 
-/// Opciones para capturas y mediciones: `--tema oscuro --vista 3d --etapa volumenes --malla 0.25 --medir 60`.
+/// Opciones para capturas y mediciones: `--tema oscuro --vista 3d --etapa volumenes --medir 60`.
 #[derive(Default)]
 pub struct Opciones {
     pub oscuro: bool,
     pub en_3d: bool,
     pub etapa: usize,
-    pub malla: Option<f64>,
     pub medir: Option<u32>,
     pub importar: Option<std::path::PathBuf>,
     /// Proyecto pasado por el sistema al abrirlo con doble clic.
@@ -49,7 +48,6 @@ fn opciones() -> Opciones {
                     .position(|e| *e == v)
                     .unwrap_or(0)
             }
-            "--malla" => o.malla = v.parse().ok().filter(|p: &f64| *p >= 0.05),
             "--importar" => o.importar = Some(v.into()),
             "--medir" => o.medir = v.parse().ok(),
             _ => eprintln!("opción desconocida: {a}"),
