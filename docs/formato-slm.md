@@ -1,0 +1,31 @@
+# Formato de proyecto `.slm`, versión 1
+
+Un `.slm` es un ZIP. Se puede abrir con cualquier descompresor y leer sin Solum. Los JSON van en UTF-8; las longitudes, en metros.
+
+Guarda lo que la persona aportó o decidió. Los triángulos, las curvas y los volúmenes **no** se guardan: se recalculan al abrir.
+
+| Miembro | Contenido |
+|---|---|
+| `mimetype` | `application/x-solum-proyecto`. Va primero y sin comprimir. |
+| `solum.json` | Manifiesto: `formato` (`solum.proyecto`), `schema_version`, `generador` y `modulos`. |
+| `proyecto.json` | Sistema de coordenadas y unidad. |
+| `fuentes.json` | Archivo importado: nombre, SHA-256, cómo se leyó y descripción del bloque de puntos. |
+| `fuentes/<sha256>/original` | El archivo importado, byte por byte. |
+| `fuentes/<sha256>/puntos.bin` | Puntos leídos: todos los nortes, todos los estes y todas las cotas, en `f64` little-endian. |
+| `fuentes/<sha256>/fichas.json` | Línea del archivo, nombre y código de cada punto. |
+| `terreno.json` | Puntos excluidos, breaklines y datos de la superficie. |
+| `explanacion.json` | Plataformas. |
+
+## Reglas
+
+- Las coordenadas son las del sistema del proyecto, siempre en el orden norte, este, cota.
+- Los taludes son horizontal:vertical.
+- Los puntos excluidos se nombran por su lugar en la fuente. La fuente no cambia nunca.
+- Cada módulo del manifiesto declara `version`, `miembros` y `requerido`. Un módulo desconocido y no requerido se conserva al guardar. Uno requerido, o de una versión más nueva, impide abrir.
+- Una `schema_version` más nueva impide abrir.
+- Las huellas SHA-256 se controlan al abrir. Si algo no coincide, el proyecto no se abre.
+- Se guarda en un archivo temporal que después reemplaza al anterior. Un corte de luz no deja un proyecto a medias.
+
+## Límites de esta versión
+
+Una sola fuente y, en la aplicación, una sola plataforma. Los pasos para deshacer no se guardan.

@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! El `.slm` vuelve igual, y un archivo dañado o ajeno se rechaza con un mensaje.
+#![allow(clippy::unwrap_used)]
+
+use std::io::{Cursor, Read, Write};
+
+use anahi_formato::slm::{Ajeno, Documento, Fuente, Plataforma, Superficie, abrir, escribir, guardar, leer};
+use anahi_formato::texto;
+use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
+
+fn documento() -> Documento {
+    let t = "P,N,E,Z,D\n1,7240112.1,435102.3,104.7,ÁRBOL\n2,7240120.001,435110.125,104.655,TN\n3,7240130,435100,105,\n";
+    let ajuste = texto::detectar(t).ajuste;
+    Documento {
+        sistema: "UTM 21S".to_owned(),
+        fuente: Fuente {
+            archivo: "obra ñ.csv".to_owned(),
+            original: t.as_bytes().to_vec(),
+            puntos: texto::leer(t, &ajuste).unwrap().puntos,
+            ajuste: Some(ajuste),
+        },
+        excluidos: vec![1],
+        breaklines: vec![vec![[7240112.1, 435102.3, 104.7], [0.1 + 0.2, 1.0 / 3.0, -0.0]]],
+        superficie: Superficie {
+            nombre: "Terreno natural".to_owned(),
+            duplicados: "promedio".to_owned(),
+            lado_maximo: Some(35.0),
+            equidistancia: 0.5,
+        },
+        plataformas: vec![Plataforma {
+            nombre: "P1".to_owned(),
+            norte: 7240112.123456789,
+            este: 435102.1,
+            largo: 40.0,
+            ancho: 26.0,
+            cota: 109.35,
+            talud_corte: 1.0,
+            talud_relleno: 1.5,
+        }],
+        ajeno: Ajeno::default(),
+    }
+}
+
+/// Rearma el ZIP cambiando el contenido de cada miembro; `None` lo quita.
+fn cambiar(b: &[u8], f: impl Fn(&str, Vec<u8>) -> Option<Vec<u8>>, extra: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut z = ZipArchive::new(Cursor::new(b)).unwrap();
+    let mut s = ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..z.len() {
+        let mut m = z.by_index(i).unwrap();
+        let (nombre, mut d) = (m.name().unwrap().into_owned(), Vec::new());
+        m.read_to_end(&mut d).unwrap();
+        if let Some(d) = f(&nombre, d) {
+            s.start_file(nombre, SimpleFileOptions::default()).unwrap();
+            s.write_all(&d).unwrap();
+        }
+    }
+    for (n, d) in extra {
+        s.start_file(*n, SimpleFileOptions::default()).unwrap();
+        s.write_all(d).unwrap();
+    }
+    s.finish().unwrap().into_inner()
+}
+
+fn editar(b: &[u8], miembro: &str, de: &str, a: &str) -> Vec<u8> {
+    cambiar(
+        b,
+        |n, d| {
+            Some(if n == miembro {
+                let t = String::from_utf8(d).unwrap();
+                assert!(t.contains(de), "{t}");
+                t.replacen(de, a, 1).into_bytes()
+            } else {
+                d
+            })
+        },
+        &[],
+    )
+}
+
+#[test]
+fn vuelve_igual_bit_a_bit() {
+    let d = documento();
+    let b = escribir(&d).unwrap();
+    assert_eq!(leer(&b).unwrap(), d);
+    // El mismo proyecto da el mismo archivo, y su tipo se lee en los primeros bytes.
+    assert_eq!(escribir(&d).unwrap(), b);
+    assert_eq!(&b[30..38], b"mimetype");
+    assert_eq!(&b[38..66], b"application/x-solum-proyecto");
+}
+
+#[test]
+fn guardar_reemplaza_y_no_deja_temporales() {
+    let c = std::env::temp_dir().join(format!("solum-slm-{}", std::process::id()));
+    std::fs::create_dir_all(&c).unwrap();
+    let ruta = c.join("obra.slm");
+    std::fs::write(&ruta, "viejo").unwrap();
+    let d = documento();
+    guardar(&ruta, &d).unwrap();
+    assert_eq!(abrir(&ruta).unwrap(), d);
+    assert_eq!(std::fs::read_dir(&c).unwrap().count(), 1);
+    assert!(guardar(&c.join("no existe/obra.slm"), &d).is_err());
+    std::fs::remove_dir_all(&c).unwrap();
+}
+
+#[test]
+fn conserva_los_modulos_que_no_conoce() {
+    let b = escribir(&documento()).unwrap();
+    let con = |requerido: &str| {
+        let m = format!(
+            "\"modulos\": {{ \"redes\": {{\"version\": 3, \"miembros\": [\"redes.json\"], \"requerido\": {requerido}}},"
+        );
+        let b = editar(&b, "solum.json", "\"modulos\": {", &m);
+        cambiar(&b, |_, d| Some(d), &[("redes.json", b"{\"a\": 1}")])
+    };
+    let d = leer(&con("false")).unwrap();
+    let otra_vez = leer(&escribir(&d).unwrap()).unwrap();
+    assert_eq!(otra_vez, d);
+    assert_ne!(d.ajeno, Ajeno::default());
+    assert!(leer(&con("true")).unwrap_err().contains("redes"));
+}
+
+#[test]
+fn rechaza_versiones_nuevas_y_datos_falsos() {
+    let b = escribir(&documento()).unwrap();
+    for (miembro, de, a, mensaje) in [
+        (
+            "solum.json",
+            "\"schema_version\": 1",
+            "\"schema_version\": 2",
+            "más nueva",
+        ),
+        ("solum.json", "\"version\": 1", "\"version\": 2", "más nueva"),
+        ("solum.json", "solum.proyecto", "otra.cosa", "no es un proyecto"),
+        ("proyecto.json", "\"m\"", "\"pie\"", "metros"),
+        (
+            "fuentes.json",
+            "\"cantidad\": 3",
+            "\"cantidad\": 768614336404564651",
+            "dañados",
+        ),
+        ("terreno.json", "1\n", "7\n", "no existen"),
+        ("terreno.json", "0.5", "0.0", "positiva"),
+        ("explanacion.json", "40.0", "-40.0", "positiva"),
+        ("explanacion.json", "40.0", "1e999", "dañado"),
+        ("explanacion.json", "40.0", "NaN", "dañado"),
+    ] {
+        let e = leer(&editar(&b, miembro, de, a)).unwrap_err();
+        assert!(e.contains(mensaje), "{miembro} {a}: {e}");
+    }
+}
+
+#[test]
+fn rechaza_archivos_danados_u_hostiles() {
+    let b = escribir(&documento()).unwrap();
+    assert!(leer(b"").is_err());
+    assert!(leer(b"1,2,3").is_err());
+    // Cortado en cualquier punto, o con un byte cambiado: error o el mismo documento, nunca otro.
+    for n in (0..b.len()).step_by(7) {
+        assert!(leer(&b[..n]).is_err());
+    }
+    for i in 0..b.len() {
+        let mut c = b.clone();
+        c[i] ^= 0x55;
+        if let Ok(d) = leer(&c) {
+            assert_eq!(d, documento(), "byte {i}");
+        }
+    }
+    for falta in [
+        "solum.json",
+        "proyecto.json",
+        "fuentes.json",
+        "terreno.json",
+        "explanacion.json",
+    ] {
+        assert!(
+            leer(&cambiar(&b, |n, d| (n != falta).then_some(d), &[])).is_err(),
+            "{falta}"
+        );
+    }
+    for ruta in ["../afuera", "a/../../b", "/raiz", "c:\\x"] {
+        assert!(leer(&cambiar(&b, |_, d| Some(d), &[(ruta, b"x")])).is_err(), "{ruta}");
+    }
+    // Los puntos cambiados no coinciden con su huella.
+    let nan = |n: &str, mut d: Vec<u8>| {
+        if n.ends_with("puntos.bin") {
+            d[..8].copy_from_slice(&f64::NAN.to_le_bytes());
+        }
+        Some(d)
+    };
+    assert!(leer(&cambiar(&b, nan, &[])).is_err());
+}

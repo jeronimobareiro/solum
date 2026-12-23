@@ -1,0 +1,478 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Proyecto `.slm`: un ZIP con manifiesto JSON y módulos versionados. Ver `docs/formato-slm.md`.
+//!
+//! Se guarda lo que la persona aportó o decidió. Triángulos, curvas y volúmenes se recalculan
+//! al abrir, así que un archivo nunca trae un resultado que no corresponda a sus datos.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{Cursor, Read, Write};
+use std::path::Path;
+
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipArchive, ZipWriter};
+
+use crate::PuntoLeido;
+use crate::texto::{Ajuste, Separador, columnas_a_letras, columnas_de_letras};
+
+const FORMATO: &str = "solum.proyecto";
+const MIMETYPE: &str = "application/x-solum-proyecto";
+const ESQUEMA: u32 = 1;
+/// Módulos que esta versión entiende, todos en la versión 1.
+const PROPIOS: [&str; 4] = ["proyecto", "fuentes", "terreno", "explanacion"];
+/// Tope de lo que se descomprime: un archivo hostil de pocos KB puede declarar terabytes.
+const TOPE: u64 = 1 << 30;
+
+/// Archivo importado, con sus bytes y lo que se leyó de él.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fuente {
+    pub archivo: String,
+    pub original: Vec<u8>,
+    /// `None` si es un LandXML.
+    pub ajuste: Option<Ajuste>,
+    pub puntos: Vec<PuntoLeido>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Superficie {
+    pub nombre: String,
+    /// `promedio`, `primero`, `ultimo`, `minima` o `maxima`.
+    pub duplicados: String,
+    pub lado_maximo: Option<f64>,
+    pub equidistancia: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Plataforma {
+    pub nombre: String,
+    pub norte: f64,
+    pub este: f64,
+    pub largo: f64,
+    pub ancho: f64,
+    pub cota: f64,
+    /// Horizontal:vertical.
+    pub talud_corte: f64,
+    pub talud_relleno: f64,
+}
+
+/// Contenido de otros programas o de versiones futuras: se conserva sin interpretarlo.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Ajeno {
+    modulos: BTreeMap<String, Value>,
+    miembros: Vec<(String, Vec<u8>)>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Documento {
+    /// Sistema de coordenadas, como lo eligió la persona.
+    pub sistema: String,
+    pub fuente: Fuente,
+    /// Índices de los puntos de la fuente que no se usan.
+    pub excluidos: Vec<usize>,
+    /// Breaklines: norte, este y cota de cada vértice.
+    pub breaklines: Vec<Vec<[f64; 3]>>,
+    pub superficie: Superficie,
+    pub plataformas: Vec<Plataforma>,
+    pub ajeno: Ajeno,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Manifiesto {
+    formato: String,
+    schema_version: u32,
+    generador: Value,
+    modulos: BTreeMap<String, Value>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Modulo {
+    version: u32,
+    miembros: Vec<String>,
+    requerido: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct DatosProyecto {
+    sistema: String,
+    unidad: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct IndiceFuentes {
+    fuentes: Vec<DatosFuente>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct DatosFuente {
+    sha256: String,
+    archivo: String,
+    lectura: LecturaDe,
+    puntos: Bloque,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "formato", rename_all = "snake_case")]
+enum LecturaDe {
+    Texto {
+        separador: String,
+        decimal_coma: bool,
+        encabezado: usize,
+        columnas: String,
+    },
+    Landxml,
+}
+
+/// Bloque binario: columnas seguidas, en little-endian.
+#[derive(Serialize, Deserialize)]
+struct Bloque {
+    tipo: String,
+    columnas: Vec<String>,
+    cantidad: usize,
+    sha256: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Terreno {
+    operaciones: Vec<Operacion>,
+    lineas: Vec<Linea>,
+    superficies: Vec<Superficie>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "tipo", rename_all = "snake_case")]
+enum Operacion {
+    Excluir { fuente: String, puntos: Vec<usize> },
+}
+
+#[derive(Serialize, Deserialize)]
+struct Linea {
+    clase: String,
+    vertices: Vec<[f64; 3]>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Explanacion {
+    plataformas: Vec<Plataforma>,
+}
+
+fn huella(b: &[u8]) -> String {
+    Sha256::digest(b).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Escribe el documento completo en memoria.
+pub fn escribir(d: &Documento) -> Result<Vec<u8>, String> {
+    let error = |e: &dyn std::fmt::Display| format!("No pude armar el archivo: {e}");
+    let json = |v: serde_json::Result<Vec<u8>>| v.map_err(|e| error(&e));
+    let f = &d.fuente;
+    let id = huella(&f.original);
+    let columna = |eje: fn(&PuntoLeido) -> f64| f.puntos.iter().flat_map(move |p| eje(p).to_le_bytes());
+    let puntos: Vec<u8> = columna(|p| p.norte)
+        .chain(columna(|p| p.este))
+        .chain(columna(|p| p.cota))
+        .collect();
+    let fichas: Vec<(usize, &str, &str)> = f
+        .puntos
+        .iter()
+        .map(|p| (p.linea, p.nombre.as_str(), p.codigo.as_str()))
+        .collect();
+    let indice = IndiceFuentes {
+        fuentes: vec![DatosFuente {
+            sha256: id.clone(),
+            archivo: f.archivo.clone(),
+            lectura: match &f.ajuste {
+                Some(a) => LecturaDe::Texto {
+                    separador: a.separador.clave().to_owned(),
+                    decimal_coma: a.decimal_coma,
+                    encabezado: a.encabezado,
+                    columnas: columnas_a_letras(&a.columnas),
+                },
+                None => LecturaDe::Landxml,
+            },
+            puntos: Bloque {
+                tipo: "f64".to_owned(),
+                columnas: ["norte", "este", "cota"].map(str::to_owned).to_vec(),
+                cantidad: f.puntos.len(),
+                sha256: huella(&puntos),
+            },
+        }],
+    };
+    let terreno = Terreno {
+        operaciones: if d.excluidos.is_empty() {
+            Vec::new()
+        } else {
+            vec![Operacion::Excluir {
+                fuente: id.clone(),
+                puntos: d.excluidos.clone(),
+            }]
+        },
+        lineas: d
+            .breaklines
+            .iter()
+            .map(|v| Linea {
+                clase: "breakline".to_owned(),
+                vertices: v.clone(),
+            })
+            .collect(),
+        superficies: vec![d.superficie.clone()],
+    };
+    let modulo = |miembros: &[&str]| {
+        serde_json::to_value(Modulo {
+            version: 1,
+            miembros: miembros.iter().map(|m| (*m).to_owned()).collect(),
+            requerido: true,
+        })
+        .map_err(|e| error(&e))
+    };
+    let mut modulos = d.ajeno.modulos.clone();
+    modulos.insert("proyecto".to_owned(), modulo(&["proyecto.json"])?);
+    modulos.insert("fuentes".to_owned(), modulo(&["fuentes.json", "fuentes/"])?);
+    modulos.insert("terreno".to_owned(), modulo(&["terreno.json"])?);
+    modulos.insert("explanacion".to_owned(), modulo(&["explanacion.json"])?);
+    let manifiesto = Manifiesto {
+        formato: FORMATO.to_owned(),
+        schema_version: ESQUEMA,
+        generador: serde_json::json!({"nombre": "Solum", "version": env!("CARGO_PKG_VERSION")}),
+        modulos,
+    };
+    let proyecto = DatosProyecto {
+        sistema: d.sistema.clone(),
+        unidad: "m".to_owned(),
+    };
+    let explanacion = Explanacion {
+        plataformas: d.plataformas.clone(),
+    };
+    let mut miembros = vec![
+        ("solum.json".to_owned(), json(serde_json::to_vec_pretty(&manifiesto))?),
+        ("proyecto.json".to_owned(), json(serde_json::to_vec_pretty(&proyecto))?),
+        ("fuentes.json".to_owned(), json(serde_json::to_vec_pretty(&indice))?),
+        ("terreno.json".to_owned(), json(serde_json::to_vec_pretty(&terreno))?),
+        (
+            "explanacion.json".to_owned(),
+            json(serde_json::to_vec_pretty(&explanacion))?,
+        ),
+        (format!("fuentes/{id}/original"), f.original.clone()),
+        (format!("fuentes/{id}/puntos.bin"), puntos),
+        (format!("fuentes/{id}/fichas.json"), json(serde_json::to_vec(&fichas))?),
+    ];
+    miembros.extend(d.ajeno.miembros.iter().cloned());
+
+    let mut z = ZipWriter::new(Cursor::new(Vec::new()));
+    let crudo = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    let comprimido = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    // Primero y sin comprimir: así el tipo se reconoce por los primeros bytes.
+    z.start_file("mimetype", crudo).map_err(|e| error(&e))?;
+    z.write_all(MIMETYPE.as_bytes()).map_err(|e| error(&e))?;
+    for (nombre, datos) in miembros {
+        z.start_file(nombre, comprimido).map_err(|e| error(&e))?;
+        z.write_all(&datos).map_err(|e| error(&e))?;
+    }
+    Ok(z.finish().map_err(|e| error(&e))?.into_inner())
+}
+
+/// Reemplaza el archivo de una vez: si algo falla a mitad de camino, el anterior queda intacto.
+pub fn guardar(ruta: &Path, d: &Documento) -> Result<(), String> {
+    let datos = escribir(d)?;
+    let mut nombre = ruta
+        .file_name()
+        .ok_or("La ruta no tiene nombre de archivo.")?
+        .to_owned();
+    nombre.push(format!(".{}.tmp", std::process::id()));
+    let temporal = ruta.with_file_name(nombre);
+    let escrito = std::fs::File::create(&temporal)
+        .and_then(|mut a| a.write_all(&datos).and_then(|()| a.sync_all()))
+        .and_then(|()| std::fs::rename(&temporal, ruta));
+    escrito.map_err(|e| {
+        // El temporal es nuestro; si no se puede borrar, el error que importa es el primero.
+        let _ = std::fs::remove_file(&temporal);
+        format!("No pude escribir {}: {e}", ruta.display())
+    })
+}
+
+pub fn abrir(ruta: &Path) -> Result<Documento, String> {
+    let datos = std::fs::read(ruta).map_err(|e| format!("No pude leer {}: {e}", ruta.display()))?;
+    leer(&datos)
+}
+
+fn descomprimir(datos: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, String> {
+    let mut z = ZipArchive::new(Cursor::new(datos))
+        .map_err(|_| "El archivo no es un proyecto de Solum o está dañado.".to_owned())?;
+    let mut miembros = BTreeMap::new();
+    let mut resto = TOPE;
+    for i in 0..z.len() {
+        let m = z.by_index(i).map_err(|e| format!("El archivo está dañado: {e}"))?;
+        let nombre = m
+            .name()
+            .map_err(|e| format!("El archivo está dañado: {e}"))?
+            .into_owned();
+        if m.is_dir() {
+            continue;
+        }
+        let sana = !nombre.contains('\\') && nombre.split('/').all(|p| !p.is_empty() && p != "." && p != "..");
+        if !sana {
+            return Err(format!("El archivo trae una ruta no permitida: «{nombre}»."));
+        }
+        let mut b = Vec::new();
+        // El tamaño declarado puede mentir: el tope se aplica a lo que sale de verdad.
+        m.take(resto + 1)
+            .read_to_end(&mut b)
+            .map_err(|e| format!("El archivo está dañado en «{nombre}»: {e}"))?;
+        resto = resto
+            .checked_sub(b.len() as u64)
+            .ok_or("El proyecto ocupa más de 1 GB descomprimido y no se abre por seguridad.")?;
+        if miembros.insert(nombre.clone(), b).is_some() {
+            return Err(format!("El archivo trae «{nombre}» dos veces."));
+        }
+    }
+    Ok(miembros)
+}
+
+fn sacar(m: &mut BTreeMap<String, Vec<u8>>, nombre: &str) -> Result<Vec<u8>, String> {
+    m.remove(nombre)
+        .ok_or_else(|| format!("Al archivo le falta «{nombre}»."))
+}
+
+fn sacar_json<T: DeserializeOwned>(m: &mut BTreeMap<String, Vec<u8>>, nombre: &str) -> Result<T, String> {
+    serde_json::from_slice(&sacar(m, nombre)?).map_err(|e| format!("«{nombre}» está dañado: {e}"))
+}
+
+/// Lee un proyecto. Rechaza lo dañado y lo que pide una versión más nueva; nunca abre a medias.
+pub fn leer(datos: &[u8]) -> Result<Documento, String> {
+    let mut m = descomprimir(datos)?;
+    let nueva = "El proyecto se guardó con una versión más nueva de Solum.";
+    if !m.contains_key("solum.json") {
+        return Err("El archivo no es un proyecto de Solum.".to_owned());
+    }
+    let manifiesto: Manifiesto = sacar_json(&mut m, "solum.json")?;
+    if sacar(&mut m, "mimetype")? != MIMETYPE.as_bytes() || manifiesto.formato != FORMATO {
+        return Err("El archivo no es un proyecto de Solum.".to_owned());
+    }
+    if manifiesto.schema_version > ESQUEMA {
+        return Err(nueva.to_owned());
+    }
+    let mut ajeno = Ajeno::default();
+    for (nombre, v) in manifiesto.modulos {
+        let modulo: Modulo =
+            serde_json::from_value(v.clone()).map_err(|e| format!("El módulo «{nombre}» está dañado: {e}"))?;
+        if PROPIOS.contains(&nombre.as_str()) {
+            if modulo.version > 1 {
+                return Err(format!("{nueva} Módulo «{nombre}», versión {}.", modulo.version));
+            }
+        } else if modulo.requerido {
+            return Err(format!("{nueva} Usa el módulo «{nombre}», que esta no conoce."));
+        } else {
+            ajeno.modulos.insert(nombre, v);
+        }
+    }
+
+    let proyecto: DatosProyecto = sacar_json(&mut m, "proyecto.json")?;
+    if proyecto.unidad != "m" {
+        return Err(format!(
+            "El proyecto está en «{}» y Solum trabaja en metros.",
+            proyecto.unidad
+        ));
+    }
+    let indice: IndiceFuentes = sacar_json(&mut m, "fuentes.json")?;
+    let [df] = <[DatosFuente; 1]>::try_from(indice.fuentes).map_err(|v| {
+        format!(
+            "El proyecto trae {} archivos de puntos y esta versión abre uno.",
+            v.len()
+        )
+    })?;
+    let id = df.sha256.clone();
+    let fuente = leer_fuente(&mut m, df)?;
+
+    let terreno: Terreno = sacar_json(&mut m, "terreno.json")?;
+    let mut excluidos = BTreeSet::new();
+    for Operacion::Excluir { fuente: de, puntos } in terreno.operaciones {
+        if de != id || puntos.iter().any(|i| *i >= fuente.puntos.len()) {
+            return Err("El proyecto excluye puntos que no existen.".to_owned());
+        }
+        excluidos.extend(puntos);
+    }
+    let [superficie] = <[Superficie; 1]>::try_from(terreno.superficies)
+        .map_err(|v| format!("El proyecto trae {} superficies y esta versión abre una.", v.len()))?;
+    if let Some(l) = terreno.lineas.iter().find(|l| l.clase != "breakline") {
+        return Err(format!("{nueva} Trae líneas de clase «{}».", l.clase));
+    }
+    let explanacion: Explanacion = sacar_json(&mut m, "explanacion.json")?;
+    let positivo = |v: f64| v.is_finite() && v > 0.0;
+    let bien = positivo(superficie.equidistancia)
+        && superficie.lado_maximo.is_none_or(positivo)
+        && explanacion.plataformas.iter().all(|p| {
+            [p.largo, p.ancho, p.talud_corte, p.talud_relleno]
+                .into_iter()
+                .all(positivo)
+        });
+    if !bien {
+        return Err("El proyecto trae una medida que no es positiva.".to_owned());
+    }
+    ajeno.miembros = m.into_iter().collect();
+    Ok(Documento {
+        sistema: proyecto.sistema,
+        fuente,
+        excluidos: excluidos.into_iter().collect(),
+        breaklines: terreno.lineas.into_iter().map(|l| l.vertices).collect(),
+        superficie,
+        plataformas: explanacion.plataformas,
+        ajeno,
+    })
+}
+
+fn leer_fuente(m: &mut BTreeMap<String, Vec<u8>>, d: DatosFuente) -> Result<Fuente, String> {
+    let danado = || "Los puntos del proyecto están dañados.".to_owned();
+    let original = sacar(m, &format!("fuentes/{}/original", d.sha256))?;
+    let bloque = sacar(m, &format!("fuentes/{}/puntos.bin", d.sha256))?;
+    let fichas: Vec<(usize, String, String)> = sacar_json(m, &format!("fuentes/{}/fichas.json", d.sha256))?;
+    let n = d.puntos.cantidad;
+    if huella(&original) != d.sha256
+        || huella(&bloque) != d.puntos.sha256
+        || d.puntos.tipo != "f64"
+        || d.puntos.columnas != ["norte", "este", "cota"]
+        || n.checked_mul(24) != Some(bloque.len())
+        || fichas.len() != n
+    {
+        return Err(danado());
+    }
+    let numeros: Vec<f64> = bloque
+        .chunks_exact(8)
+        .map(|c| c.try_into().map(f64::from_le_bytes))
+        .collect::<Result<_, _>>()
+        .map_err(|_| danado())?;
+    if numeros.iter().any(|v| !v.is_finite()) {
+        return Err(danado());
+    }
+    let ajuste = match d.lectura {
+        LecturaDe::Landxml => None,
+        LecturaDe::Texto {
+            separador,
+            decimal_coma,
+            encabezado,
+            columnas,
+        } => Some(Ajuste {
+            separador: Separador::de_clave(&separador).ok_or_else(danado)?,
+            decimal_coma,
+            encabezado,
+            columnas: columnas_de_letras(&columnas).ok_or_else(danado)?,
+        }),
+    };
+    let puntos = fichas
+        .into_iter()
+        .enumerate()
+        .map(|(i, (linea, nombre, codigo))| PuntoLeido {
+            linea,
+            nombre,
+            norte: numeros[i],
+            este: numeros[n + i],
+            cota: numeros[2 * n + i],
+            codigo,
+        })
+        .collect();
+    Ok(Fuente {
+        archivo: d.archivo,
+        original,
+        ajuste,
+        puntos,
+    })
+}

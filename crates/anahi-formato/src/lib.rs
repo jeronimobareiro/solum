@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Lectura de puntos ya calculados, de cualquier estación total o receptor.
+//! Archivos de Solum: puntos ya calculados de cualquier equipo y el proyecto `.slm`.
 //!
 //! [`texto`] lee CSV y TXT; [`landxml`], los puntos de un LandXML. Los dos entregan lo mismo.
+//! [`slm`] guarda y abre el proyecto.
 
 pub mod landxml;
+pub mod slm;
 pub mod texto;
 
 /// Punto tal como viene en el archivo, sin restarle ningún origen.

@@ -24,6 +24,20 @@ impl Separador {
             Self::Espacios => "Espacios",
         }
     }
+
+    /// Nombre estable para los archivos; no cambia con el idioma de la interfaz.
+    pub fn clave(self) -> &'static str {
+        match self {
+            Self::Coma => "coma",
+            Self::PuntoYComa => "punto_y_coma",
+            Self::Tabulacion => "tabulacion",
+            Self::Espacios => "espacios",
+        }
+    }
+
+    pub fn de_clave(s: &str) -> Option<Self> {
+        Self::TODOS.into_iter().find(|x| x.clave() == s)
+    }
 }
 
 /// Qué contiene una columna.
@@ -387,17 +401,22 @@ pub fn leer(texto: &str, a: &Ajuste) -> Result<Lectura, String> {
     Ok(salida)
 }
 
-/// Ajuste guardado con nombre, uno por línea: `nombre<TAB>;<TAB>,<TAB>1<TAB>PNEZD`.
+/// Columnas en letras: P punto, N norte, E este, Z cota, D código y `-` sin usar.
+pub fn columnas_a_letras(c: &[Rol]) -> String {
+    c.iter().map(|r| r.letra()).collect()
+}
+
+pub fn columnas_de_letras(s: &str) -> Option<Vec<Rol>> {
+    s.chars()
+        .map(|c| Rol::TODOS.into_iter().find(|r| r.letra() == c))
+        .collect()
+}
+
+/// Ajuste guardado con nombre, uno por línea: `nombre<TAB>coma<TAB>punto<TAB>1<TAB>PNEZD`.
 pub fn perfil_a_linea(nombre: &str, a: &Ajuste) -> String {
-    let s = match a.separador {
-        Separador::Coma => "coma",
-        Separador::PuntoYComa => "punto_y_coma",
-        Separador::Tabulacion => "tabulacion",
-        Separador::Espacios => "espacios",
-    };
     let d = if a.decimal_coma { "coma" } else { "punto" };
-    let c: String = a.columnas.iter().map(|r| r.letra()).collect();
     let nombre = nombre.replace(['\t', '\n', '\r'], " ");
+    let (s, c) = (a.separador.clave(), columnas_a_letras(&a.columnas));
     format!("{}\t{s}\t{d}\t{}\t{c}", nombre.trim(), a.encabezado)
 }
 
@@ -406,24 +425,14 @@ pub fn perfil_de_linea(l: &str) -> Option<(String, Ajuste)> {
         return None;
     };
     let ajuste = Ajuste {
-        separador: match s {
-            "coma" => Separador::Coma,
-            "punto_y_coma" => Separador::PuntoYComa,
-            "tabulacion" => Separador::Tabulacion,
-            "espacios" => Separador::Espacios,
-            _ => return None,
-        },
+        separador: Separador::de_clave(s)?,
         decimal_coma: match d {
             "coma" => true,
             "punto" => false,
             _ => return None,
         },
         encabezado: e.parse().ok()?,
-        columnas: c
-            .trim_end()
-            .chars()
-            .map(|c| Rol::TODOS.into_iter().find(|r| r.letra() == c))
-            .collect::<Option<_>>()?,
+        columnas: columnas_de_letras(c.trim_end())?,
     };
     Some((nombre.to_owned(), ajuste))
 }

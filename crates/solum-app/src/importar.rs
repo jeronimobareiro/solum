@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use anahi_formato::slm::Fuente;
 use anahi_formato::texto::{self, Ajuste, Rol, Separador};
 use anahi_formato::{Lectura, decodificar, landxml, medicion_cruda};
 use anahi_geom::{Atipico, Punto, Repetidos, atipicos, repetidos};
@@ -13,7 +14,7 @@ use eframe::egui::{
 };
 use egui_extras::{Column, TableBuilder};
 
-use crate::datos::{Ficha, Levantamiento, Proyecto, TOLERANCIA};
+use crate::datos::{Proyecto, TOLERANCIA, local, origen_de};
 use crate::estilo::{Tema, letra, media, num, semi};
 use crate::planta::mezcla;
 
@@ -41,6 +42,7 @@ pub enum Salida {
 
 pub struct Importar {
     archivo: String,
+    original: Vec<u8>,
     contenido: String,
     /// Celdas crudas de cada línea, según el separador elegido. Vacío en un LandXML.
     filas: Vec<Vec<String>>,
@@ -51,7 +53,6 @@ pub struct Importar {
     lectura: Lectura,
     /// Qué falta para poder leer, o por qué no se pudo armar el terreno.
     problema: Option<String>,
-    origen: [f64; 2],
     puntos: Vec<Punto>,
     atipicos: Vec<(usize, Atipico)>,
     usar: Vec<bool>,
@@ -99,7 +100,6 @@ impl Importar {
             orden_seguro: d.orden_seguro || es_xml,
             lectura: Lectura::default(),
             problema: None,
-            origen: [0.0; 2],
             puntos: Vec::new(),
             atipicos: Vec::new(),
             usar: Vec::new(),
@@ -112,6 +112,7 @@ impl Importar {
             perfil: None,
             nombre_perfil: String::new(),
             contenido,
+            original: datos,
         };
         if es_xml {
             i.lectura = landxml::leer(&i.contenido)?;
@@ -142,22 +143,8 @@ impl Importar {
     /// Pasa a coordenadas locales y busca lo que conviene mirar antes de aceptar.
     fn revisar(&mut self) {
         let l = &self.lectura;
-        // La mediana y no el mínimo: un punto en 0,0 no puede arrastrar el origen.
-        let origen = |eje: fn(&anahi_formato::PuntoLeido) -> f64| {
-            let mut v: Vec<f64> = l.puntos.iter().map(eje).collect();
-            v.sort_by(f64::total_cmp);
-            (v.get(v.len() / 2).copied().unwrap_or(0.0) / 1000.0).floor() * 1000.0
-        };
-        self.origen = [origen(|p| p.este), origen(|p| p.norte)];
-        self.puntos = l
-            .puntos
-            .iter()
-            .map(|p| Punto {
-                x: p.este - self.origen[0],
-                y: p.norte - self.origen[1],
-                z: p.cota,
-            })
-            .collect();
+        let origen = origen_de(&l.puntos);
+        self.puntos = l.puntos.iter().map(|p| local(p, origen)).collect();
         self.errores = l.errores.iter().cloned().collect();
         self.usar = vec![true; self.puntos.len()];
         self.atipicos = atipicos(&self.puntos);
@@ -175,21 +162,14 @@ impl Importar {
     }
 
     fn armar(&self) -> Result<Proyecto, String> {
-        let elegidos = || (0..self.puntos.len()).filter(|i| self.usar[*i]);
-        Proyecto::nuevo(Levantamiento {
-            nombre: self.archivo.clone(),
-            sistema: SISTEMAS[self.sistema].to_owned(),
-            origen: self.origen,
-            puntos: elegidos().map(|i| self.puntos[i]).collect(),
-            fichas: elegidos()
-                .map(|i| Ficha {
-                    nombre: self.lectura.puntos[i].nombre.clone(),
-                    codigo: self.lectura.puntos[i].codigo.clone(),
-                })
-                .collect(),
-            breaklines: Vec::new(),
-            repetidos: self.regla,
-        })
+        let fuente = Fuente {
+            archivo: self.archivo.clone(),
+            original: self.original.clone(),
+            ajuste: (!self.es_xml).then(|| self.ajuste.clone()),
+            puntos: self.lectura.puntos.clone(),
+        };
+        let excluidos = (0..self.puntos.len()).filter(|i| !self.usar[*i]).collect();
+        Proyecto::importado(fuente, excluidos, self.regla, SISTEMAS[self.sistema])
     }
 
     pub fn mostrar(&mut self, ctx: &Context, t: &Tema) -> Salida {

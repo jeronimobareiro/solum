@@ -213,6 +213,25 @@ pub enum Repetidos {
     Maxima,
 }
 
+impl Repetidos {
+    pub const TODOS: [Self; 5] = [Self::Promedio, Self::Primero, Self::Ultimo, Self::Minima, Self::Maxima];
+
+    /// Nombre estable para los archivos.
+    pub fn clave(self) -> &'static str {
+        match self {
+            Self::Promedio => "promedio",
+            Self::Primero => "primero",
+            Self::Ultimo => "ultimo",
+            Self::Minima => "minima",
+            Self::Maxima => "maxima",
+        }
+    }
+
+    pub fn de_clave(s: &str) -> Option<Self> {
+        Self::TODOS.into_iter().find(|r| r.clave() == s)
+    }
+}
+
 /// Grupos de puntos que distan menos de `tolerancia` en planta del primero de su grupo.
 /// Solo trae los grupos de dos o más.
 pub fn repetidos(puntos: &[Punto], tolerancia: f64) -> Vec<Vec<usize>> {

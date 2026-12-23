@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! El terreno abierto con su plataforma, y el levantamiento de ejemplo, que es generado.
 
+use std::sync::Arc;
+
+use anahi_formato::slm::{self, Ajeno, Documento, Fuente};
+use anahi_formato::{PuntoLeido, texto};
 use anahi_geom::{Plataforma, Punto, Repetidos, Talud, Tin, Volumen, unificar};
 
 const ESQUINA: [f64; 2] = [102.0, 112.0];
@@ -47,15 +51,36 @@ pub struct Ficha {
     pub codigo: String,
 }
 
-/// Lo que hace falta para armar un terreno.
-pub struct Levantamiento {
-    pub nombre: String,
-    pub sistema: String,
-    pub origen: [f64; 2],
-    pub puntos: Vec<Punto>,
-    pub fichas: Vec<Ficha>,
-    pub breaklines: Vec<Vec<Punto>>,
-    pub repetidos: Repetidos,
+/// Lo que la persona puede cambiar después de importar. Deshacer vuelve a uno anterior.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Estado {
+    pub excluidos: Vec<usize>,
+    pub equidistancia: f64,
+    pub lado_maximo: Option<f64>,
+    pub plataforma: Option<Plataforma>,
+}
+
+/// Nombre de la fuente generada: así un ejemplo guardado sigue diciendo que no es real.
+const EJEMPLO: &str = "Terreno de ejemplo (generado).csv";
+
+/// Origen local del levantamiento, múltiplo de 1.000 m: restarlo es exacto en f64.
+///
+/// Sale de la mediana y no del mínimo: un punto en 0,0 no puede arrastrarlo.
+pub fn origen_de(puntos: &[PuntoLeido]) -> [f64; 2] {
+    let eje = |f: fn(&PuntoLeido) -> f64| {
+        let mut v: Vec<f64> = puntos.iter().map(f).collect();
+        v.sort_by(f64::total_cmp);
+        (v.get(v.len() / 2).copied().unwrap_or(0.0) / 1000.0).floor() * 1000.0
+    };
+    [eje(|p| p.este), eje(|p| p.norte)]
+}
+
+pub fn local(p: &PuntoLeido, origen: [f64; 2]) -> Punto {
+    Punto {
+        x: p.este - origen[0],
+        y: p.norte - origen[1],
+        z: p.cota,
+    }
 }
 
 pub struct Proyecto {
@@ -63,7 +88,16 @@ pub struct Proyecto {
     pub sistema: String,
     /// `true` si es el terreno inventado con que arranca la prueba.
     pub ejemplo: bool,
-    /// Origen local, múltiplo de 1.000 m: restarlo es exacto en f64.
+    /// Archivo importado, que no cambia nunca.
+    pub fuente: Arc<Fuente>,
+    /// Puntos de la fuente que no se usan.
+    pub excluidos: Vec<usize>,
+    /// Lugar en la fuente de cada uno de `puntos`.
+    pub indices: Vec<usize>,
+    repetidos: Repetidos,
+    /// Breaklines como se guardan: norte, este y cota.
+    lineas: Vec<Vec<[f64; 3]>>,
+    ajeno: Ajeno,
     pub origen: [f64; 2],
     pub esquina: [f64; 2],
     pub extension: [f64; 2],
@@ -136,7 +170,8 @@ impl Proyecto {
             let (u, v) = (azar.sig(), azar.sig());
             puntos.push(en(u, v));
         }
-        let breaklines: Vec<Vec<Punto>> = [
+        let origen = [435_000.0, 7_240_000.0];
+        let lineas: Vec<Vec<[f64; 3]>> = [
             [[0.03, 0.10], [0.12, 0.30], [0.15, 0.55], [0.10, 0.90]],
             [[0.20, 0.06], [0.30, 0.10], [0.44, 0.07], [0.60, 0.12]],
             [[0.80, 0.10], [0.84, 0.30], [0.82, 0.55], [0.88, 0.80]],
@@ -152,25 +187,26 @@ impl Proyecto {
                     v.push(en(w[0][0] + f * (w[1][0] - w[0][0]), w[0][1] + f * (w[1][1] - w[0][1])));
                 }
             }
-            v
+            v.iter()
+                .map(|p: &Punto| [origen[1] + p.y, origen[0] + p.x, p.z])
+                .collect()
         })
         .collect();
-        let fichas = (1..=puntos.len())
-            .map(|i| Ficha {
-                nombre: i.to_string(),
-                codigo: "TN".to_owned(),
-            })
-            .collect();
-        let mut p = Self::nuevo(Levantamiento {
-            nombre: "Terreno de ejemplo".to_owned(),
-            sistema: "UTM 21S".to_owned(),
-            origen: [435_000.0, 7_240_000.0],
-            puntos,
-            fichas,
-            breaklines,
-            repetidos: Repetidos::Promedio,
-        })?;
-        p.ejemplo = true;
+        let mut csv = "Punto,Norte,Este,Cota,Código\n".to_owned();
+        for (i, p) in puntos.iter().enumerate() {
+            let (n, e) = (origen[1] + p.y, origen[0] + p.x);
+            csv += &format!("{},{n:.3},{e:.3},{:.3},TN\n", i + 1, p.z);
+        }
+        let ajuste = texto::detectar(&csv).ajuste;
+        let fuente = Fuente {
+            archivo: EJEMPLO.to_owned(),
+            puntos: texto::leer(&csv, &ajuste)?.puntos,
+            ajuste: Some(ajuste),
+            original: csv.into_bytes(),
+        };
+        let mut p = Self::armar(Arc::new(fuente), Vec::new(), lineas, Repetidos::Promedio)?;
+        p.nombre = "Terreno de ejemplo".to_owned();
+        p.sistema = "UTM 21S".to_owned();
         p.lado_maximo = None;
         p.tin.limitar(None);
         p.hay_plataforma = true;
@@ -187,13 +223,157 @@ impl Proyecto {
         Ok(p)
     }
 
-    /// Triangula un levantamiento y elige la equidistancia y el límite de lado según sus datos.
-    pub fn nuevo(l: Levantamiento) -> Result<Self, String> {
-        let unicos = unificar(&l.puntos, TOLERANCIA, l.repetidos);
+    /// Terreno recién importado, todavía sin plataforma.
+    pub fn importado(
+        fuente: Fuente,
+        excluidos: Vec<usize>,
+        repetidos: Repetidos,
+        sistema: &str,
+    ) -> Result<Self, String> {
+        let mut p = Self::armar(Arc::new(fuente), excluidos, Vec::new(), repetidos)?;
+        sistema.clone_into(&mut p.sistema);
+        p.trazar_curvas();
+        p.recalcular();
+        Ok(p)
+    }
+
+    /// Proyecto guardado. `nombre` es el del archivo.
+    pub fn desde(d: Documento, nombre: &str) -> Result<Self, String> {
+        let repetidos = Repetidos::de_clave(&d.superficie.duplicados)
+            .ok_or_else(|| format!("Regla de puntos repetidos desconocida: «{}».", d.superficie.duplicados))?;
+        let mut p = Self::armar(Arc::new(d.fuente), d.excluidos, d.breaklines, repetidos)?;
+        nombre.clone_into(&mut p.nombre);
+        p.sistema = d.sistema;
+        p.ajeno = d.ajeno;
+        let plataforma = match &d.plataformas[..] {
+            [] => None,
+            [f] => Some(Plataforma {
+                centro: [f.este - p.origen[0], f.norte - p.origen[1]],
+                largo: f.largo,
+                ancho: f.ancho,
+                cota: f.cota,
+                talud_corte: f.talud_corte,
+                talud_relleno: f.talud_relleno,
+            }),
+            v => {
+                return Err(format!(
+                    "El proyecto trae {} plataformas y esta versión abre una.",
+                    v.len()
+                ));
+            }
+        };
+        // Medidas absurdas no fallan: tardarían horas. Mejor decirlo.
+        let sensata = plataforma.is_none_or(|f| {
+            f.largo.max(f.ancho) <= 5000.0
+                && [f.talud_corte, f.talud_relleno]
+                    .iter()
+                    .all(|t| (0.01..=100.0).contains(t))
+                && f.cota.abs() < 1.0e5
+        });
+        let curvas = (p.cota_max - p.cota_min) / d.superficie.equidistancia;
+        if !sensata || curvas > 5000.0 {
+            return Err("El proyecto trae medidas fuera de lo razonable.".to_owned());
+        }
+        p.aplicar(Estado {
+            excluidos: p.excluidos.clone(),
+            equidistancia: d.superficie.equidistancia,
+            lado_maximo: d.superficie.lado_maximo,
+            plataforma,
+        })?;
+        Ok(p)
+    }
+
+    pub fn documento(&self) -> Documento {
+        let f = self.plataforma;
+        Documento {
+            sistema: self.sistema.clone(),
+            fuente: Fuente::clone(&self.fuente),
+            excluidos: self.excluidos.clone(),
+            breaklines: self.lineas.clone(),
+            superficie: slm::Superficie {
+                nombre: "Terreno natural".to_owned(),
+                duplicados: self.repetidos.clave().to_owned(),
+                lado_maximo: self.lado_maximo,
+                equidistancia: self.equidistancia,
+            },
+            plataformas: self
+                .hay_plataforma
+                .then(|| slm::Plataforma {
+                    nombre: "P1".to_owned(),
+                    norte: self.origen[1] + f.centro[1],
+                    este: self.origen[0] + f.centro[0],
+                    largo: f.largo,
+                    ancho: f.ancho,
+                    cota: f.cota,
+                    talud_corte: f.talud_corte,
+                    talud_relleno: f.talud_relleno,
+                })
+                .into_iter()
+                .collect(),
+            ajeno: self.ajeno.clone(),
+        }
+    }
+
+    pub fn estado(&self) -> Estado {
+        Estado {
+            excluidos: self.excluidos.clone(),
+            equidistancia: self.equidistancia,
+            lado_maximo: self.lado_maximo,
+            plataforma: self.hay_plataforma.then_some(self.plataforma),
+        }
+    }
+
+    /// Pasa a otro estado y recalcula. Si no se puede, deja todo como estaba.
+    pub fn aplicar(&mut self, e: Estado) -> Result<(), String> {
+        if e.excluidos != self.excluidos {
+            let nuevo = Self::armar(self.fuente.clone(), e.excluidos, self.lineas.clone(), self.repetidos)?;
+            let anterior = std::mem::replace(self, nuevo);
+            self.nombre = anterior.nombre;
+            self.sistema = anterior.sistema;
+            self.ajeno = anterior.ajeno;
+            self.version = anterior.version;
+        }
+        self.equidistancia = e.equidistancia;
+        self.lado_maximo = e.lado_maximo;
+        self.hay_plataforma = e.plataforma.is_some();
+        if let Some(f) = e.plataforma {
+            self.plataforma = f;
+        }
+        self.limitar();
+        Ok(())
+    }
+
+    /// Triangula y propone la equidistancia y el límite de lado según los datos.
+    fn armar(
+        fuente: Arc<Fuente>,
+        mut excluidos: Vec<usize>,
+        lineas: Vec<Vec<[f64; 3]>>,
+        repetidos: Repetidos,
+    ) -> Result<Self, String> {
+        excluidos.sort_unstable();
+        excluidos.dedup();
+        let origen = origen_de(&fuente.puntos);
+        let indices: Vec<usize> = (0..fuente.puntos.len())
+            .filter(|i| excluidos.binary_search(i).is_err())
+            .collect();
+        let puntos: Vec<Punto> = indices.iter().map(|i| local(&fuente.puntos[*i], origen)).collect();
+        let breaklines: Vec<Vec<Punto>> = lineas
+            .iter()
+            .map(|l| {
+                l.iter()
+                    .map(|[n, e, z]| Punto {
+                        x: e - origen[0],
+                        y: n - origen[1],
+                        z: *z,
+                    })
+                    .collect()
+            })
+            .collect();
+        let unicos = unificar(&puntos, TOLERANCIA, repetidos);
         if unicos.len() < 3 {
             return Err("Hacen falta al menos tres puntos en lugares distintos.".to_owned());
         }
-        let (mut tin, omitidas) = Tin::nuevo(&unicos, &l.breaklines).map_err(|e| e.to_string())?;
+        let (mut tin, omitidas) = Tin::nuevo(&unicos, &breaklines).map_err(|e| e.to_string())?;
         if omitidas > 0 {
             return Err(format!("{omitidas} tramos de breakline se cruzan"));
         }
@@ -213,16 +393,28 @@ impl Proyecto {
             .into_iter()
             .find(|e| (cota_max - cota_min) / e <= 30.0)
             .unwrap_or(10.0);
-        let mut p = Self {
-            nombre: l.nombre,
-            sistema: l.sistema,
-            ejemplo: false,
-            origen: l.origen,
+        Ok(Self {
+            nombre: fuente.archivo.clone(),
+            sistema: String::new(),
+            ejemplo: fuente.archivo == EJEMPLO,
+            fichas: indices
+                .iter()
+                .map(|i| Ficha {
+                    nombre: fuente.puntos[*i].nombre.clone(),
+                    codigo: fuente.puntos[*i].codigo.clone(),
+                })
+                .collect(),
+            fuente,
+            excluidos,
+            indices,
+            repetidos,
+            lineas,
+            ajeno: Ajeno::default(),
+            origen,
             esquina: [x0, y0],
             extension: [x1 - x0, y1 - y0],
-            puntos: l.puntos,
-            fichas: l.fichas,
-            breaklines: l.breaklines,
+            puntos,
+            breaklines,
             tin,
             lado_maximo: Some(lado),
             curvas: Vec::new(),
@@ -243,10 +435,7 @@ impl Proyecto {
             paso_volumen: PASO_VOLUMEN,
             mapa: Mapa::default(),
             version: 0,
-        };
-        p.trazar_curvas();
-        p.recalcular();
-        Ok(p)
+        })
     }
 
     /// Rehace las curvas de nivel con la equidistancia elegida.
@@ -297,6 +486,12 @@ impl Proyecto {
 
     pub fn recalcular(&mut self) {
         self.version += 1;
+        // El centro se guarda en coordenadas del sistema: se redondea a lo que ahí se puede escribir,
+        // y un proyecto abierto da los mismos números que antes de guardarlo.
+        for k in 0..2 {
+            let c = &mut self.plataforma.centro[k];
+            *c = (self.origen[k] + *c) - self.origen[k];
+        }
         if !self.hay_plataforma {
             self.taludes.clear();
             self.volumen = Volumen::default();
@@ -464,16 +659,75 @@ mod pruebas {
         assert!((m[m.len() / 2].fin - 109.5).abs() < 1e-9);
     }
 
-    fn levantamiento(puntos: Vec<Punto>) -> Levantamiento {
-        Levantamiento {
-            nombre: "prueba".to_owned(),
-            sistema: String::new(),
-            origen: [0.0; 2],
-            fichas: Vec::new(),
+    fn terreno(puntos: Vec<Punto>) -> Result<Proyecto, String> {
+        let puntos = puntos
+            .iter()
+            .map(|p| PuntoLeido {
+                linea: 1,
+                nombre: String::new(),
+                norte: p.y,
+                este: p.x,
+                cota: p.z,
+                codigo: String::new(),
+            })
+            .collect();
+        let fuente = Fuente {
+            archivo: "prueba.csv".to_owned(),
+            original: Vec::new(),
+            ajuste: None,
             puntos,
-            breaklines: Vec::new(),
-            repetidos: Repetidos::Promedio,
-        }
+        };
+        Proyecto::importado(fuente, Vec::new(), Repetidos::Promedio, "")
+    }
+
+    #[test]
+    fn abrir_lo_guardado_da_los_mismos_numeros() {
+        let mut p = Proyecto::ejemplo().unwrap();
+        p.plataforma.centro = [180.0 + 1.0 / 3.0, 154.123_456_789_1];
+        p.equidistancia = 0.25;
+        p.aplicar(Estado {
+            excluidos: vec![700, 3],
+            lado_maximo: Some(12.5),
+            ..p.estado()
+        })
+        .unwrap();
+        let b = slm::escribir(&p.documento()).unwrap();
+        let q = Proyecto::desde(slm::leer(&b).unwrap(), "obra").unwrap();
+        assert_eq!(q.estado(), p.estado());
+        assert_eq!(q.documento(), p.documento());
+        // Idénticos, no parecidos.
+        assert_eq!(q.volumen, p.volumen);
+        assert_eq!(q.tin.vertices, p.tin.vertices);
+        assert_eq!(q.tin.caras, p.tin.caras);
+        assert_eq!((q.puntos.len(), q.nombre.as_str(), q.ejemplo), (1418, "obra", true));
+    }
+
+    #[test]
+    fn excluir_y_volver_atras() {
+        let mut p = Proyecto::ejemplo().unwrap();
+        let (antes, volumen, version) = (p.estado(), p.volumen, p.version);
+        // El punto más cercano al centro de la plataforma: sacarlo tiene que cambiar el volumen.
+        let c = p.plataforma.centro;
+        let d = |i: usize| (p.puntos[i].x - c[0]).hypot(p.puntos[i].y - c[1]);
+        let dentro = (0..p.puntos.len()).min_by(|a, b| d(*a).total_cmp(&d(*b))).unwrap();
+        p.aplicar(Estado {
+            excluidos: vec![dentro],
+            ..antes.clone()
+        })
+        .unwrap();
+        assert_eq!((p.puntos.len(), p.indices[dentro]), (1419, dentro + 1));
+        assert_ne!(p.volumen, volumen);
+        p.aplicar(antes.clone()).unwrap();
+        assert_eq!((p.estado(), p.volumen), (antes, volumen));
+        assert!(p.version > version);
+        // Un cambio imposible no rompe lo que había.
+        let todos = Estado {
+            excluidos: (0..1420).collect(),
+            ..p.estado()
+        };
+        p.lineas.clear();
+        assert!(p.aplicar(todos).is_err());
+        assert_eq!(p.puntos.len(), 1420);
     }
 
     #[test]
@@ -484,7 +738,7 @@ mod pruebas {
             vec![p(0.0, 0.0), p(0.0, 0.0), p(1.0, 0.0)],
             vec![p(0.0, 0.0), p(1.0, 1.0), p(2.0, 2.0)],
         ] {
-            assert!(Proyecto::nuevo(levantamiento(v)).is_err());
+            assert!(terreno(v).is_err());
         }
     }
 
@@ -495,7 +749,7 @@ mod pruebas {
             y: f64::from(k / 20) * 10.0,
             z: 50.0,
         });
-        let mut p = Proyecto::nuevo(levantamiento(v.collect())).unwrap();
+        let mut p = terreno(v.collect()).unwrap();
         assert_eq!(p.volumen, Volumen::default());
         p.agregar_plataforma([1.0e6, 0.0]);
         assert!(p.volumen.corte + p.volumen.relleno < 1e-9);

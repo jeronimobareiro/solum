@@ -4,6 +4,7 @@
 // En Windows, sin ventana de consola detrás.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod archivo;
 mod controles;
 mod datos;
 mod estilo;
@@ -26,12 +27,18 @@ pub struct Opciones {
     pub malla: Option<f64>,
     pub medir: Option<u32>,
     pub importar: Option<std::path::PathBuf>,
+    /// Proyecto pasado por el sistema al abrirlo con doble clic.
+    pub abrir: Option<std::path::PathBuf>,
 }
 
 fn opciones() -> Opciones {
     let mut o = Opciones::default();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
+        if !a.starts_with("--") {
+            o.abrir = Some(a.into());
+            continue;
+        }
         let v = args.next().unwrap_or_default();
         match a.as_str() {
             "--tema" => o.oscuro = v == "oscuro",

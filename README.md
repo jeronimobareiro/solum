@@ -9,7 +9,7 @@ cargo run --release -p solum-app
 cargo test
 ```
 
-- `crates/anahi-formato`: lectura de puntos en CSV, TXT y LandXML.
+- `crates/anahi-formato`: lectura de puntos en CSV, TXT y LandXML, y proyectos `.slm` ([formato](docs/formato-slm.md)).
 - `crates/anahi-geom`: geometría mínima de Anahi, el núcleo de Solum.
 - `crates/solum-app`: la ventana.
 

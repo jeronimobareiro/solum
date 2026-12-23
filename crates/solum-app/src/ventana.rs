@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Arma las zonas de la ventana. El contenido de cada una es un método corto.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -10,9 +11,13 @@ use eframe::egui::{
 };
 use egui_extras::{Column, TableBuilder};
 
+use anahi_formato::slm;
+
 use crate::Opciones;
+use crate::archivo;
+use crate::archivo::{Accion, Archivo};
 use crate::controles::{dato, etapa, etiqueta, fila, grupo, grupo_sobre, icono, pestana, separador, titulo_grupo};
-use crate::datos::{EQUIDISTANCIAS, Proyecto, lado_propuesto, paso_para};
+use crate::datos::{EQUIDISTANCIAS, Estado, Proyecto, lado_propuesto, paso_para};
 use crate::estilo::{self, Tema, con_signo, corto, media, num, semi};
 use crate::iconos;
 use crate::importar::{self, Importar, Salida};
@@ -53,7 +58,9 @@ fn eleccion(etapa: usize) -> Eleccion {
 pub struct Ventana {
     p: Proyecto,
     importar: Option<Importar>,
-    aviso: Option<String>,
+    /// Título y texto de un error que la persona tiene que ver.
+    aviso: Option<(&'static str, String)>,
+    archivo: Archivo,
     oscuro: bool,
     etapa: usize,
     tabla: usize,
@@ -88,6 +95,7 @@ impl Ventana {
         let mut v = Self {
             seccion: p.seccion_inicial(),
             orbita: Orbita::para(p.extension),
+            archivo: Archivo::nuevo(p.estado()),
             p,
             importar: None,
             aviso: None,
@@ -119,13 +127,16 @@ impl Ventana {
         if let Some(ruta) = o.importar {
             v.abrir_puntos(&ruta);
         }
+        if let Some(ruta) = o.abrir {
+            v.abrir_proyecto(&ruta);
+        }
         Ok(v)
     }
 
-    fn abrir_puntos(&mut self, ruta: &std::path::Path) {
+    fn abrir_puntos(&mut self, ruta: &Path) {
         match Importar::abrir(ruta) {
             Ok(i) => self.importar = Some(i),
-            Err(e) => self.aviso = Some(e),
+            Err(e) => self.aviso = Some(("No se pudo importar", e)),
         }
     }
 
@@ -133,7 +144,15 @@ impl Ventana {
     fn importacion(&mut self, ctx: &Context) {
         let t = self.t();
         if let Some(ruta) = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf())) {
-            self.abrir_puntos(&ruta);
+            let proyecto = ruta.extension().is_some_and(|e| e.eq_ignore_ascii_case("slm"));
+            self.pedir(
+                ctx,
+                if proyecto {
+                    Accion::Abrir(Some(ruta))
+                } else {
+                    Accion::Importar(Some(ruta))
+                },
+            );
         }
         if let Some(i) = &mut self.importar {
             match i.mostrar(ctx, t) {
@@ -141,21 +160,17 @@ impl Ventana {
                 Salida::Cancelar => self.importar = None,
                 Salida::Listo(p) => {
                     self.importar = None;
-                    self.p = *p;
-                    self.seccion = self.p.seccion_inicial();
-                    self.orbita = Orbita::para(self.p.extension);
-                    self.malla = None;
-                    self.camara.encuadrada = true;
-                    self.ir_a(0);
+                    self.archivo = Archivo::sin_guardar(p.estado());
+                    self.mostrar_proyecto(*p);
                 }
             }
         }
-        if let Some(texto) = &self.aviso {
+        if let Some((titulo, texto)) = &self.aviso {
             let cerrar = egui::Modal::new(egui::Id::unique("aviso"))
                 .frame(Frame::popup(&ctx.global_style()).inner_margin(18))
                 .show(ctx, |ui| {
                     ui.set_width(420.0);
-                    ui.label(RichText::new("No se pudo importar").font(semi(14.0)));
+                    ui.label(RichText::new(*titulo).font(semi(14.0)));
                     ui.add_space(6.0);
                     ui.label(texto);
                     ui.add_space(10.0);
@@ -163,6 +178,156 @@ impl Ventana {
                 });
             if cerrar.inner || cerrar.should_close() {
                 self.aviso = None;
+            }
+        }
+    }
+
+    fn mostrar_proyecto(&mut self, p: Proyecto) {
+        self.p = p;
+        self.seccion = self.p.seccion_inicial();
+        self.orbita = Orbita::para(self.p.extension);
+        self.malla = None;
+        self.camara.encuadrada = true;
+        // Con plataforma, se ve de entrada.
+        self.ir_a(usize::from(self.p.hay_plataforma));
+    }
+
+    fn abrir_proyecto(&mut self, ruta: &Path) {
+        let nombre = ruta
+            .file_stem()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        match slm::abrir(ruta).and_then(|d| Proyecto::desde(d, &nombre)) {
+            Ok(p) => {
+                self.archivo = Archivo::de(ruta.to_owned(), p.estado());
+                self.mostrar_proyecto(p);
+            }
+            Err(e) => self.aviso = Some(("No se pudo abrir el proyecto", e)),
+        }
+    }
+
+    /// Guarda y dice si quedó guardado. Pide un lugar si no lo tiene o si `otro` lo exige.
+    fn guardar(&mut self, otro: bool) -> bool {
+        let ruta = match self.archivo.ruta.clone().filter(|_| !otro) {
+            Some(r) => r,
+            None => match archivo::elegir_destino(&self.p.nombre) {
+                Some(r) => r,
+                None => return false,
+            },
+        };
+        match slm::guardar(&ruta, &self.p.documento()) {
+            Ok(()) => {
+                if let Some(n) = ruta.file_stem() {
+                    self.p.nombre = n.to_string_lossy().into_owned();
+                }
+                self.archivo.guardado(ruta, self.p.estado());
+                true
+            }
+            Err(e) => {
+                self.aviso = Some(("No se pudo guardar", e));
+                false
+            }
+        }
+    }
+
+    /// Hace la acción, o pregunta antes si se perderían cambios.
+    fn pedir(&mut self, ctx: &Context, a: Accion) {
+        if self.archivo.con_cambios(&self.p.estado()) {
+            self.archivo.pendiente = Some(a);
+        } else {
+            self.hacer(ctx, a);
+        }
+    }
+
+    fn hacer(&mut self, ctx: &Context, a: Accion) {
+        match a {
+            Accion::Cerrar => {
+                self.archivo.cerrando = true;
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+            Accion::Abrir(ruta) => {
+                if let Some(r) = ruta.or_else(archivo::elegir_proyecto) {
+                    self.abrir_proyecto(&r);
+                }
+            }
+            Accion::Importar(ruta) => {
+                if let Some(r) = ruta.or_else(importar::elegir_archivo) {
+                    self.abrir_puntos(&r);
+                }
+            }
+        }
+    }
+
+    fn deshacer(&mut self, adelante: bool) {
+        let Some(e) = self.archivo.mover(adelante) else { return };
+        self.cambiar(e);
+    }
+
+    /// Pasa a otro estado del proyecto; el punto elegido puede haber dejado de existir.
+    fn cambiar(&mut self, e: Estado) {
+        let otros_puntos = e.excluidos != self.p.excluidos;
+        if let Err(e) = self.p.aplicar(e) {
+            self.aviso = Some(("No se pudo cambiar", e));
+        } else if otros_puntos && matches!(self.eleccion, Eleccion::Puntos(_)) {
+            self.eleccion = Eleccion::Puntos(None);
+        }
+    }
+
+    /// Atajos, historial, cierre de la ventana y pregunta por cambios sin guardar.
+    fn atender_archivo(&mut self, ctx: &Context) {
+        use egui::{KeyboardShortcut, Modifiers};
+        let bloqueado = self.importar.is_some() || self.aviso.is_some() || self.archivo.pendiente.is_some();
+        if ctx.input(|i| i.viewport().close_requested())
+            && !self.archivo.cerrando
+            && self.archivo.con_cambios(&self.p.estado())
+        {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.archivo.pendiente = Some(Accion::Cerrar);
+        }
+        if !bloqueado {
+            // Un arrastre o un número a medio escribir es un solo paso.
+            let editando = ctx.input(|i| i.pointer.any_down()) || ctx.egui_wants_keyboard_input();
+            if !editando {
+                self.archivo.anotar(self.p.estado());
+            }
+            let pulsa = |m, k| ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(m, k)));
+            let mayus = Modifiers::COMMAND | Modifiers::SHIFT;
+            if pulsa(mayus, Key::S) {
+                self.guardar(true);
+            } else if pulsa(Modifiers::COMMAND, Key::S) {
+                self.guardar(false);
+            } else if pulsa(Modifiers::COMMAND, Key::O) {
+                self.pedir(ctx, Accion::Abrir(None));
+            } else if !editando && (pulsa(mayus, Key::Z) || pulsa(Modifiers::COMMAND, Key::Y)) {
+                self.deshacer(true);
+            } else if !editando && pulsa(Modifiers::COMMAND, Key::Z) {
+                self.deshacer(false);
+            }
+        }
+        if self.archivo.pendiente.is_some() && self.aviso.is_none() {
+            let m = egui::Modal::new(egui::Id::unique("sin guardar"))
+                .frame(Frame::popup(&ctx.global_style()).inner_margin(18))
+                .show(ctx, |ui| {
+                    ui.set_width(400.0);
+                    ui.label(RichText::new("Hay cambios sin guardar").font(semi(14.0)));
+                    ui.add_space(6.0);
+                    ui.label(format!("¿Guardás «{}» antes de seguir?", self.p.nombre));
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        [
+                            ui.button(RichText::new("Guardar").font(media(13.0))).clicked(),
+                            ui.button("No guardar").clicked(),
+                            ui.button("Cancelar").clicked(),
+                        ]
+                    })
+                    .inner
+                });
+            let [guardar, descartar, cancelar] = m.inner;
+            if cancelar || m.should_close() {
+                self.archivo.pendiente = None;
+            } else if (descartar || (guardar && self.guardar(false)))
+                && let Some(a) = self.archivo.pendiente.take()
+            {
+                self.hacer(ctx, a);
             }
         }
     }
@@ -271,6 +436,7 @@ impl eframe::App for Ventana {
             .frame(Frame::new())
             .show(ui, |ui| self.lienzo(ui));
         self.importacion(&ctx);
+        self.atender_archivo(&ctx);
         self.medir(&ctx);
     }
 }
@@ -290,21 +456,40 @@ impl Ventana {
         ui.horizontal_centered(|ui| {
             let (l, _) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::hover());
             iconos::logo(ui, l.center(), 28.0);
-            ui.add_enabled_ui(false, |ui| {
-                for (c, n) in [
-                    ("guardar", "Guardar"),
-                    ("abrir", "Abrir"),
-                    ("deshacer", "Deshacer"),
-                    ("rehacer", "Rehacer"),
-                ] {
-                    icono(ui, t, c, n, false, 28.0);
+            if icono(
+                ui,
+                t,
+                "guardar",
+                "Guardar (Ctrl+S). Con otro nombre: Ctrl+Mayús+S",
+                false,
+                28.0,
+            )
+            .clicked()
+            {
+                self.guardar(false);
+            }
+            if icono(ui, t, "abrir", "Abrir un proyecto (Ctrl+O)", false, 28.0).clicked() {
+                self.pedir(&ctx, Accion::Abrir(None));
+            }
+            for (clave, nombre, adelante) in [
+                ("deshacer", "Deshacer (Ctrl+Z)", false),
+                ("rehacer", "Rehacer (Ctrl+Y)", true),
+            ] {
+                let hay = self.archivo.puede(adelante);
+                let b = ui
+                    .add_enabled_ui(hay, |ui| icono(ui, t, clave, nombre, false, 28.0))
+                    .inner;
+                if b.clicked() {
+                    self.deshacer(adelante);
                 }
-            });
+            }
             ui.label(RichText::new(&self.p.nombre).font(semi(13.0)));
-            ui.label(RichText::new("Prueba de interfaz").color(t.texto_3));
+            if self.archivo.con_cambios(&self.p.estado()) {
+                ui.label(RichText::new("Sin guardar").color(t.texto_3));
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if icono(ui, t, "cerrar", "Cerrar", false, 30.0).clicked() {
-                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                    self.pedir(&ctx, Accion::Cerrar);
                 }
                 if icono(ui, t, "maximizar", "Maximizar", false, 30.0).clicked() {
                     ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximizada));
@@ -444,8 +629,9 @@ impl Ventana {
         if agregar {
             self.agregar_plataforma();
         }
-        if elegir && let Some(ruta) = importar::elegir_archivo() {
-            self.abrir_puntos(&ruta);
+        if elegir {
+            let ctx = ui.ctx().clone();
+            self.pedir(&ctx, Accion::Importar(None));
         }
     }
 
@@ -468,6 +654,7 @@ impl Ventana {
         };
         Self::cabecera(ui, &titulo);
         let (mut cambio, mut curvas, mut limite, mut agregar) = (false, false, false, false);
+        let mut excluidos = None;
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             Frame::new()
                 .inner_margin(Margin {
@@ -490,12 +677,26 @@ impl Ventana {
                             dato(ui, t, "Este", &num(p.origen[0] + q.x, 3));
                             dato(ui, t, "Cota", &num(q.z, 3));
                             dato(ui, t, "Código", &p.fichas[i].codigo);
+                            ui.add_space(6.0);
+                            if ui.button("No usar este punto").clicked() {
+                                let mut e = p.excluidos.clone();
+                                e.push(p.indices[i]);
+                                e.sort_unstable();
+                                excluidos = Some(e);
+                            }
                         }
                         Eleccion::Puntos(None) => {
                             dato(ui, t, "Cantidad", &num(p.puntos.len() as f64, 0));
                             dato(ui, t, "Cota mínima", &format!("{} m", num(p.cota_min, 2)));
                             dato(ui, t, "Cota máxima", &format!("{} m", num(p.cota_max, 2)));
                             ui.label(RichText::new("Tocá un punto en la planta para ver sus datos.").color(t.texto_3));
+                            if !p.excluidos.is_empty() {
+                                ui.add_space(6.0);
+                                dato(ui, t, "Sin usar", &num(p.excluidos.len() as f64, 0));
+                                if ui.button("Volver a usar todos").clicked() {
+                                    excluidos = Some(Vec::new());
+                                }
+                            }
                         }
                         Eleccion::Superficie => {
                             dato(ui, t, "Área", &format!("{} m²", num(p.tin.area(), 0)));
@@ -586,6 +787,13 @@ impl Ventana {
         }
         if limite {
             self.p.limitar();
+        }
+        if let Some(excluidos) = excluidos {
+            let e = Estado {
+                excluidos,
+                ..self.p.estado()
+            };
+            self.cambiar(e);
         }
         if agregar {
             self.agregar_plataforma();
