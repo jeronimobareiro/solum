@@ -18,6 +18,7 @@ use anahi_formato::texto;
 use crate::Opciones;
 use crate::archivo;
 use crate::archivo::{Accion, Archivo, Salidas};
+use crate::codigos::{Biblioteca, Propuesta};
 use crate::controles::{dato, etapa, etiqueta, fila, grupo, grupo_sobre, icono, pestana, separador, titulo_grupo};
 use crate::estilo::{self, Tema, con_signo, corto, media, num, semi};
 use crate::iconos;
@@ -46,6 +47,8 @@ enum Eleccion {
     Diferencias,
     Comparacion,
     Memoria,
+    /// Unir puntos por su código.
+    Codigos,
 }
 
 /// Capas de cada etapa al entrar: cada una muestra lo suyo sin tapar el resto.
@@ -105,6 +108,9 @@ pub struct Ventana {
     /// Por qué no se aceptó el último cambio de una plataforma.
     rechazo: Option<String>,
     medicion: Option<Medicion>,
+    biblioteca: Biblioteca,
+    /// Lo que sale de los códigos, con sus líneas para dibujar. Está mientras el panel está abierto.
+    propuesta: Option<(Propuesta, Vec<Vec<[f64; 2]>>)>,
 }
 
 struct Medicion {
@@ -149,6 +155,8 @@ impl Ventana {
             raton: None,
             arrastre: None,
             rechazo: None,
+            biblioteca: Biblioteca::leer(),
+            propuesta: None,
             medicion: o.medir.map(|n| Medicion {
                 cuadros: n,
                 hechos: 0,
@@ -214,6 +222,10 @@ impl Ventana {
                     self.importar = None;
                     self.archivo = Archivo::sin_guardar(p.estado());
                     self.mostrar_proyecto(*p);
+                    // Si el levantamiento vino codificado, el croquis se propone solo.
+                    if !proponer(&self.p, &mut self.biblioteca).0.lineas.is_empty() {
+                        self.unir_por_codigo();
+                    }
                 }
                 Salida::Comparado(c) => {
                     self.importar = None;
@@ -243,6 +255,12 @@ impl Ventana {
                 self.aviso = None;
             }
         }
+    }
+
+    fn unir_por_codigo(&mut self) {
+        self.en_3d = false;
+        self.ver.breaklines = true;
+        self.eleccion = Eleccion::Codigos;
     }
 
     fn mostrar_proyecto(&mut self, p: Proyecto) {
@@ -978,10 +996,11 @@ impl Ventana {
             Eleccion::Diferencias => "Corte y relleno".to_owned(),
             Eleccion::Comparacion => "Movido entre levantamientos".to_owned(),
             Eleccion::Memoria => "Memoria".to_owned(),
+            Eleccion::Codigos => "Unir por código".to_owned(),
         };
         Self::cabecera(ui, &titulo);
         let (mut curvas, mut limite, mut agregar) = (false, false, false);
-        let mut pedido = None;
+        let (mut pedido, mut unir) = (None, false);
         let rechazo = self.rechazo.clone();
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             Frame::new()
@@ -1005,6 +1024,9 @@ impl Ventana {
                             dato(ui, t, "Este", &num(p.origen[0] + q.x, 3));
                             dato(ui, t, "Cota", &num(q.z, 3));
                             dato(ui, t, "Código", &f.codigo);
+                            if let Some(d) = self.biblioteca.descripcion(&f.codigo) {
+                                dato(ui, t, "Es", d);
+                            }
                             ui.add_space(6.0);
                             let texto = if p.usado[i] {
                                 "No usar este punto"
@@ -1068,6 +1090,10 @@ impl Ventana {
                             if ui.button("Dibujar una breakline").clicked() {
                                 pedido = Some(Pedido::Dibujar(Que::Linea(Clase::Breakline)));
                             }
+                            unir = ui
+                                .button("Unir puntos por código…")
+                                .on_hover_text("Arma las líneas solas con los códigos que anotaste en el campo")
+                                .clicked();
                             if !p.cruces.is_empty() {
                                 grupo(ui, "Cruces con cotas distintas");
                                 let nota = "En cada cruce la superficie usa el promedio. Tocá uno para verlo.";
@@ -1105,6 +1131,16 @@ impl Ventana {
                         Eleccion::Plataforma(k) => pedido = editar_plataforma(ui, t, p, k, rechazo.as_deref()),
                         Eleccion::Comparacion => pedido = comparacion(ui, t, p),
                         Eleccion::Memoria => pedido = memoria(ui, t, p),
+                        Eleccion::Codigos => {
+                            let (a, _) = self.propuesta.get_or_insert_with(|| proponer(p, &mut self.biblioteca));
+                            let (cambio, crear) = a.mostrar(ui, t, &mut self.biblioteca);
+                            if crear {
+                                pedido = Some(Pedido::Lineas([&p.lineas[..], &a.lineas].concat()));
+                            }
+                            if cambio || crear {
+                                self.propuesta = None;
+                            }
+                        }
                         Eleccion::Diferencias => {
                             volumenes(ui, t, p, None);
                             grupo(ui, "Factores");
@@ -1122,6 +1158,13 @@ impl Ventana {
                     }
                 });
         });
+        if unir {
+            self.unir_por_codigo();
+        }
+        let vieja = |(a, _): &(Propuesta, _)| a.version != self.p.version;
+        if self.eleccion != Eleccion::Codigos || self.propuesta.as_ref().is_some_and(vieja) {
+            self.propuesta = None;
+        }
         if curvas {
             self.p.trazar_curvas();
         }
@@ -1377,6 +1420,7 @@ impl Ventana {
                     _ => None,
                 },
                 trazo: self.trazo.as_mut(),
+                propuestas: self.propuesta.as_ref().map_or(&[], |(_, v)| v),
                 filtrados: self.filtrados.as_deref(),
                 seccion: (self.tabla == 1).then_some(&mut self.seccion),
                 trazando: self.trazando,
@@ -1667,6 +1711,12 @@ fn campo(
         .changed()
     })
     .inner
+}
+
+fn proponer(p: &Proyecto, b: &mut Biblioteca) -> (Propuesta, Vec<Vec<[f64; 2]>>) {
+    let a = Propuesta::nueva(p, b);
+    let v = a.trazos(p);
+    (a, v)
 }
 
 /// Datos de la carátula. Lo demás de la memoria sale del proyecto.

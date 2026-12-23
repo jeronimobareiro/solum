@@ -9,6 +9,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+anahi-codigos = { path = "../anahi-codigos" }
 anahi-coord = { path = "../anahi-coord" }
 anahi-crudos = { path = "../anahi-crudos" }
 anahi-dxf = { path = "../anahi-dxf" }

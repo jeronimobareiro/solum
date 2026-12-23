@@ -16,6 +16,7 @@ use eframe::egui::{
 };
 use egui_extras::{Column, TableBuilder};
 
+use crate::config;
 use crate::estilo::{Tema, letra, media, num, semi};
 use crate::importar_dxf::Plano;
 use crate::importar_medicion::Libreta;
@@ -24,6 +25,7 @@ use crate::planta::mezcla;
 use anahi_proyecto::sistema;
 use anahi_proyecto::{Comparado, Proyecto, TOLERANCIA, local, origen_de};
 
+const PERFILES: &str = "perfiles.txt";
 const REGLAS: [(Repetidos, &str); 5] = [
     (Repetidos::Promedio, "Promediar las cotas"),
     (Repetidos::Primero, "Usar el primero"),
@@ -816,33 +818,13 @@ fn rejilla<'a>(ui: &'a mut Ui, columnas: usize, mut titulo: impl FnMut(usize, &m
     })
 }
 
-/// Archivo de perfiles en la carpeta de configuración de cada sistema.
-fn ruta_perfiles() -> Option<PathBuf> {
-    let de = |v: &str| std::env::var_os(v).filter(|s| !s.is_empty()).map(PathBuf::from);
-    let base = if cfg!(windows) {
-        de("APPDATA")
-    } else if cfg!(target_os = "macos") {
-        de("HOME").map(|h| h.join("Library/Application Support"))
-    } else {
-        de("XDG_CONFIG_HOME").or_else(|| de("HOME").map(|h| h.join(".config")))
-    };
-    base.map(|b| b.join("solum").join("perfiles.txt"))
-}
-
 fn leer_perfiles() -> Vec<(String, Ajuste)> {
-    ruta_perfiles()
-        .and_then(|r| std::fs::read_to_string(r).ok())
-        .map(|s| s.lines().filter_map(texto::perfil_de_linea).collect())
-        .unwrap_or_default()
+    config::leer(PERFILES).map_or_else(Vec::new, |s| s.lines().filter_map(texto::perfil_de_linea).collect())
 }
 
 fn escribir_perfiles(p: &[(String, Ajuste)]) -> std::io::Result<()> {
-    let ruta = ruta_perfiles().ok_or_else(|| std::io::Error::other("no encontré la carpeta de configuración"))?;
-    if let Some(c) = ruta.parent() {
-        std::fs::create_dir_all(c)?;
-    }
     let s: String = p.iter().map(|(n, a)| texto::perfil_a_linea(n, a) + "\n").collect();
-    std::fs::write(ruta, s)
+    config::escribir(PERFILES, &s)
 }
 
 #[cfg(test)]

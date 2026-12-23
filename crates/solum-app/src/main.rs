@@ -5,6 +5,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod archivo;
+mod codigos;
+mod config;
 mod controles;
 mod estilo;
 mod iconos;

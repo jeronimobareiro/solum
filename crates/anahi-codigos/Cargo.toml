@@ -1,0 +1,9 @@
+[package]
+name = "anahi-codigos"
+description = "Dibujo automático a partir de los códigos de campo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true

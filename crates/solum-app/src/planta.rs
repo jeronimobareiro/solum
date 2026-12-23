@@ -97,6 +97,8 @@ pub struct Encima<'a> {
     /// Línea elegida: muestra sus vértices y se puede editar.
     pub linea: Option<usize>,
     pub trazo: Option<&'a mut Trazo>,
+    /// Líneas que se proponen y todavía no están en el proyecto.
+    pub propuestas: &'a [Vec<[f64; 2]>],
     /// Puntos que pasan el filtro.
     pub filtrados: Option<&'a [usize]>,
     pub seccion: Option<&'a mut [[f64; 2]; 2]>,
@@ -280,6 +282,10 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, p: &Proyecto, cam: &mut Camara, ver: &Most
         if elegida {
             manijas(&g, r, t, cam, &lugares, cierre(p, i), suelta.is_none());
         }
+    }
+    for l in encima.propuestas {
+        let v: Vec<Pos2> = l.iter().map(|q| xy(*q)).collect();
+        g.add(Shape::line(v, Stroke::new(2.2, t.acento)));
     }
     if ver.breaklines {
         for c in &p.cruces {

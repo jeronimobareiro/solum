@@ -58,6 +58,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 
 [[package]]
+name = "anahi-codigos"
+version = "0.6.0"
+
+[[package]]
 name = "anahi-coord"
 version = "0.6.0"
 
@@ -117,6 +121,7 @@ dependencies = [
 name = "anahi-proyecto"
 version = "0.6.0"
 dependencies = [
+ "anahi-codigos",
  "anahi-coord",
  "anahi-dxf",
  "anahi-formato",
@@ -3190,6 +3195,7 @@ dependencies = [
 name = "solum-app"
 version = "0.6.0"
 dependencies = [
+ "anahi-codigos",
  "anahi-coord",
  "anahi-crudos",
  "anahi-dxf",
