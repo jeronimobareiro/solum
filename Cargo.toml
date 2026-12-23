@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/anahi-formato", "crates/anahi-geom", "crates/solum-app"]
+members = ["crates/*"]
 
 [workspace.package]
 version = "0.0.0"

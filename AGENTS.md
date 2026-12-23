@@ -1,0 +1,36 @@
+# Instrucciones para agentes
+
+Solum: topografía, superficies y movimiento de tierras. Todo en Rust. El núcleo se llama **Anahi** (`crates/anahi-*`); la aplicación, `crates/solum-*`.
+
+## Reglas
+
+- **Sala limpia.** Nada copiado de programas comerciales: ni código, ni íconos, ni textos de manuales. Los formatos se implementan desde su especificación pública y se citan en el código. Si algo no está publicado, se dice y no se inventa.
+- Licencia GPL-3.0-or-later. Cada archivo empieza con `// SPDX-License-Identifier: GPL-3.0-or-later`. Toda dependencia nueva tiene que ser compatible.
+- Los crates `anahi-*` no dependen de egui, wgpu ni `solum-*`, no muestran nada en pantalla y no tienen `unsafe`.
+- Fuera de las pruebas no hay `unwrap`, `expect` ni `panic`. Un archivo dañado da un error en castellano que dice qué falta y en qué línea; nunca se saltea un dato sin avisar.
+- Nombres, comentarios, textos y commits en castellano. Los comentarios explican por qué, no qué.
+- Cada feature cierra con la prueba que dice el plan, contra un valor calculado a mano o con otro método.
+
+## Datos
+
+- Coordenadas en `f64`, en metros. En los archivos, `norte`, `este`, `cota` absolutas. En `anahi-geom`, `x = este`, `y = norte`, `z = cota`, restado el origen local del proyecto (múltiplo de 1.000 m).
+- Taludes en horizontal por vertical: 1,5 es 1,5:1. Pendientes como tangente: 0,05 es 5 %.
+- Los puntos que entran de cualquier equipo salen como `anahi_formato::Lectura` (`PuntoLeido` más errores con su línea).
+
+## Crates
+
+| Crate | Qué hace |
+|---|---|
+| `anahi-geom` | TIN, breaklines, contornos, curvas, plataformas y volúmenes |
+| `anahi-formato` | CSV, TXT, LandXML y el proyecto `.slm` ([formato](docs/formato-slm.md)) |
+| `solum-app` | La ventana |
+
+Un formato o cálculo que no necesita los existentes va en un crate nuevo: `crates/*` ya está en el workspace, así que no hay que tocar ningún archivo compartido salvo `Cargo.lock`. Recibe y devuelve tipos simples propios (vectores de coordenadas y textos), no los de la ventana. Conectarlo a `solum-app` es un cambio aparte.
+
+## Antes de subir
+
+```
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
