@@ -20,8 +20,8 @@ use crate::texto::{Ajuste, Separador, columnas_a_letras, columnas_de_letras};
 const FORMATO: &str = "solum.proyecto";
 const MIMETYPE: &str = "application/x-solum-proyecto";
 const ESQUEMA: u32 = 1;
-/// Módulos que esta versión entiende, todos en la versión 1.
-const PROPIOS: [&str; 4] = ["proyecto", "fuentes", "terreno", "explanacion"];
+/// Módulos que esta versión entiende y hasta qué versión de cada uno.
+const PROPIOS: [(&str, u32); 4] = [("proyecto", 1), ("fuentes", 1), ("terreno", 1), ("explanacion", 2)];
 /// Tope de lo que se descomprime: un archivo hostil de pocos KB puede declarar terabytes.
 const TOPE: u64 = 1 << 30;
 
@@ -47,14 +47,58 @@ pub struct Superficie {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Plataforma {
     pub nombre: String,
-    pub norte: f64,
-    pub este: f64,
-    pub largo: f64,
-    pub ancho: f64,
+    /// Norte y este de cada vértice. El último se une con el primero.
+    pub vertices: Vec<[f64; 2]>,
     pub cota: f64,
     /// Horizontal:vertical.
     pub talud_corte: f64,
     pub talud_relleno: f64,
+}
+
+/// Cómo cambia de volumen la tierra al moverla. Los dos multiplican.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Factores {
+    /// Volumen suelto de cada m³ cortado: es lo que se carga en camiones.
+    pub esponjamiento: f64,
+    /// Corte, medido en el terreno, que pide cada m³ de relleno compactado.
+    pub compactacion: f64,
+}
+
+impl Default for Factores {
+    fn default() -> Self {
+        Self {
+            esponjamiento: 1.0,
+            compactacion: 1.0,
+        }
+    }
+}
+
+/// Plataforma de la versión 1 del módulo: un rectángulo con los lados al norte y al este.
+#[derive(Deserialize)]
+struct Rectangulo {
+    nombre: String,
+    norte: f64,
+    este: f64,
+    largo: f64,
+    ancho: f64,
+    cota: f64,
+    talud_corte: f64,
+    talud_relleno: f64,
+}
+
+impl From<Rectangulo> for Plataforma {
+    fn from(r: Rectangulo) -> Self {
+        let (a, b) = (r.largo / 2.0, r.ancho / 2.0);
+        Self {
+            vertices: [[-b, -a], [-b, a], [b, a], [b, -a]]
+                .map(|[n, e]| [r.norte + n, r.este + e])
+                .to_vec(),
+            nombre: r.nombre,
+            cota: r.cota,
+            talud_corte: r.talud_corte,
+            talud_relleno: r.talud_relleno,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,6 +151,7 @@ pub struct Documento {
     pub lineas: Vec<Linea>,
     pub superficie: Superficie,
     pub plataformas: Vec<Plataforma>,
+    pub factores: Factores,
     pub ajeno: Ajeno,
 }
 
@@ -190,6 +235,12 @@ struct DatosLinea {
 #[derive(Serialize, Deserialize)]
 struct Explanacion {
     plataformas: Vec<Plataforma>,
+    factores: Factores,
+}
+
+#[derive(Deserialize)]
+struct Explanacion1 {
+    plataformas: Vec<Rectangulo>,
 }
 
 fn huella(b: &[u8]) -> String {
@@ -260,19 +311,19 @@ pub fn escribir(d: &Documento) -> Result<Vec<u8>, String> {
             .collect(),
         superficies: vec![d.superficie.clone()],
     };
-    let modulo = |miembros: &[&str]| {
+    let modulo = |version: u32, miembros: &[&str]| {
         serde_json::to_value(Modulo {
-            version: 1,
+            version,
             miembros: miembros.iter().map(|m| (*m).to_owned()).collect(),
             requerido: true,
         })
         .map_err(|e| error(&e))
     };
     let mut modulos = d.ajeno.modulos.clone();
-    modulos.insert("proyecto".to_owned(), modulo(&["proyecto.json"])?);
-    modulos.insert("fuentes".to_owned(), modulo(&["fuentes.json", "fuentes/"])?);
-    modulos.insert("terreno".to_owned(), modulo(&["terreno.json"])?);
-    modulos.insert("explanacion".to_owned(), modulo(&["explanacion.json"])?);
+    modulos.insert("proyecto".to_owned(), modulo(1, &["proyecto.json"])?);
+    modulos.insert("fuentes".to_owned(), modulo(1, &["fuentes.json", "fuentes/"])?);
+    modulos.insert("terreno".to_owned(), modulo(1, &["terreno.json"])?);
+    modulos.insert("explanacion".to_owned(), modulo(2, &["explanacion.json"])?);
     let manifiesto = Manifiesto {
         formato: FORMATO.to_owned(),
         schema_version: ESQUEMA,
@@ -285,6 +336,7 @@ pub fn escribir(d: &Documento) -> Result<Vec<u8>, String> {
     };
     let explanacion = Explanacion {
         plataformas: d.plataformas.clone(),
+        factores: d.factores,
     };
     let mut miembros = vec![
         ("solum.json".to_owned(), json(serde_json::to_vec_pretty(&manifiesto))?),
@@ -395,11 +447,15 @@ pub fn leer(datos: &[u8]) -> Result<Documento, String> {
         return Err(nueva.to_owned());
     }
     let mut ajeno = Ajeno::default();
+    let mut version_explanacion = 1;
     for (nombre, v) in manifiesto.modulos {
         let modulo: Modulo =
             serde_json::from_value(v.clone()).map_err(|e| format!("El módulo «{nombre}» está dañado: {e}"))?;
-        if PROPIOS.contains(&nombre.as_str()) {
-            if modulo.version > 1 {
+        if let Some((_, hasta)) = PROPIOS.iter().find(|(n, _)| *n == nombre) {
+            if nombre == "explanacion" {
+                version_explanacion = modulo.version;
+            }
+            if modulo.version > *hasta {
                 return Err(format!("{nueva} Módulo «{nombre}», versión {}.", modulo.version));
             }
         } else if modulo.requerido {
@@ -463,17 +519,31 @@ pub fn leer(datos: &[u8]) -> Result<Documento, String> {
                 .collect(),
         });
     }
-    let explanacion: Explanacion = sacar_json(&mut m, "explanacion.json")?;
+    let explanacion = if version_explanacion == 1 {
+        let vieja: Explanacion1 = sacar_json(&mut m, "explanacion.json")?;
+        if vieja.plataformas.iter().any(|r| r.largo.min(r.ancho) <= 0.0) {
+            return Err("El proyecto trae una medida que no es válida.".to_owned());
+        }
+        Explanacion {
+            plataformas: vieja.plataformas.into_iter().map(Plataforma::from).collect(),
+            factores: Factores::default(),
+        }
+    } else {
+        sacar_json(&mut m, "explanacion.json")?
+    };
     let positivo = |v: f64| v.is_finite() && v > 0.0;
     let bien = positivo(superficie.equidistancia)
         && superficie.lado_maximo.is_none_or(positivo)
         && explanacion.plataformas.iter().all(|p| {
-            [p.largo, p.ancho, p.talud_corte, p.talud_relleno]
-                .into_iter()
-                .all(positivo)
-        });
+            p.vertices.len() >= 3
+                && p.vertices.iter().flatten().chain([&p.cota]).all(|v| v.is_finite())
+                && positivo(p.talud_corte)
+                && positivo(p.talud_relleno)
+        })
+        && positivo(explanacion.factores.esponjamiento)
+        && positivo(explanacion.factores.compactacion);
     if !bien {
-        return Err("El proyecto trae una medida que no es positiva.".to_owned());
+        return Err("El proyecto trae una medida que no es válida.".to_owned());
     }
     ajeno.miembros = m.into_iter().collect();
     Ok(Documento {
@@ -483,6 +553,7 @@ pub fn leer(datos: &[u8]) -> Result<Documento, String> {
         lineas,
         superficie,
         plataformas: explanacion.plataformas,
+        factores: explanacion.factores,
         ajeno,
     })
 }
