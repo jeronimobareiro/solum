@@ -84,7 +84,7 @@ fn intercambiar_los_terrenos_intercambia_corte_y_relleno() {
 #[test]
 fn respeta_los_triangulos_que_vinieron_hechos() {
     let en = |i: usize, j: usize| Punto {
-        x: i as f64 * 10.0 + if j % 2 == 0 { 3.0 } else { 0.0 },
+        x: i as f64 * 10.0 + if j.is_multiple_of(2) { 3.0 } else { 0.0 },
         y: j as f64 * 7.0,
         z: ((i * 7 + j * 5) % 4) as f64,
     };
