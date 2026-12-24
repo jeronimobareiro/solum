@@ -2,7 +2,9 @@
 //! Archivos como los que entregan distintos equipos. Las coordenadas son inventadas.
 #![allow(clippy::unwrap_used)]
 
-use anahi_formato::texto::{Ajuste, Rol, Separador, detectar, leer, numero, partir, perfil_a_linea, perfil_de_linea};
+use anahi_formato::texto::{
+    Ajuste, Longitud, Rol, Separador, detectar, leer, numero, partir, perfil_a_linea, perfil_de_linea,
+};
 use anahi_formato::{Lectura, PuntoLeido, decodificar, landxml};
 
 /// Detecta, lee y comprueba que los dos primeros puntos sean siempre los mismos.
@@ -203,6 +205,10 @@ fn landxml_en_metros() {
     );
     assert_eq!(l.errores, [(3, "El punto 3 no tiene cota".to_owned())]);
     assert!(landxml::leer(&t.replace("Metric", "Imperial")).is_err());
+    let pies = t.replace("Metric", "Imperial").replace("\"meter\"", "\"USSurveyFoot\"");
+    let (m, p) = (landxml::leer(t).unwrap(), landxml::leer(&pies).unwrap());
+    assert_eq!((m.pasado_de, p.pasado_de), (None, Some(Longitud::PiesUs)));
+    assert!((p.puntos[0].norte - m.puntos[0].norte * 1200.0 / 3937.0).abs() < 1e-6);
     assert!(landxml::leer("<LandXML></LandXML>").is_err());
     assert!(landxml::leer("<LandXML><CgPoint>1 2 3</X></LandXML>").is_err());
 }
@@ -214,6 +220,7 @@ fn el_perfil_vuelve_igual() {
         decimal_coma: true,
         encabezado: 3,
         columnas: vec![Rol::Punto, Rol::Ignorar, Rol::Este, Rol::Norte, Rol::Cota, Rol::Codigo],
+        unidad: Longitud::PiesUs,
     };
     assert_eq!(
         perfil_de_linea(&perfil_a_linea("Estación\tobra", &a)),

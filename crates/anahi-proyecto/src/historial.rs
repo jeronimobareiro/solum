@@ -179,6 +179,12 @@ fn edicion(a: &Edicion, b: &Edicion) -> String {
             None => "Volver a usar los puntos simplificados".to_owned(),
         };
     }
+    if a.geoide != b.geoide {
+        return match &b.geoide {
+            Some(g) => format!("Pasar las cotas con el geoide {}", g.modelo),
+            None => "Volver a las cotas del GPS".to_owned(),
+        };
+    }
     if a.desplazamiento != b.desplazamiento {
         let d = b.desplazamiento - a.desplazamiento;
         let verbo = if d > 0.0 { "Subir" } else { "Bajar" };

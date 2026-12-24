@@ -31,6 +31,8 @@ pub struct Lectura {
     pub errores: Vec<(usize, String)>,
     /// Triángulos, si el archivo trae una superficie ya hecha.
     pub superficie: Option<Triangulos>,
+    /// Unidad del archivo, si no estaba en metros y él mismo lo decía. Los puntos ya están en metros.
+    pub pasado_de: Option<texto::Longitud>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

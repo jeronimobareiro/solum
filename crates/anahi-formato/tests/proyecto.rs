@@ -5,8 +5,8 @@
 use std::io::{Cursor, Read, Write};
 
 use anahi_formato::slm::{
-    Ajeno, Caratula, Clase, Comparado, Documento, Edicion, Factores, Fuente, Linea, Origen, Plataforma, Superficie,
-    Tipo, Vertice, abrir, escribir, guardar, leer,
+    Ajeno, Caratula, Clase, Comparado, Documento, Edicion, Factores, Fuente, Geoide, Linea, Origen, Plataforma,
+    Superficie, Tipo, Vertice, abrir, escribir, guardar, leer,
 };
 use anahi_formato::{PuntoLeido, texto};
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
@@ -325,6 +325,11 @@ fn los_cambios_a_mano_vuelven_iguales() {
         codigo: "ÁRBOL".to_owned(),
     };
     d.edicion = Edicion {
+        geoide: Some(Geoide {
+            modelo: "EGM2008".to_owned(),
+            sha256: "ab".repeat(32),
+            ondulaciones: vec![16.1137; d.fuente.puntos.len()],
+        }),
         agregados: vec![nuevo],
         cotas: vec![(0, 104.9), (3, 105.1)],
         desplazamiento: -0.35,

@@ -1423,4 +1423,42 @@ mod pruebas {
         let p = con_linea(Clase::Contorno, Tipo::Normal, &c);
         assert!((p.resumen.area - 1600.0).abs() < 1e-6);
     }
+
+    #[test]
+    fn pasar_las_cotas_del_gps_va_y_vuelve() {
+        let v = [[12.0, 48.0, 50.0], [52.0, 53.0, 50.0]];
+        let mut p = con_linea(Clase::Breakline, Tipo::Normal, &v);
+        let modelo = anahi_grilla::Geoide::egm2008().unwrap();
+        assert!(p.con_geoide(&modelo).is_err_and(|e| e.contains("UTM")));
+        // El terreno de prueba está en 0,0: se lo lleva cerca de Asunción.
+        let mut d = p.documento();
+        for q in Arc::make_mut(&mut d.fuente.puntos) {
+            (q.norte, q.este) = (q.norte + 7_202_000.0, q.este + 436_000.0);
+        }
+        for q in &mut d.lineas[0].vertices {
+            (q.norte, q.este) = (q.norte + 7_202_000.0, q.este + 436_000.0);
+        }
+        d.sistema = "WGS 84 / UTM 21S".to_owned();
+        p = Proyecto::desde(d, "x").unwrap();
+        let mut nuevo = p.fichas[60].clone();
+        nuevo.cota = 30.0;
+        nuevo.norte += 3.0;
+        p.aplicar(p.agregar_puntos([nuevo])).unwrap();
+        p.aplicar(p.cambiar_cotas([(5, 12.5)])).unwrap();
+        let antes: Vec<f64> = p.tin.vertices.iter().map(|q| q.z).collect();
+        let e = p.con_geoide(&modelo).unwrap();
+        p.aplicar(e).unwrap();
+        // Con PROJ, en el centro del terreno la altura del geoide es 16,1 m; en 100 m cambia milímetros.
+        for (a, q) in antes.iter().zip(&p.tin.vertices) {
+            assert!((a - q.z - 16.0819).abs() < 0.01, "{}", a - q.z);
+        }
+        let q = Proyecto::desde(slm::leer(&slm::escribir(&p.documento()).unwrap()).unwrap(), "x").unwrap();
+        assert!(q.edicion == p.edicion && q.tin.vertices == p.tin.vertices);
+        // Pasar dos veces no resta dos veces.
+        assert!(q.con_geoide(&modelo).unwrap().edicion.cotas[0].1 - p.edicion.cotas[0].1 < 1e-3);
+        p.aplicar(p.sin_geoide()).unwrap();
+        for (a, q) in antes.iter().zip(&p.tin.vertices) {
+            assert!((a - q.z).abs() < 1e-3);
+        }
+    }
 }

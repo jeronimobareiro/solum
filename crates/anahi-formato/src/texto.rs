@@ -84,6 +84,48 @@ impl Rol {
     }
 }
 
+/// Unidad de las coordenadas y las cotas de un archivo.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Longitud {
+    #[default]
+    Metros,
+    Pies,
+    /// El pie de agrimensura de Estados Unidos. En una coordenada de 7.000 km difiere 14 m del otro.
+    PiesUs,
+}
+
+impl Longitud {
+    pub const TODAS: [Self; 3] = [Self::Metros, Self::Pies, Self::PiesUs];
+
+    pub fn metros(self) -> f64 {
+        match self {
+            Self::Metros => 1.0,
+            Self::Pies => 0.3048,
+            Self::PiesUs => 1200.0 / 3937.0,
+        }
+    }
+
+    pub fn nombre(self) -> &'static str {
+        match self {
+            Self::Metros => "Metros",
+            Self::Pies => "Pies",
+            Self::PiesUs => "Pies de EE. UU.",
+        }
+    }
+
+    pub(crate) fn clave(self) -> &'static str {
+        match self {
+            Self::Metros => "m",
+            Self::Pies => "ft",
+            Self::PiesUs => "us-ft",
+        }
+    }
+
+    pub(crate) fn de_clave(s: &str) -> Option<Self> {
+        Self::TODAS.into_iter().find(|u| u.clave() == s)
+    }
+}
+
 /// Cómo está escrito el archivo.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ajuste {
@@ -93,6 +135,7 @@ pub struct Ajuste {
     /// Líneas del comienzo que no son datos.
     pub encabezado: usize,
     pub columnas: Vec<Rol>,
+    pub unidad: Longitud,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -350,6 +393,7 @@ pub fn detectar(texto: &str) -> Deteccion {
             decimal_coma,
             encabezado,
             columnas,
+            unidad: Longitud::Metros,
         },
         orden_seguro,
     }
@@ -375,7 +419,9 @@ pub fn leer(texto: &str, a: &Ajuste) -> Result<Lectura, String> {
             if s.is_empty() {
                 return Err(format!("Sin {}", r.nombre().to_lowercase()));
             }
-            numero(&s, a.decimal_coma).ok_or_else(|| format!("{} ilegible: «{s}»", r.nombre()))
+            numero(&s, a.decimal_coma)
+                .map(|v| v * a.unidad.metros())
+                .ok_or_else(|| format!("{} ilegible: «{s}»", r.nombre()))
         };
         let leido = coordenada(norte, Rol::Norte)
             .and_then(|n| Ok((n, coordenada(este, Rol::Este)?, coordenada(cota, Rol::Cota)?)));
@@ -412,17 +458,24 @@ pub fn columnas_de_letras(s: &str) -> Option<Vec<Rol>> {
         .collect()
 }
 
-/// Ajuste guardado con nombre, uno por línea: `nombre<TAB>coma<TAB>punto<TAB>1<TAB>PNEZD`.
+/// Ajuste guardado con nombre, uno por línea: `nombre<TAB>coma<TAB>punto<TAB>1<TAB>PNEZD`. Si no está
+/// en metros, sigue la unidad.
 pub fn perfil_a_linea(nombre: &str, a: &Ajuste) -> String {
     let d = if a.decimal_coma { "coma" } else { "punto" };
     let nombre = nombre.replace(['\t', '\n', '\r'], " ");
     let (s, c) = (a.separador.clave(), columnas_a_letras(&a.columnas));
-    format!("{}\t{s}\t{d}\t{}\t{c}", nombre.trim(), a.encabezado)
+    let u = match a.unidad {
+        Longitud::Metros => String::new(),
+        u => format!("\t{}", u.clave()),
+    };
+    format!("{}\t{s}\t{d}\t{}\t{c}{u}", nombre.trim(), a.encabezado)
 }
 
 pub fn perfil_de_linea(l: &str) -> Option<(String, Ajuste)> {
-    let [nombre, s, d, e, c] = l.split('\t').collect::<Vec<_>>()[..] else {
-        return None;
+    let (nombre, s, d, e, c, u) = match l.trim_end().split('\t').collect::<Vec<_>>()[..] {
+        [nombre, s, d, e, c] => (nombre, s, d, e, c, "m"),
+        [nombre, s, d, e, c, u] => (nombre, s, d, e, c, u),
+        _ => return None,
     };
     let ajuste = Ajuste {
         separador: Separador::de_clave(s)?,
@@ -432,7 +485,8 @@ pub fn perfil_de_linea(l: &str) -> Option<(String, Ajuste)> {
             _ => return None,
         },
         encabezado: e.parse().ok()?,
-        columnas: columnas_de_letras(c.trim_end())?,
+        columnas: columnas_de_letras(c)?,
+        unidad: Longitud::de_clave(u)?,
     };
     Some((nombre.to_owned(), ajuste))
 }

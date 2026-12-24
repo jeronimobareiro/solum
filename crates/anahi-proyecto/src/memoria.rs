@@ -424,6 +424,15 @@ fn parametros(r: &Resultados) -> Vec<Dato> {
     if !c.cotas_corregidas.is_empty() {
         v.push(dato("Puntos con la cota corregida", nombrar(&c.cotas_corregidas), ""));
     }
+    if let Some(g) = &c.geoide {
+        v.push(dato("Modelo de geoide", g.modelo.clone(), ""));
+        v.push(numero(
+            "Altura del geoide que se restó, en promedio",
+            g.altura_media,
+            3,
+            "m",
+        ));
+    }
     if c.desplazamiento_vertical != 0.0 {
         v.push(numero(
             "Desplazamiento vertical del terreno",

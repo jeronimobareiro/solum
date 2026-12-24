@@ -48,6 +48,15 @@ pub struct Fuente {
     pub cambios: Cambios,
 }
 
+/// Modelo con que se pasaron las cotas del GPS a cotas sobre el nivel del mar.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Geoide {
+    pub modelo: String,
+    pub sha256: String,
+    /// Lo que se restó, en promedio.
+    pub altura_media: f64,
+}
+
 /// Lo que se cambió a mano sobre los puntos importados.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Cambios {
@@ -56,6 +65,7 @@ pub struct Cambios {
     /// Nombre de cada punto con la cota corregida.
     pub cotas_corregidas: Vec<String>,
     pub desplazamiento_vertical: f64,
+    pub geoide: Option<Geoide>,
     pub lados_volteados: usize,
     pub simplificados: usize,
     pub error_al_simplificar: Option<f64>,
@@ -138,6 +148,11 @@ impl Proyecto {
             agregados: e.agregados.iter().map(|p| p.nombre.clone()).collect(),
             cotas_corregidas: e.cotas.iter().map(|(i, _)| self.fichas[*i].nombre.clone()).collect(),
             desplazamiento_vertical: e.desplazamiento,
+            geoide: e.geoide.as_ref().map(|g| Geoide {
+                modelo: g.modelo.clone(),
+                sha256: g.sha256.clone(),
+                altura_media: g.media(),
+            }),
             lados_volteados: e.lados.len(),
             simplificados: e.simplificados.len(),
             error_al_simplificar: e.error_simplificado,

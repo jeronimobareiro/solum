@@ -4,20 +4,23 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
+use anahi_coord::Plana;
 use anahi_formato::PuntoLeido;
-use anahi_formato::slm::{Edicion, Fuente};
+use anahi_formato::slm::{self, Clase, Edicion, Fuente};
 use anahi_geom::{Punto, Volteo, simplificar, suavizar};
 
+use crate::sistema::utm;
 use crate::{Estado, Proyecto};
 
 /// Los puntos de la fuente con sus cambios, y después los agregados.
 pub(crate) fn fichas(f: &Fuente, e: &Edicion) -> Arc<Vec<PuntoLeido>> {
-    if e.agregados.is_empty() && e.cotas.is_empty() && e.desplazamiento == 0.0 {
+    if e.geoide.is_none() && e.agregados.is_empty() && e.cotas.is_empty() && e.desplazamiento == 0.0 {
         return f.puntos.clone();
     }
     let mut v = Vec::with_capacity(f.puntos.len() + e.agregados.len());
-    v.extend(f.puntos.iter().map(|p| PuntoLeido {
-        cota: p.cota + e.desplazamiento,
+    let resta = |i: usize| e.geoide.as_ref().map_or(0.0, |g| g.ondulaciones[i]);
+    v.extend(f.puntos.iter().enumerate().map(|(i, p)| PuntoLeido {
+        cota: p.cota - resta(i) + e.desplazamiento,
         ..p.clone()
     }));
     v.extend(e.agregados.iter().cloned());
@@ -99,14 +102,101 @@ impl Proyecto {
                 *z = mas(*z);
             }
         });
-        for l in e
-            .lineas
-            .iter_mut()
-            .filter(|l| l.clase == anahi_formato::slm::Clase::Breakline)
-        {
+        for l in e.lineas.iter_mut().filter(|l| l.clase == Clase::Breakline) {
             for v in &mut l.vertices {
                 v.cota = mas(v.cota);
             }
+        }
+        e
+    }
+
+    /// Pasa las cotas del GPS, que son sobre el elipsoide, a cotas sobre el nivel del mar. Si ya se
+    /// había usado otro modelo, lo reemplaza. Las plataformas no cambian.
+    pub fn con_geoide(&self, modelo: &anahi_grilla::Geoide) -> Result<Estado, String> {
+        let utm =
+            utm(&self.sistema).ok_or("Para usar un geoide hace falta saber en qué sistema UTM está el terreno.")?;
+        let altura = |norte: f64, este: f64| -> Result<f64, String> {
+            let g = utm.a_geografica(Plana { norte, este })?;
+            modelo
+                .ondulacion(g.latitud, g.longitud)
+                // A la décima de milímetro: el modelo no da más.
+                .map(|n| (n * 1e4).round() / 1e4)
+                .ok_or_else(|| format!("el modelo {} no llega hasta ahí", modelo.nombre))
+        };
+        let mut n = Vec::with_capacity(self.fichas.len());
+        for (p, usado) in self.fichas.iter().zip(&self.usado) {
+            n.push(match altura(p.norte, p.este) {
+                Ok(n) => n,
+                // Uno en 0,0 no está en ningún lado, y tampoco se usa.
+                Err(_) if !usado => 0.0,
+                Err(e) => return Err(format!("El punto {} no se puede pasar: {e}.", p.nombre)),
+            });
+        }
+        let mut e = self.sin_geoide();
+        for v in e
+            .lineas
+            .iter_mut()
+            .filter(|l| l.clase == Clase::Breakline)
+            .flat_map(|l| &mut l.vertices)
+        {
+            v.cota -= match v.punto {
+                Some(i) => n[i],
+                None => altura(v.norte, v.este).map_err(|e| format!("Una breakline no se puede pasar: {e}."))?,
+            };
+        }
+        let edicion = Arc::make_mut(&mut e.edicion);
+        for (i, z) in &mut edicion.cotas {
+            *z -= n[*i];
+        }
+        let de_la_fuente = self.fuente.puntos.len();
+        for (p, n) in edicion.agregados.iter_mut().zip(&n[de_la_fuente..]) {
+            p.cota -= n;
+        }
+        n.truncate(de_la_fuente);
+        edicion.geoide = Some(slm::Geoide {
+            modelo: modelo.nombre.clone(),
+            sha256: modelo.sha256.clone(),
+            ondulaciones: n,
+        });
+        Ok(e)
+    }
+
+    /// Vuelve a las cotas como vinieron del GPS.
+    pub fn sin_geoide(&self) -> Estado {
+        let mut e = self.estado();
+        let Some(g) = Arc::make_mut(&mut e.edicion).geoide.take() else {
+            return self.estado();
+        };
+        // Lo que se agregó después no tiene su altura guardada: en una obra la del punto más cercano es la misma.
+        let cerca = |norte: f64, este: f64| {
+            let lejos = |p: &PuntoLeido| (p.norte - norte).powi(2) + (p.este - este).powi(2);
+            let puntos = self.fuente.puntos.iter().zip(&g.ondulaciones);
+            puntos
+                .min_by(|a, b| lejos(a.0).total_cmp(&lejos(b.0)))
+                .map_or(0.0, |(_, n)| *n)
+        };
+        for v in e
+            .lineas
+            .iter_mut()
+            .filter(|l| l.clase == Clase::Breakline)
+            .flat_map(|l| &mut l.vertices)
+        {
+            v.cota += match v.punto.and_then(|i| g.ondulaciones.get(i)) {
+                Some(n) => *n,
+                None => cerca(v.norte, v.este),
+            };
+        }
+        let edicion = Arc::make_mut(&mut e.edicion);
+        for (i, z) in &mut edicion.cotas {
+            let p = &self.fichas[*i];
+            *z += g
+                .ondulaciones
+                .get(*i)
+                .copied()
+                .unwrap_or_else(|| cerca(p.norte, p.este));
+        }
+        for p in &mut edicion.agregados {
+            p.cota += cerca(p.norte, p.este);
         }
         e
     }
@@ -239,7 +329,6 @@ impl Proyecto {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod pruebas {
-    use anahi_formato::slm::Clase;
 
     use super::*;
     use crate::historial::Historial;

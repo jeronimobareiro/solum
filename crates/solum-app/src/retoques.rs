@@ -4,6 +4,7 @@
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::Duration;
 
+use anahi_grilla::Geoide;
 use anahi_proyecto::edicion::Simplificado;
 use anahi_proyecto::{Estado, Proyecto};
 use eframe::egui::{RichText, Spinner, Ui, vec2};
@@ -83,6 +84,52 @@ impl Retoques {
             dato(ui, t, "Ya se movió", &format!("{} m", num(p.edicion.desplazamiento, 3)));
         }
         aplicar.then(|| p.subir(std::mem::take(&mut self.subir)))
+    }
+
+    /// Pasar las cotas del GPS con un modelo de geoide.
+    pub fn geoide(&self, ui: &mut Ui, t: &Tema, p: &Proyecto) -> Option<Result<Estado, String>> {
+        let nota = |ui: &mut Ui, texto: &str| {
+            ui.label(RichText::new(texto).color(t.texto_3));
+        };
+        if let Some(g) = &p.edicion.geoide {
+            dato(ui, t, "Geoide", &g.modelo);
+            dato(ui, t, "Se restó", &format!("{} m en promedio", num(g.media(), 3)));
+            nota(
+                ui,
+                "Compará con un mojón de cota conocida. Si queda una diferencia pareja, corregila en Triángulos, con Subir todo.",
+            );
+            return ui
+                .button("Volver a las cotas del GPS")
+                .clicked()
+                .then(|| Ok(p.sin_geoide()));
+        }
+        if anahi_proyecto::sistema::utm(&p.sistema).is_none() {
+            nota(
+                ui,
+                "Para pasar cotas del GPS a nivel del mar, el terreno tiene que tener un sistema UTM.",
+            );
+            return None;
+        }
+        nota(
+            ui,
+            "Si las cotas vinieron del GPS sin corregir, son sobre el elipsoide. En Paraguay eso da entre 3 y 24 m de más.",
+        );
+        ui.horizontal(|ui| {
+            let modelo = if ui.button("Pasar con EGM2008").clicked() {
+                Geoide::egm2008()
+            } else if ui.button("Otro modelo…").clicked() {
+                let elegido = rfd::FileDialog::new()
+                    .set_title("Elegir un modelo de geoide")
+                    .add_filter("Modelos de geoide", &["gtx", "isg", "tif", "tiff"])
+                    .add_filter("Todos los archivos", &["*"])
+                    .pick_file();
+                Geoide::abrir(&elegido?)
+            } else {
+                return None;
+            };
+            Some(modelo.and_then(|m| p.con_geoide(&m)))
+        })
+        .inner
     }
 
     /// Reducir puntos sin pasar un error. La cuenta va en otro hilo porque puede tardar segundos.

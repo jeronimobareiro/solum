@@ -1134,8 +1134,14 @@ impl Ventana {
                             grupo(ui, "Buscar puntos");
                             let filtro = (&mut self.filtro, &mut self.cotas_filtro, &self.filtrados);
                             if let Some(b) = buscar_puntos(ui, t, p, filtro) {
- pedido = Some(b);
- }
+                                pedido = Some(b);
+                            }
+                            grupo(ui, "Cotas del GPS");
+                            match self.retoques.geoide(ui, t, p) {
+                                Some(Ok(e)) => pedido = Some(Pedido::Estado(Box::new(e))),
+                                Some(Err(e)) => self.aviso = Some(("No se pudieron pasar las cotas", e)),
+                                None => {}
+                            }
                         }
                         Eleccion::Superficie => {
                             let e = p.resumen;

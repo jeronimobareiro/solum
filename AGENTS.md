@@ -24,7 +24,7 @@ Solum: topografía, superficies y movimiento de tierras. Todo en Rust. El núcle
 | `anahi-geom` | TIN, breaklines, contornos, curvas, plataformas y volúmenes |
 | `anahi-formato` | CSV, TXT, LandXML y el proyecto `.slm` ([formato](docs/formato-slm.md)) |
 | `anahi-dxf` | Leer y escribir DXF |
-| `anahi-grilla` | Grillas de alturas: GeoTIFF y ASCII de Esri |
+| `anahi-grilla` | Grillas de alturas, GeoTIFF y ASCII de Esri, y modelos de geoide |
 | `anahi-nube` | Nubes LAS, LAZ y E57, por bloques, y su aligerado |
 | `anahi-crudos` | Mediciones de estación total GSI, SDR y JobXML, y su cálculo |
 | `anahi-codigos` | Líneas a partir de los códigos de campo |

@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Grillas de alturas: GeoTIFF (OGC GeoTIFF 1.1) y ASCII de Esri.
+//! Grillas de alturas, GeoTIFF (OGC GeoTIFF 1.1) y ASCII de Esri, y modelos de geoide.
 //!
 //! La cota de cada nodo va en el centro de su celda, que es lo que representa un modelo de elevación.
 
 mod asc;
+mod geoide;
 mod geotiff;
+
+pub use geoide::Geoide;
 
 use std::fs::File;
 use std::io::Read as _;

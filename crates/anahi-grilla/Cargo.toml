@@ -1,6 +1,6 @@
 [package]
 name = "anahi-grilla"
-description = "Modelos digitales de elevación: GeoTIFF y ASCII de Esri"
+description = "Modelos digitales de elevación: GeoTIFF y ASCII de Esri, y de geoide"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,4 +9,5 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+sha2 = "0.11.3"
 tiff = { version = "0.11.3", default-features = false, features = ["deflate", "lzw"] }

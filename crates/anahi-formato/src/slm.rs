@@ -16,7 +16,7 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::PuntoLeido;
-use crate::texto::{Ajuste, Separador, columnas_a_letras, columnas_de_letras};
+use crate::texto::{Ajuste, Longitud, Separador, columnas_a_letras, columnas_de_letras};
 
 const FORMATO: &str = "solum.proyecto";
 const MIMETYPE: &str = "application/x-solum-proyecto";
@@ -195,6 +195,23 @@ pub struct Linea {
     pub vertices: Vec<Vertice>,
 }
 
+/// Con qué modelo se pasaron las cotas del GPS a cotas sobre el nivel del mar.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Geoide {
+    pub modelo: String,
+    pub sha256: String,
+    /// Lo que se le restó a cada punto de la fuente.
+    pub ondulaciones: Vec<f64>,
+}
+
+impl Geoide {
+    /// Promedio de lo que se restó, sin contar los puntos que no tenían lugar en el modelo.
+    pub fn media(&self) -> f64 {
+        let v = self.ondulaciones.iter().filter(|n| **n != 0.0);
+        v.clone().sum::<f64>() / v.count().max(1) as f64
+    }
+}
+
 /// Lo que se cambió a mano sobre los puntos importados.
 ///
 /// Un punto se nombra por su lugar: primero los de la fuente y después los agregados.
@@ -202,6 +219,9 @@ pub struct Linea {
 #[serde(default)]
 pub struct Edicion {
     pub agregados: Vec<PuntoLeido>,
+    /// Desde la versión 3.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub geoide: Option<Geoide>,
     /// Cotas corregidas, en orden de punto.
     pub cotas: Vec<(usize, f64)>,
     /// Lo que se subió o bajó cada punto de la fuente que no tiene una cota corregida.
@@ -314,6 +334,9 @@ enum LecturaDe {
         decimal_coma: bool,
         encabezado: usize,
         columnas: String,
+        /// Falta si el archivo está en metros.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unidad: Option<String>,
     },
     Landxml,
     // Desde la versión 3.
@@ -406,6 +429,7 @@ fn escribir_fuente(f: &Fuente, carpeta: &str) -> Result<(DatosFuente, Vec<Miembr
                 decimal_coma: a.decimal_coma,
                 encabezado: a.encabezado,
                 columnas: columnas_a_letras(&a.columnas),
+                unidad: (a.unidad != Longitud::Metros).then(|| a.unidad.clave().to_owned()),
             },
             Origen::LandXml => LecturaDe::Landxml,
             Origen::Dxf => LecturaDe::Dxf,
@@ -487,7 +511,7 @@ pub fn escribir(d: &Documento) -> Result<Vec<u8>, String> {
         Origen::Texto(_) | Origen::LandXml if f.sistema_original.is_none() => 1 + u32::from(!f.caras.is_empty()),
         _ => 3,
     };
-    let version_terreno = if terreno.lineas.iter().any(|l| l.detalle.is_some()) {
+    let version_terreno = if terreno.lineas.iter().any(|l| l.detalle.is_some()) || d.edicion.geoide.is_some() {
         3
     } else {
         1 + u32::from(terreno.edicion.is_some())
@@ -682,7 +706,9 @@ pub fn leer(datos: &[u8]) -> Result<Documento, String> {
     let terreno: Terreno = sacar_json(&mut m, "terreno.json")?;
     let edicion = terreno.edicion.unwrap_or_default();
     let cantidad = fuente.puntos.len() + edicion.agregados.len();
-    if !edicion_valida(&edicion, cantidad) {
+    let geoide_valido =
+        |g: &Geoide| g.ondulaciones.len() == fuente.puntos.len() && g.ondulaciones.iter().all(|n| n.is_finite());
+    if !edicion_valida(&edicion, cantidad) || !edicion.geoide.as_ref().is_none_or(geoide_valido) {
         return Err("Los cambios hechos a mano en el terreno están dañados.".to_owned());
     }
     let mut excluidos = BTreeSet::new();
@@ -832,11 +858,16 @@ fn leer_fuente(m: &mut BTreeMap<String, Vec<u8>>, d: DatosFuente, carpeta: &str)
             decimal_coma,
             encabezado,
             columnas,
+            unidad,
         } => Origen::Texto(Ajuste {
             separador: Separador::de_clave(&separador).ok_or_else(danado)?,
             decimal_coma,
             encabezado,
             columnas: columnas_de_letras(&columnas).ok_or_else(danado)?,
+            unidad: match unidad {
+                Some(u) => Longitud::de_clave(&u).ok_or_else(danado)?,
+                None => Longitud::Metros,
+            },
         }),
     };
     let puntos = fichas

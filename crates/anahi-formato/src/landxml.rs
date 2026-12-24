@@ -11,6 +11,7 @@ use quick_xml::Reader;
 use quick_xml::escape::escape;
 use quick_xml::events::{BytesStart, Event};
 
+use crate::texto::Longitud;
 use crate::{Lectura, PuntoLeido, Triangulos};
 
 fn atributo(e: &BytesStart, nombre: &str) -> Option<String> {
@@ -49,17 +50,25 @@ enum Abierto {
     Cara,
 }
 
-/// Lee los puntos y la primera superficie TIN. Rechaza un archivo en pies: Solum trabaja en metros.
+/// Lee los puntos y la primera superficie TIN. Un archivo en pies se pasa a metros.
 pub fn leer(texto: &str) -> Result<Lectura, String> {
     let mut xml = Reader::from_str(texto);
     let mut salida = Lectura::default();
     let mut abierto: Option<(Abierto, String)> = None;
     let mut superficies: Vec<Cruda> = Vec::new();
     let mut orden = 0;
+    let mut unidad = Longitud::Metros;
     loop {
         match xml.read_event().map_err(|e| format!("El XML está dañado: {e}"))? {
             Event::Start(e) | Event::Empty(e) if e.local_name().as_ref() == "Imperial" => {
-                return Err("El archivo está en pies y Solum trabaja en metros.".to_owned());
+                unidad = match atributo(&e, "linearUnit").as_deref() {
+                    Some("foot") => Longitud::Pies,
+                    Some("USSurveyFoot") => Longitud::PiesUs,
+                    otra => {
+                        let otra = otra.unwrap_or("sin decir");
+                        return Err(format!("El LandXML está en una unidad que Solum no lee: {otra}."));
+                    }
+                };
             }
             Event::Start(e) => match e.local_name().as_ref() {
                 "CgPoint" => {
@@ -132,6 +141,15 @@ pub fn leer(texto: &str) -> Result<Lectura, String> {
     let mut con_caras = superficies.into_iter().filter(|s| !s.caras.is_empty());
     if let Some(primera) = con_caras.next() {
         unir(&mut salida, primera, con_caras.count(), orden)?;
+    }
+    // Las unidades pueden venir después de los puntos.
+    if unidad != Longitud::Metros {
+        for p in &mut salida.puntos {
+            for v in [&mut p.norte, &mut p.este, &mut p.cota] {
+                *v *= unidad.metros();
+            }
+        }
+        salida.pasado_de = Some(unidad);
     }
     if salida.puntos.is_empty() && salida.errores.is_empty() {
         return Err("El LandXML no trae puntos (CgPoint) ni superficies.".to_owned());

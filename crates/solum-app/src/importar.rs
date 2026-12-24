@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anahi_formato::slm::{Fuente, Linea, Origen};
-use anahi_formato::texto::{self, Ajuste, Rol, Separador};
+use anahi_formato::texto::{self, Ajuste, Longitud, Rol, Separador};
 use anahi_formato::{Lectura, decodificar, landxml};
 use anahi_geom::{Atipico, Punto, Repetidos, atipicos, repetidos};
 use eframe::egui::{
@@ -213,7 +213,12 @@ impl Importar {
         self.lineas.clear();
         let leida = match &self.de {
             De::Texto => texto::leer(&self.contenido, &self.ajuste),
-            De::LandXml => landxml::leer(&self.contenido),
+            De::LandXml => landxml::leer(&self.contenido).inspect(|l| {
+                if let Some(u) = l.pasado_de {
+                    let texto = format!("El archivo está en {}: se pasa a metros.", u.nombre().to_lowercase());
+                    self.avisos.push((0, texto));
+                }
+            }),
             De::Medicion(l) => {
                 let c = l.calcular();
                 let texto = "Leer mediciones de la estación está en prueba: compará algunas coordenadas con las de tu \
@@ -430,6 +435,16 @@ impl Importar {
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut self.ajuste.decimal_coma, false, "Punto");
                         ui.selectable_value(&mut self.ajuste.decimal_coma, true, "Coma");
+                    });
+                ui.add_space(8.0);
+                rotulo(ui, "Unidad");
+                ComboBox::from_id_salt("longitud")
+                    .width(100.0)
+                    .selected_text(self.ajuste.unidad.nombre())
+                    .show_ui(ui, |ui| {
+                        for u in Longitud::TODAS {
+                            ui.selectable_value(&mut self.ajuste.unidad, u, u.nombre());
+                        }
                     });
                 ui.add_space(8.0);
                 rotulo(ui, "Líneas de encabezado");

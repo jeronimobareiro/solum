@@ -122,6 +122,7 @@ pub fn de_dxf(dibujo: &Dibujo, uso: impl Fn(&str) -> Uso, metros: f64) -> Traido
     }
     Traido {
         lectura: Lectura {
+            pasado_de: None,
             puntos,
             errores: Vec::new(),
             superficie: (!caras.is_empty()).then(|| Triangulos {
@@ -240,6 +241,7 @@ pub fn de_grilla(g: &Grilla, zona: Zona, salto: usize, planta: f64, cota: f64) -
         return Err("En esa zona la grilla no tiene cotas.".to_owned());
     }
     Ok(Lectura {
+        pasado_de: None,
         puntos,
         errores: Vec::new(),
         superficie: Some(Triangulos {
