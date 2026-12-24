@@ -44,7 +44,7 @@ fn da_lo_mismo_que_la_ventana_bit_a_bit() {
     assert_eq!(l.superficie.unwrap().caras.len(), p.tin.caras.len());
 
     let s = solum(&[obra.as_ref()]);
-    assert!(String::from_utf8(s.stdout).unwrap().contains("Control por grilla"));
+    assert!(String::from_utf8(s.stdout).unwrap().contains("Control de plataformas"));
     // Pisar el proyecto con una salida no se permite.
     let s = solum(&[obra.as_ref(), "--puntos".as_ref(), obra.as_ref()]);
     assert_eq!(s.status.code(), Some(1));

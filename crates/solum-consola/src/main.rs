@@ -125,10 +125,10 @@ fn resumen(r: &Resultados) -> String {
         num(r.terreno.cota_minima, 2),
         num(r.terreno.cota_maxima, 2)
     );
-    if !r.plataformas.is_empty() {
+    if !r.plataformas.is_empty() || r.obra.is_some() {
         s += &format!(
             "\n{:<20}{:>12}{:>14}{:>14}{:>16}\n",
-            "Plataforma", "Cota m", "Corte m³", "Relleno m³", "Sobra o falta"
+            "Parte", "Cota m", "Corte m³", "Relleno m³", "Sobra o falta"
         );
         let mut fila = |nombre: &str, cota: String, corte: f64, relleno: f64, neto: String| {
             s += &format!(
@@ -141,10 +141,25 @@ fn resumen(r: &Resultados) -> String {
             let v = f.volumen;
             fila(&f.nombre, num(f.cota, 2), v.corte, v.relleno, con_signo(v.neto, 1));
         }
-        let v = r.total;
+        if let Some(o) = &r.obra {
+            if !r.plataformas.is_empty() {
+                let v = o.comun;
+                fila("En común", String::new(), -v.corte, -v.relleno, con_signo(-v.neto, 1));
+            }
+            for (nombre, v) in &o.caminos {
+                fila(nombre, String::new(), v.corte, v.relleno, con_signo(v.neto, 1));
+            }
+        }
+        let v = r.obra.as_ref().map_or(r.total, |o| o.total);
         fila("Total", String::new(), v.corte, v.relleno, con_signo(v.neto, 1));
         if let Some(c) = r.control {
-            fila("Control por grilla", String::new(), c.corte, c.relleno, String::new());
+            fila(
+                "Control de plataformas",
+                String::new(),
+                c.corte,
+                c.relleno,
+                String::new(),
+            );
         }
     }
     if let Some(c) = &r.comparacion {
