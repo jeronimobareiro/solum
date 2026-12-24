@@ -256,6 +256,14 @@ impl Diseno {
     }
 }
 
+/// Otra inclinación para los taludes que no pasan de una altura.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TaludBajo {
+    pub hasta: f64,
+    /// Horizontal:vertical.
+    pub talud: f64,
+}
+
 /// Lo que se construye a lo largo del eje, a la cota de la rasante.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SeccionTipo {
@@ -265,6 +273,14 @@ pub struct SeccionTipo {
     /// Horizontal:vertical.
     pub talud_corte: f64,
     pub talud_relleno: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corte_bajo: Option<TaludBajo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relleno_bajo: Option<TaludBajo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub banqueta_corte: Option<Banqueta>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub banqueta_relleno: Option<Banqueta>,
     /// De arriba hacia abajo.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub capas: Vec<Capa>,

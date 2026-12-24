@@ -270,8 +270,43 @@ fn tipo_inicial(ancho: f64) -> slm::SeccionTipo {
         derecha: lado,
         talud_corte: 1.0,
         talud_relleno: 1.5,
-        capas: Vec::new(),
+        ..slm::SeccionTipo::default()
     }
+}
+
+/// Lo que cambia en un talud según su altura.
+fn reglas_de_talud(
+    ui: &mut Ui,
+    t: &Tema,
+    que: &str,
+    talud: f64,
+    bajo: &mut Option<slm::TaludBajo>,
+    banqueta: &mut Option<slm::Banqueta>,
+) -> bool {
+    let mut hay = bajo.is_some();
+    let ayuda = "Donde el talud no pasa de esa altura usa esta inclinación, casi siempre más tendida.";
+    let casilla = ui.checkbox(&mut hay, format!("Otro talud si el {que} es bajo"));
+    let mut cambio = casilla.on_hover_text(ayuda).changed();
+    if cambio {
+        *bajo = hay.then_some(slm::TaludBajo {
+            hasta: 2.0,
+            talud: talud + 1.0,
+        });
+    }
+    if let Some(b) = bajo {
+        cambio |= campo(ui, t, "Hasta", &mut b.hasta, " m de alto", 0.1..=100.0);
+        cambio |= campo(ui, t, "Talud", &mut b.talud, " : 1", 0.05..=20.0);
+    }
+    let mut hay = banqueta.is_some();
+    if ui.checkbox(&mut hay, format!("Banquetas en {que}")).changed() {
+        *banqueta = hay.then_some(slm::Banqueta { cada: 5.0, ancho: 2.0 });
+        cambio = true;
+    }
+    if let Some(b) = banqueta {
+        cambio |= campo(ui, t, "Cada", &mut b.cada, " m de alto", 0.5..=100.0);
+        cambio |= campo(ui, t, "Ancho", &mut b.ancho, " m", 0.1..=100.0);
+    }
+    cambio
 }
 
 /// Un límite que se puede dejar sin controlar.
@@ -659,6 +694,12 @@ fn seccion_tipo(ui: &mut Ui, t: &Tema, e: &mut slm::Eje, trazado: &Trazado) -> b
     }
     cambio |= campo(ui, t, "Talud de corte", &mut s.talud_corte, " : 1", 0.05..=20.0);
     cambio |= campo(ui, t, "De relleno", &mut s.talud_relleno, " : 1", 0.05..=20.0);
+    ui.collapsing("Taludes altos y bajos", |ui| {
+        let (bajo, banqueta) = (&mut s.corte_bajo, &mut s.banqueta_corte);
+        cambio |= reglas_de_talud(ui, t, "corte", s.talud_corte, bajo, banqueta);
+        let (bajo, banqueta) = (&mut s.relleno_bajo, &mut s.banqueta_relleno);
+        cambio |= reglas_de_talud(ui, t, "relleno", s.talud_relleno, bajo, banqueta);
+    });
     ui.label(RichText::new("Capas del paquete, de arriba hacia abajo").color(t.texto_2));
     let mut quitar = None;
     for (i, c) in s.capas.iter_mut().enumerate() {
@@ -876,8 +917,9 @@ fn construido(g: &Painter, t: &Tema, trazado: &Trazado, xy: &impl Fn([f64; 2]) -
     let mut fondo = egui::Mesh::default();
     for (cara, paquete, v) in trazado.malla().0 {
         let color = match cara {
-            Cara::Corte => mezcla(t.panel, t.corte, 0.14),
-            Cara::Relleno => mezcla(t.panel, t.relleno, 0.14),
+            Cara::Corte | Cara::CorteAlto(_) => mezcla(t.panel, t.corte, 0.14),
+            Cara::Relleno | Cara::RellenoAlto(_) => mezcla(t.panel, t.relleno, 0.14),
+            Cara::Banqueta(_) => mezcla(t.panel, t.texto_3, 0.08),
             Cara::Parte(_) if paquete => mezcla(t.panel, t.texto_3, 0.35),
             Cara::Parte(_) => mezcla(t.panel, t.texto_3, 0.16),
         };
@@ -893,6 +935,7 @@ fn construido(g: &Painter, t: &Tema, trazado: &Trazado, xy: &impl Fn([f64; 2]) -
             Cara::Corte => Stroke::new(1.6, t.corte),
             Cara::Relleno => Stroke::new(1.6, t.relleno),
             Cara::Parte(_) => Stroke::new(0.9, t.texto_2),
+            Cara::CorteAlto(_) | Cara::RellenoAlto(_) | Cara::Banqueta(_) => Stroke::new(0.8, t.texto_3),
         };
         g.line_segment([xy(a), xy(b)], s);
     }

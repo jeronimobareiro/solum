@@ -369,6 +369,7 @@ impl Proyecto {
                     Cara::Corte => Clase::PieCorte,
                     Cara::Relleno => Clase::PieRelleno,
                     Cara::Parte(_) => Clase::BordeDeCamino,
+                    Cara::CorteAlto(_) | Cara::RellenoAlto(_) | Cara::Banqueta(_) => Clase::Banqueta,
                 };
                 poner(h, clase, &mut [a, b].into_iter());
             }
@@ -1324,6 +1325,7 @@ mod pruebas {
                 nombre: "Base".to_owned(),
                 espesor: 0.2,
             }],
+            ..slm::SeccionTipo::default()
         });
         p.poner_ejes(e).unwrap();
         p

@@ -3,7 +3,8 @@
 
 use anahi_eje::{
     Areas, Armada, Cara, Clase, Control, Ecuacion, Eje, Giro, Limites, Masas, Nudo, Parte, Peralte, Progresivas,
-    Quiebre, Rasante, Regla, Sobreancho, Tipo, Vertice, Volumen, areas, armar, controlar, despeje, texto, volumen,
+    Quiebre, Rasante, Regla, ReglaDeTalud, Sobreancho, Tipo, Vertice, Volumen, areas, armar, controlar, despeje, texto,
+    volumen,
 };
 use anahi_formato::{landxml, slm};
 use anahi_geom::{Cortador, Corte};
@@ -385,7 +386,11 @@ pub(crate) fn base(e: &slm::Eje, origen: [f64; 2]) -> Result<Base, String> {
         let ancho = |v: &[slm::Parte]| v.iter().map(|p| p.ancho).sum::<f64>();
         let sensata = [t.talud_corte, t.talud_relleno]
             .iter()
+            .chain([t.corte_bajo, t.relleno_bajo].iter().flatten().map(|b| &b.talud))
             .all(|t| (0.01..=100.0).contains(t))
+            && ([t.corte_bajo, t.relleno_bajo].iter().flatten()).all(|b| (0.0..=1000.0).contains(&b.hasta))
+            && ([t.banqueta_corte, t.banqueta_relleno].iter().flatten())
+                .all(|b| (0.1..=1000.0).contains(&b.cada) && (0.0..=1000.0).contains(&b.ancho))
             && t.izquierda.iter().chain(&t.derecha).all(|p| p.pendiente.abs() <= 10.0)
             && t.izquierda.len().max(t.derecha.len()) <= 50;
         if !sensata {
@@ -634,6 +639,10 @@ fn trazar(c: &Cortador, e: &slm::Eje, b: Base) -> Trazado {
 }
 
 fn tipo(t: &slm::SeccionTipo) -> Tipo {
+    let regla = |bajo: Option<slm::TaludBajo>, banqueta: Option<slm::Banqueta>| ReglaDeTalud {
+        bajo: bajo.map(|b| [b.hasta, b.talud]),
+        banqueta: banqueta.map(|b| [b.cada, b.ancho]),
+    };
     let partes = |v: &[slm::Parte]| {
         (v.iter())
             .map(|p| Parte {
@@ -649,6 +658,8 @@ fn tipo(t: &slm::SeccionTipo) -> Tipo {
         lados: [partes(&t.izquierda), partes(&t.derecha)],
         talud_corte: t.talud_corte,
         talud_relleno: t.talud_relleno,
+        regla_corte: regla(t.corte_bajo, t.banqueta_corte),
+        regla_relleno: regla(t.relleno_bajo, t.banqueta_relleno),
         espesor: t.capas.iter().map(|c| c.espesor).sum(),
     }
 }
@@ -1801,7 +1812,40 @@ mod pruebas {
                 nombre: "Base".to_owned(),
                 espesor: 0.2,
             }],
+            ..slm::SeccionTipo::default()
         }
+    }
+
+    #[test]
+    fn las_banquetas_del_camino_dan_el_mismo_volumen_en_la_malla() {
+        let mut p = con_eje(&[[-60.0, -20.0], [0.0, 10.0], [60.0, -5.0]]);
+        let mut e = p.ejes.clone();
+        e[0].rasante = p.rasante_propuesta(0).unwrap();
+        for q in &mut e[0].rasante {
+            q.cota -= 4.0;
+        }
+        let mut t = calle();
+        t.banqueta_corte = Some(slm::Banqueta { cada: 1.5, ancho: 1.0 });
+        t.relleno_bajo = Some(slm::TaludBajo { hasta: 1.0, talud: 3.0 });
+        e[0].secciones.izquierda = 25.0;
+        e[0].secciones.derecha = 25.0;
+        e[0].tipo = Some(calle());
+        p.poner_ejes(e.clone()).unwrap();
+        let sin = p.trazados[0].camino.as_ref().unwrap().total.prismoidal[0];
+        e[0].tipo = Some(t);
+        p.poner_ejes(e.clone()).unwrap();
+        let camino = p.trazados[0].camino.as_ref().unwrap();
+        assert!(camino.avisos.is_empty(), "{:?}", camino.avisos);
+        let v = camino.total.prismoidal;
+        assert!(v[0] > sin * 1.1, "{v:?} {sin}");
+        let (caras, _) = p.trazados[0].malla();
+        assert!(caras.iter().any(|c| c.0 == Cara::Banqueta(1)));
+        let neto = neto_por_malla(&p, &caras);
+        assert!((neto - (v[0] - v[1])).abs() < 0.03 * (v[0] + v[1]), "{neto} {v:?}");
+        let q = Proyecto::desde(slm::leer(&slm::escribir(&p.documento()).unwrap()).unwrap(), "x").unwrap();
+        assert_eq!((&q.ejes, q.trazados[0].total), (&p.ejes, p.trazados[0].total));
+        e[0].tipo.as_mut().unwrap().banqueta_corte = Some(slm::Banqueta { cada: 0.0, ancho: 1.0 });
+        assert!(p.poner_ejes(e).is_err());
     }
 
     #[test]

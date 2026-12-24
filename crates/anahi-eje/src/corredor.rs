@@ -17,6 +17,15 @@ pub struct Parte {
     pub gira: bool,
 }
 
+/// Cómo va el talud, además de su inclinación de siempre.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Regla {
+    /// Hasta qué altura vale otra inclinación, y cuál: un talud bajo suele poder ser más tendido.
+    pub bajo: Option<[f64; 2]>,
+    /// Escalón horizontal: cada cuánta altura, y su ancho.
+    pub banqueta: Option<[f64; 2]>,
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Tipo {
     /// Izquierda y derecha.
@@ -24,6 +33,8 @@ pub struct Tipo {
     /// Horizontal por vertical.
     pub talud_corte: f64,
     pub talud_relleno: f64,
+    pub regla_corte: Regla,
+    pub regla_relleno: Regla,
     /// Alto de todas las capas del paquete.
     pub espesor: f64,
 }
@@ -32,8 +43,13 @@ pub struct Tipo {
 pub enum Cara {
     /// Lugar en la lista de partes de su lado.
     Parte(usize),
+    /// El talud que llega al terreno.
     Corte,
     Relleno,
+    /// Talud entre dos banquetas, contado desde la calzada.
+    CorteAlto(usize),
+    RellenoAlto(usize),
+    Banqueta(usize),
 }
 
 /// Quiebre de la sección. `cara` es lo que hay entre este y el anterior.
@@ -149,17 +165,58 @@ fn lado(partes: &[Parte], t: &Tipo, rasante: f64, peralte: Option<f64>, terreno:
     } else {
         (Cara::Relleno, -1.0 / t.talud_relleno)
     };
-    match llegar(terreno, d0, z0, pendiente) {
-        Some([d, z]) => {
-            v.push(Nudo {
-                distancia: d,
-                cota: z,
-                cara,
-            });
-            (v, true)
-        }
-        None => (v, false),
+    let regla = if suelo > z0 { t.regla_corte } else { t.regla_relleno };
+    let cierra = talud(&mut v, terreno, cara, pendiente, regla);
+    (v, cierra)
+}
+
+/// Sigue desde el último nudo hasta el terreno. Dice si llegó.
+fn talud(v: &mut Vec<Nudo>, terreno: &[[f64; 2]], cara: Cara, pendiente: f64, regla: Regla) -> bool {
+    /// Con esto alcanza para cualquier obra; más es un dato mal escrito.
+    const BANQUETAS: usize = 200;
+    let Some(borde) = v.last().copied() else { return false };
+    let signo = pendiente.signum();
+    let nudo = |[distancia, cota]: [f64; 2], cara| Nudo { distancia, cota, cara };
+    if let Some([alto, talud]) = regla.bajo
+        && let Some(pie) = llegar(terreno, borde.distancia, borde.cota, signo / talud)
+        && (pie[1] - borde.cota).abs() <= alto
+    {
+        v.push(nudo(pie, cara));
+        return true;
     }
+    let [mut d, mut z] = [borde.distancia, borde.cota];
+    for k in 0..BANQUETAS {
+        let pie = llegar(terreno, d, z, pendiente);
+        let Some([cada, ancho]) = regla.banqueta else {
+            v.extend(pie.map(|q| nudo(q, cara)));
+            return pie.is_some();
+        };
+        if let Some(q) = pie.filter(|q| (q[1] - z).abs() <= cada + 1e-9) {
+            v.push(nudo(q, cara));
+            return true;
+        }
+        [d, z] = [d + cada / pendiente.abs(), z + signo * cada];
+        if cota(terreno, d).is_none() {
+            return false;
+        }
+        let alto = if cara == Cara::Corte {
+            Cara::CorteAlto(k)
+        } else {
+            Cara::RellenoAlto(k)
+        };
+        v.push(nudo([d, z], alto));
+        // El terreno puede terminar el talud en la banqueta misma.
+        if let Some(q) = llegar(terreno, d, z, 0.0).filter(|q| q[0] <= d + ancho) {
+            v.push(nudo(q, cara));
+            return true;
+        }
+        d += ancho;
+        if cota(terreno, d).is_none() {
+            return false;
+        }
+        v.push(nudo([d, z], Cara::Banqueta(k)));
+    }
+    false
 }
 
 /// Apoya la sección tipo en el terreno, con la calzada a la pendiente de `peralte` de cada lado. El desvío del terreno es positivo a la derecha.

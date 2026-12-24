@@ -118,7 +118,7 @@ fn la_seccion_gira_con_su_banquina() {
         lados: [lado.clone(), lado],
         talud_corte: 1.0,
         talud_relleno: 1.0,
-        espesor: 0.0,
+        ..Tipo::default()
     };
     assert_eq!(t.calzada(), Some(([-0.02, -0.02], 3.5)));
     let cotas = |p| {

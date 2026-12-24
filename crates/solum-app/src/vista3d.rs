@@ -136,8 +136,9 @@ impl Malla {
         let banquina = rgb(mezcla(t.terreno_alto, t.texto_3, 0.35));
         for c in p.conjunto.iter().filter(|_| con_ejes).flat_map(|c| &c.caras) {
             let color = match c.cara {
-                Cara::Corte => corte,
-                Cara::Relleno => relleno,
+                Cara::Corte | Cara::CorteAlto(_) => corte,
+                Cara::Relleno | Cara::RellenoAlto(_) => relleno,
+                Cara::Banqueta(_) => banquina,
                 Cara::Parte(_) if c.paquete => calzada,
                 Cara::Parte(_) => banquina,
             };

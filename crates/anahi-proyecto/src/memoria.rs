@@ -290,6 +290,7 @@ impl Proyecto {
                     Cara::Corte => Clase::PieCorte,
                     Cara::Relleno => Clase::PieRelleno,
                     Cara::Parte(_) => Clase::BordeDeCamino,
+                    Cara::CorteAlto(_) | Cara::RellenoAlto(_) | Cara::Banqueta(_) => Clase::Banqueta,
                 };
                 trazos.push(self.trazo(clase, [a, b], false));
             }
@@ -767,7 +768,7 @@ fn camino(c: &Camino, e: &slm::Eje) -> Vec<Bloque> {
                 "Taludes {}:1 en corte y {}:1 en relleno, horizontal:vertical.",
                 corto(t.talud_corte),
                 corto(t.talud_relleno)
-            ),
+            ) + &reglas(t),
         }));
     }
     let fila = |p: &str, a: [Celda; 2], v: [f64; 2]| {
@@ -814,6 +815,30 @@ fn camino(c: &Camino, e: &slm::Eje) -> Vec<Bloque> {
         }));
     }
     bloques
+}
+
+/// Los taludes que cambian con la altura, y sus banquetas.
+fn reglas(t: &slm::SeccionTipo) -> String {
+    let mut s = String::new();
+    for (que, b) in [("corte", t.corte_bajo), ("relleno", t.relleno_bajo)] {
+        if let Some(b) = b {
+            s += &format!(
+                " Hasta {} m de alto, el talud de {que} es {}:1.",
+                corto(b.hasta),
+                corto(b.talud)
+            );
+        }
+    }
+    for (que, b) in [("corte", t.banqueta_corte), ("relleno", t.banqueta_relleno)] {
+        if let Some(b) = b {
+            s += &format!(
+                " En {que}, una banqueta de {} m cada {} m de alto.",
+                corto(b.ancho),
+                corto(b.cada)
+            );
+        }
+    }
+    s
 }
 
 /// Dónde va la tierra: lo que se lleva por el eje, lo que se queda en su tramo, lo que sobra y lo que falta.
@@ -1108,6 +1133,7 @@ mod pruebas {
                 nombre: "Base".to_owned(),
                 espesor: 0.15,
             }],
+            ..slm::SeccionTipo::default()
         });
         p.poner_ejes(e).unwrap();
         let c = &p.resultados().caminos[0];

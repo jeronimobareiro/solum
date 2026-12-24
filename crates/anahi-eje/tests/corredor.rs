@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#![allow(clippy::unwrap_used)]
 
-use anahi_eje::{Areas, Cara, Parte, Tipo, armar, volumen};
+use anahi_eje::{Areas, Cara, Parte, ReglaDeTalud, Tipo, armar, volumen};
 
 fn cerca(a: f64, b: f64, tol: f64) {
     assert!((a - b).abs() < tol, "{a} no es {b}");
@@ -25,7 +26,7 @@ fn tipo() -> Tipo {
         lados: [vec![calzada, cuneta], vec![calzada, cuneta]],
         talud_corte: 1.0,
         talud_relleno: 1.5,
-        espesor: 0.0,
+        ..Tipo::default()
     }
 }
 
@@ -85,4 +86,86 @@ fn avisa_si_no_llega_al_terreno() {
     let s = armar(&tipo(), 30.0, None, &[[-10.0, 10.0], [40.0, 10.0]]);
     assert_eq!(s.cierra, [false, true]);
     assert_eq!(armar(&tipo(), 30.0, None, &[]).areas, Areas::default());
+}
+
+#[test]
+fn banquetas_en_taludes_altos() {
+    let llano = [[-80.0, 10.0], [80.0, 10.0]];
+    let regla = ReglaDeTalud {
+        banqueta: Some([5.0, 2.0]),
+        bajo: None,
+    };
+    let t = Tipo {
+        regla_corte: regla,
+        regla_relleno: regla,
+        ..tipo()
+    };
+    // 11,93 m de terraplén: dos banquetas, y el pie corrido por ellas.
+    let h = 11.93;
+    let s = armar(&t, 22.0, None, &llano);
+    let caras: Vec<Cara> = s.lados[1].iter().skip(1).map(|n| n.cara).collect();
+    assert_eq!(
+        caras,
+        [
+            Cara::Parte(0),
+            Cara::RellenoAlto(0),
+            Cara::Banqueta(0),
+            Cara::RellenoAlto(1),
+            Cara::Banqueta(1),
+            Cara::Relleno
+        ]
+    );
+    cerca(s.lados[1][6].distancia, 3.5 + 1.5 * h + 4.0, 1e-9);
+    let lado = 3.5 * (12.0 + h) / 2.0 + 1.5 * h * h / 2.0 + 2.0 * (h - 5.0) + 2.0 * (h - 10.0);
+    cerca(s.areas.relleno, 2.0 * lado, 1e-9);
+    // En corte se cuentan desde el fondo de la cuneta.
+    let h = 10.57;
+    let s = armar(&t, 0.0, None, &llano);
+    assert_eq!(s.lados[0][3].cara, Cara::CorteAlto(0));
+    cerca(s.lados[0][7].distancia, 4.5 + h + 4.0, 1e-9);
+    let sin = armar(&tipo(), 0.0, None, &llano);
+    cerca(
+        s.areas.corte - sin.areas.corte,
+        2.0 * (2.0 * (h - 5.0) + 2.0 * (h - 10.0)),
+        1e-9,
+    );
+    // Un talud que no llega a la primera banqueta queda como siempre.
+    assert_eq!(armar(&t, 12.0, None, &llano), armar(&tipo(), 12.0, None, &llano));
+}
+
+#[test]
+fn el_talud_puede_terminar_en_la_banqueta() {
+    // El terreno sube 5 m y después baja: corta la banqueta a la mitad.
+    let t = Tipo {
+        regla_corte: ReglaDeTalud {
+            banqueta: Some([5.0, 2.0]),
+            bajo: None,
+        },
+        ..tipo()
+    };
+    let z = 10.0 - 0.57 + 5.0;
+    let terreno = [[-60.0, 14.6], [0.0, 14.6], [10.0, 14.6], [11.0, z - 0.17], [60.0, 0.0]];
+    let s = armar(&t, 10.0, None, &terreno);
+    let pie = s.lados[1].last().unwrap();
+    assert_eq!((pie.cara, s.cierra[1]), (Cara::Corte, true));
+    cerca(pie.cota, z, 1e-9);
+    cerca(pie.distancia, 10.5, 1e-9);
+}
+
+#[test]
+fn un_talud_bajo_puede_ser_mas_tendido() {
+    let t = Tipo {
+        regla_relleno: ReglaDeTalud {
+            banqueta: None,
+            bajo: Some([2.0, 3.0]),
+        },
+        ..tipo()
+    };
+    let pie = |rasante: f64| {
+        let s = armar(&t, rasante, None, &[[-30.0, 10.0], [30.0, 10.0]]);
+        s.lados[1].last().unwrap().distancia
+    };
+    // Con 1,93 m usa 3:1, y con 2,43 m vuelve a 1,5:1.
+    cerca(pie(12.0), 3.5 + 3.0 * 1.93, 1e-9);
+    cerca(pie(12.5), 3.5 + 1.5 * 2.43, 1e-9);
 }
