@@ -42,6 +42,34 @@ fn radio_y_clotoides() {
 }
 
 #[test]
+fn guiado_optico() {
+    // R = 90, L = 40: A = 60. El tercio del radio es 30; el retranqueo pide (12·90³)^¼ = 54,4.
+    let con = |radio, a| Limites {
+        radio: Some(radio),
+        clotoide_a: a,
+        guiado_optico: true,
+        ..Limites::default()
+    };
+    let minimo = |l: &Limites| {
+        let v = controlar(&eje(90.0, [40.0; 2]), None, l);
+        let c = v.iter().find(|c| c.regla == Regla::ParametroMinimo).unwrap();
+        assert!((c.vale - 60.0).abs() < 1e-9);
+        (c.limite * 10.0).round() / 10.0
+    };
+    assert!((minimo(&con(90.0, None)) - 30.0).abs() < 1e-9);
+    assert!((minimo(&con(75.0, None)) - 54.4).abs() < 1e-9);
+    assert!((minimo(&con(75.0, Some(70.0))) - 70.0).abs() < 1e-9);
+    // Con A mayor que el radio la curva gira de más antes de llegar al arco.
+    let v = controlar(&eje(90.0, [100.0; 2]), None, &con(90.0, None));
+    assert_eq!(
+        v.iter()
+            .filter(|c| !c.cumple() && c.regla == Regla::ParametroMaximo)
+            .count(),
+        2
+    );
+}
+
+#[test]
 fn pendientes_y_curvas_verticales() {
     let q = |distancia, cota, largo| Quiebre { distancia, cota, largo };
     // Sube 6 %, baja 2 % y sube 1 %: K 10 en la cresta y sin curva en el bajo.

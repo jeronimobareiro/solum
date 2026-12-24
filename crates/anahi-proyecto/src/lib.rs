@@ -20,6 +20,7 @@ pub mod fecha;
 pub mod historial;
 pub mod importacion;
 pub mod memoria;
+pub mod norma;
 pub mod numeros;
 pub mod salidas;
 pub mod sistema;

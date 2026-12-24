@@ -9,6 +9,10 @@ pub struct Limites {
     pub radio: Option<f64>,
     /// Largo mínimo de la clotoide entre una recta y un arco.
     pub clotoide: Option<f64>,
+    /// Parámetro A mínimo, con A² = radio · largo.
+    pub clotoide_a: Option<f64>,
+    /// A entre R/3 y R, y un retranqueo de medio metro si el radio pasa 1,2 veces el mínimo.
+    pub guiado_optico: bool,
     /// Desde este radio la clotoide no hace falta.
     pub radio_sin_clotoide: Option<f64>,
     pub pendiente_maxima: Option<f64>,
@@ -23,6 +27,8 @@ pub struct Limites {
 pub enum Regla {
     Radio,
     Clotoide,
+    ParametroMinimo,
+    ParametroMaximo,
     PendienteMaxima,
     PendienteMinima,
     KConvexa,
@@ -33,12 +39,15 @@ pub enum Regla {
 impl Regla {
     /// `true` si el límite es lo más que puede valer, y no lo menos.
     pub fn es_maximo(self) -> bool {
-        self == Self::PendienteMaxima
+        matches!(self, Self::PendienteMaxima | Self::ParametroMaximo)
     }
 
     /// `true` si se mide en la rasante, y no en la planta.
     pub fn es_vertical(self) -> bool {
-        !matches!(self, Self::Radio | Self::Clotoide)
+        !matches!(
+            self,
+            Self::Radio | Self::Clotoide | Self::ParametroMinimo | Self::ParametroMaximo
+        )
     }
 }
 
@@ -86,14 +95,33 @@ pub fn controlar(eje: &Eje, rasante: Option<&Rasante>, l: &Limites) -> Vec<Contr
         if l.radio_sin_clotoide.is_some_and(|r| radio >= r) {
             continue;
         }
+        let a_minimo = [
+            l.clotoide_a,
+            // Con radios grandes se acepta un ángulo un poco menor.
+            l.guiado_optico
+                .then_some(if radio > 1000.0 { radio / 3.2 } else { radio / 3.0 }),
+            // Es el mismo retranqueo L²/24R ≥ 0,5 m, escrito con A.
+            (l.guiado_optico && l.radio.is_some_and(|m| radio >= 1.2 * m)).then(|| (12.0 * radio.powi(3)).powf(0.25)),
+        ]
+        .into_iter()
+        .flatten()
+        .reduce(f64::max);
         for (vecino, lugar) in [(i.checked_sub(1), donde[0]), (Some(i + 1), donde[1])] {
             // En la punta del eje no se sabe qué sigue, y entre dos arcos es otra regla.
             let Some(q) = vecino.and_then(|j| tramos.get(j)) else {
                 continue;
             };
             match q.clase() {
-                Clase::Recta => poner(Regla::Clotoide, [lugar; 2], 0.0, l.clotoide),
-                Clase::Clotoide => poner(Regla::Clotoide, [q.desde, q.desde + q.largo], q.largo, l.clotoide),
+                Clase::Recta => {
+                    poner(Regla::Clotoide, [lugar; 2], 0.0, l.clotoide);
+                    poner(Regla::ParametroMinimo, [lugar; 2], 0.0, a_minimo);
+                }
+                Clase::Clotoide => {
+                    let (donde, a) = ([q.desde, q.desde + q.largo], (radio * q.largo).sqrt());
+                    poner(Regla::Clotoide, donde, q.largo, l.clotoide);
+                    poner(Regla::ParametroMinimo, donde, a, a_minimo);
+                    poner(Regla::ParametroMaximo, donde, a, l.guiado_optico.then_some(radio));
+                }
                 Clase::Arco => {}
             }
         }

@@ -161,6 +161,10 @@ pub struct Diseno {
     pub radio: Option<f64>,
     /// Largo mínimo de cada clotoide.
     pub clotoide: Option<f64>,
+    /// Parámetro A mínimo de cada clotoide.
+    pub clotoide_a: Option<f64>,
+    /// A entre un tercio del radio y el radio, y medio metro de retranqueo en los radios holgados.
+    pub guiado_optico: bool,
     /// Desde este radio no hace falta clotoide.
     pub radio_sin_clotoide: Option<f64>,
     /// Tangentes.
@@ -174,10 +178,11 @@ pub struct Diseno {
 }
 
 impl Diseno {
-    fn limites(&self) -> [Option<f64>; 8] {
+    fn limites(&self) -> [Option<f64>; 9] {
         [
             self.radio,
             self.clotoide,
+            self.clotoide_a,
             self.radio_sin_clotoide,
             self.pendiente_maxima,
             self.pendiente_minima,

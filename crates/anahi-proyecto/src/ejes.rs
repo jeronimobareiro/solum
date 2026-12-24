@@ -76,6 +76,7 @@ pub fn nombre(r: Regla) -> &'static str {
     match r {
         Regla::Radio => "Radio",
         Regla::Clotoide => "Clotoide",
+        Regla::ParametroMinimo | Regla::ParametroMaximo => "Clotoide, parámetro A",
         Regla::PendienteMaxima | Regla::PendienteMinima => "Pendiente",
         Regla::KConvexa => "K en cresta",
         Regla::KConcava => "K en hondonada",
@@ -90,7 +91,7 @@ fn corta(r: Regla) -> &'static str {
 pub fn medida(r: Regla, v: f64) -> String {
     match r {
         Regla::PendienteMaxima | Regla::PendienteMinima => format!("{} %", num(v * 100.0, 2)),
-        Regla::KConvexa | Regla::KConcava => num(v, 1),
+        Regla::KConvexa | Regla::KConcava | Regla::ParametroMinimo | Regla::ParametroMaximo => num(v, 1),
         _ => format!("{} m", num(v, 2)),
     }
 }
@@ -418,6 +419,8 @@ impl Trazado {
             let limites = Limites {
                 radio: d.radio,
                 clotoide: d.clotoide,
+                clotoide_a: d.clotoide_a,
+                guiado_optico: d.guiado_optico,
                 radio_sin_clotoide: d.radio_sin_clotoide,
                 pendiente_maxima: d.pendiente_maxima,
                 pendiente_minima: d.pendiente_minima,
@@ -445,6 +448,7 @@ impl Trazado {
         let sin = c.vale == 0.0;
         match c.regla {
             Regla::Clotoide if sin => format!("Falta la clotoide {donde}, de {limite} como mínimo."),
+            Regla::ParametroMinimo if sin => format!("Falta la clotoide {donde}, con A de {limite} como mínimo."),
             Regla::KConvexa | Regla::KConcava | Regla::CurvaVertical if sin => {
                 format!(
                     "Falta la curva vertical {donde}, con {} de {limite} como mínimo.",

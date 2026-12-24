@@ -7,6 +7,7 @@ use anahi_eje::{Cara, Clase, Eje};
 use anahi_formato::slm;
 use anahi_proyecto::Proyecto;
 use anahi_proyecto::ejes::Trazado;
+use anahi_proyecto::norma::{self, Categoria, Relieve};
 
 use crate::controles::{dato, etiqueta};
 use crate::estilo::{Tema, letra, media, num, semi};
@@ -290,15 +291,64 @@ fn limite(
     .inner
 }
 
+/// Elige la categoría, el terreno y la velocidad, y devuelve los límites del manual si se piden.
+fn manual(ui: &mut Ui, t: &Tema, en_uso: &str) -> Option<slm::Diseno> {
+    let id = egui::Id::unique("manual de carreteras");
+    let mut q = ui
+        .data(|d| d.get_temp(id))
+        .unwrap_or((Categoria::Camino, Relieve::Ondulado, 60u32));
+    let elegir = |ui: &mut Ui, nombre: &str, visible: &str, opciones: &mut dyn FnMut(&mut Ui)| {
+        ui.horizontal(|ui| {
+            // La red va sola en su línea: sus nombres son largos.
+            let ancho = if nombre == "Red" { 250.0 } else { 148.0 };
+            if nombre != "Red" {
+                etiqueta(ui, t, nombre);
+            }
+            let lista = egui::ComboBox::from_id_salt(nombre).width(ancho);
+            lista.selected_text(visible).show_ui(ui, |ui| opciones(ui));
+        });
+    };
+    elegir(ui, "Red", q.0.nombre(), &mut |ui| {
+        for c in Categoria::TODAS {
+            ui.selectable_value(&mut q.0, c, c.nombre());
+        }
+    });
+    if !q.0.velocidades().contains(&q.2) {
+        q.2 = 80;
+    }
+    elegir(ui, "Terreno", q.1.nombre(), &mut |ui| {
+        for r in Relieve::TODOS {
+            ui.selectable_value(&mut q.1, r, r.nombre());
+        }
+    });
+    elegir(ui, "Velocidad", &format!("{} km/h", q.2), &mut |ui| {
+        for v in q.0.velocidades() {
+            ui.selectable_value(&mut q.2, *v, format!("{v} km/h"));
+        }
+    });
+    ui.data_mut(|d| d.insert_temp(id, q));
+    let ayuda = "Manual de Carreteras del Paraguay, MOPC, revisión 2019, volumen 3.1.";
+    let pedido = ui.button("Usar el manual de carreteras").on_hover_text(ayuda).clicked();
+    if !en_uso.is_empty() {
+        ui.label(RichText::new(format!("En uso: {en_uso}.")).color(t.texto_3));
+    }
+    if pedido { norma::limites(q.0, q.1, q.2) } else { None }
+}
+
 fn limites(ui: &mut Ui, t: &Tema, e: &mut slm::Eje, trazado: &Trazado) -> bool {
     // El radio arranca en el que el eje ya tiene. Los demás son números de arranque, no de una norma.
     let radio = (trazado.eje.tramos().iter().filter(|q| q.clase() == Clase::Arco))
         .map(|q| 1.0 / q.curvatura[0].abs())
         .fold(f64::INFINITY, f64::min);
     let radio = if radio.is_finite() { radio.round() } else { 100.0 };
+    let del_manual = manual(ui, t, e.diseno.as_ref().map_or("", |d| &d.norma));
+    if let Some(d) = del_manual {
+        e.diseno = Some(d);
+        return true;
+    }
     let Some(d) = &mut e.diseno else {
         let ayuda = "Radio, clotoides, pendientes y curvas verticales contra los límites que pongas.";
-        if ui.button("Poner límites de diseño").on_hover_text(ayuda).clicked() {
+        if ui.button("Escribirlos a mano").on_hover_text(ayuda).clicked() {
             e.diseno = Some(slm::Diseno {
                 velocidad: 60.0,
                 radio: Some(radio),
@@ -316,13 +366,16 @@ fn limites(ui: &mut Ui, t: &Tema, e: &mut slm::Eje, trazado: &Trazado) -> bool {
         ui.label(RichText::new(format!("Y {} más, en la memoria.", faltas.len() - 8)).color(t.corte));
     }
     if faltas.is_empty() && !trazado.controles.is_empty() {
-        ui.label(RichText::new("Cumple todos los límites que pusiste.").color(t.texto_2));
+        ui.label(RichText::new("Cumple todos los límites.").color(t.texto_2));
     }
     let antes = d.clone();
-    campo(ui, t, "Velocidad", &mut d.velocidad, " km/h", 0.0..=200.0);
+    campo(ui, t, "De diseño", &mut d.velocidad, " km/h", 0.0..=200.0);
     limite(ui, t, "Radio mínimo", &mut d.radio, [radio, 1.0], " m");
-    limite(ui, t, "Clotoide mínima", &mut d.clotoide, [20.0, 1.0], " m");
-    if d.clotoide.is_some() {
+    limite(ui, t, "Largo de clotoide", &mut d.clotoide, [20.0, 1.0], " m");
+    limite(ui, t, "Clotoide, A mínimo", &mut d.clotoide_a, [30.0, 1.0], "");
+    ui.checkbox(&mut d.guiado_optico, RichText::new("A entre R/3 y R").color(t.texto_2))
+        .on_hover_text("Guiado óptico. Si el radio pasa 1,2 veces el mínimo, pide también medio metro de retranqueo.");
+    if d.clotoide.is_some() || d.clotoide_a.is_some() || d.guiado_optico {
         limite(
             ui,
             t,
