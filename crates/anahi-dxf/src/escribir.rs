@@ -24,6 +24,8 @@ enum Entidad {
         lugar: Coordenada,
         altura: f64,
         texto: String,
+        /// Termina en su lugar, en vez de empezar ahí.
+        termina: bool,
     },
 }
 
@@ -70,8 +72,23 @@ impl Dibujo {
 
     /// Texto de una línea, con la altura en metros. Un salto de línea o tabulación pasa a espacio.
     pub fn texto(&mut self, capa: Capa, lugar: Coordenada, altura: f64, texto: &str) {
+        self.escribir(capa, lugar, altura, texto, false);
+    }
+
+    /// Como [`Self::texto`], pero termina en ese lugar: para encolumnar números.
+    pub fn texto_hasta(&mut self, capa: Capa, lugar: Coordenada, altura: f64, texto: &str) {
+        self.escribir(capa, lugar, altura, texto, true);
+    }
+
+    fn escribir(&mut self, capa: Capa, lugar: Coordenada, altura: f64, texto: &str, termina: bool) {
         let texto = texto.to_owned();
-        self.entidades.push((capa, Entidad::Texto { lugar, altura, texto }));
+        let e = Entidad::Texto {
+            lugar,
+            altura,
+            texto,
+            termina,
+        };
+        self.entidades.push((capa, e));
     }
 
     /// El archivo completo. Falla si algo no se puede representar, sin escribir nada a medias.
@@ -398,13 +415,25 @@ impl Escritor {
                 self.par(100, "AcDbPoint");
                 self.lugar(10, *p);
             }
-            Entidad::Texto { lugar, altura, texto } => {
+            Entidad::Texto {
+                lugar,
+                altura,
+                texto,
+                termina,
+            } => {
                 self.par(0, "TEXT");
                 self.comun(espacio, capa);
                 self.par(100, "AcDbText");
-                self.lugar(10, *lugar);
+                // Alineado a la derecha manda el segundo lugar; el primero es para quien no lo lee.
+                let ancho = 0.8 * altura * texto.chars().count() as f64;
+                let corre = if *termina { ancho } else { 0.0 };
+                self.lugar(10, Coordenada::nueva(lugar.norte, lugar.este - corre, lugar.cota));
                 self.real(40, *altura);
                 self.par(1, escapar(texto));
+                if *termina {
+                    self.par(72, 2);
+                    self.lugar(11, *lugar);
+                }
                 self.par(100, "AcDbText");
             }
         }

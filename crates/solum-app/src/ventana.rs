@@ -2794,6 +2794,21 @@ fn memoria(ui: &mut Ui, t: &Tema, p: &mut Proyecto) -> Option<Pedido> {
     ui.add_space(4.0);
     laminas(ui, t, &mut p.caratula.laminas, !p.ejes.is_empty());
     ui.add_space(6.0);
+    ui.label(RichText::new("Tablas en las láminas y en el DXF").color(t.texto_2));
+    let q = &mut p.caratula.laminas.tablas;
+    let (ejes, redes) = (!p.ejes.is_empty(), !p.redes.is_empty());
+    for (va, v, nombre) in [
+        (ejes || !p.plataformas.is_empty(), &mut q.volumenes, "Volúmenes"),
+        (ejes, &mut q.curvas, "Curvas y rasante"),
+        (ejes || redes, &mut q.materiales, "Materiales"),
+        (!p.lotes.nombres.is_empty(), &mut q.lotes, "Lotes"),
+        (true, &mut q.puntos, "Puntos"),
+    ] {
+        if va {
+            ui.checkbox(v, nombre);
+        }
+    }
+    ui.add_space(6.0);
     if ui.button("Guardar las láminas en PDF…").clicked() {
         pedido = Some(Pedido::Laminas);
     }

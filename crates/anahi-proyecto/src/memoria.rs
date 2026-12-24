@@ -263,37 +263,14 @@ impl Proyecto {
     }
 
     fn de_volumenes(&self, r: &Resultados) -> Capitulo {
-        let fila = |nombre: &str, cota: Celda, area: f64, m: Movimiento| {
-            let mut v = vec![Celda::from(nombre), cota, Celda::Numero(area, 1)];
-            v.extend([m.corte, m.relleno, m.corte_suelto, m.corte_para_relleno, m.neto].map(|n| Celda::Numero(n, 1)));
-            v
-        };
-        let mut bloques =
-            vec![
+        let mut bloques = vec![
             Bloque::Parrafo(
                 "Volúmenes en banco entre el terreno natural y la superficie final, taludes incluidos. Se calculan \
                  triángulo contra triángulo, sin grilla. Sobra o falta es el corte menos el corte que pide el \
                  relleno: positivo si sobra tierra."
                     .to_owned(),
             ),
-            Bloque::Tabla(Tabla {
-                titulo: "Corte y relleno, en m³".to_owned(),
-                columnas: columnas([
-                    "Plataforma",
-                    "Cota (m)",
-                    "Área (m²)",
-                    "Corte",
-                    "Relleno",
-                    "Corte suelto",
-                    "Corte para relleno",
-                    "Sobra o falta",
-                ]),
-                filas: (r.plataformas.iter())
-                    .map(|f| fila(&f.nombre, Celda::Numero(f.cota, 3), f.area, f.volumen))
-                    .collect(),
-                total: Some(fila("Total", "".into(), r.plataformas.iter().map(|f| f.area).sum(), r.total)),
-                nota: String::new(),
-            }),
+            Bloque::Tabla(tabla_de_plataformas(r)),
         ];
         if let Some(c) = r.control {
             bloques.push(Bloque::Subtitulo("Control independiente".to_owned()));
@@ -387,37 +364,8 @@ impl Proyecto {
             .flat_map(|(c, (e, t))| camino(c, e, t))
             .collect();
         if let Some(o) = &r.obra {
-            let fila = |nombre: &str, m: Movimiento, signo: f64| {
-                let mut v = vec![Celda::from(nombre)];
-                let numeros = [m.corte, m.relleno, m.corte_suelto, m.corte_para_relleno, m.neto];
-                v.extend(numeros.map(|n| Celda::Numero(signo * n, 1)));
-                v
-            };
-            let mut filas = Vec::new();
-            if !r.plataformas.is_empty() {
-                filas.push(fila("Plataformas", r.total, 1.0));
-            }
-            if o.comun.corte + o.comun.relleno > 0.0 {
-                filas.push(fila("En común", o.comun, -1.0));
-            }
-            filas.extend(o.caminos.iter().map(|(nombre, m)| fila(nombre, *m, 1.0)));
             bloques.push(Bloque::Subtitulo("Toda la obra".to_owned()));
-            bloques.push(Bloque::Tabla(Tabla {
-                titulo: "Corte y relleno, en m³".to_owned(),
-                columnas: columnas([
-                    "Parte",
-                    "Corte",
-                    "Relleno",
-                    "Corte suelto",
-                    "Corte para relleno",
-                    "Sobra o falta",
-                ]),
-                filas,
-                total: Some(fila("Total", o.total, 1.0)),
-                nota: "Donde un camino cruza una plataforma manda el camino. Donde se cruzan dos caminos manda la calzada y, \
-                       entre dos calzadas, la del primero de la lista. Lo que quedaría contado dos veces se descuenta."
-                    .to_owned(),
-            }));
+            bloques.push(Bloque::Tabla(tabla_de_la_obra(r, o)));
         }
         bloques.push(Bloque::Planta(Planta {
             titulo: "Ejes en planta".to_owned(),
@@ -431,7 +379,7 @@ impl Proyecto {
         })
     }
 
-    fn de_lotes(&self, r: &Resultados) -> Option<Capitulo> {
+    pub(crate) fn de_lotes(&self, r: &Resultados) -> Option<Capitulo> {
         if r.lotes.is_empty() {
             return None;
         }
@@ -669,7 +617,7 @@ impl Proyecto {
         })
     }
 
-    fn lista_de_puntos(&self) -> Capitulo {
+    pub(crate) fn lista_de_puntos(&self) -> Capitulo {
         Capitulo {
             titulo: "Puntos en uso".to_owned(),
             bloques: vec![Bloque::Tabla(Tabla {
@@ -780,6 +728,70 @@ impl Proyecto {
     }
 }
 
+pub(crate) fn tabla_de_plataformas(r: &Resultados) -> Tabla {
+    let fila = |nombre: &str, cota: Celda, area: f64, m: Movimiento| {
+        let mut v = vec![Celda::from(nombre), cota, Celda::Numero(area, 1)];
+        v.extend([m.corte, m.relleno, m.corte_suelto, m.corte_para_relleno, m.neto].map(|n| Celda::Numero(n, 1)));
+        v
+    };
+    Tabla {
+        titulo: "Corte y relleno, en m³".to_owned(),
+        columnas: columnas([
+            "Plataforma",
+            "Cota (m)",
+            "Área (m²)",
+            "Corte",
+            "Relleno",
+            "Corte suelto",
+            "Corte para relleno",
+            "Sobra o falta",
+        ]),
+        filas: (r.plataformas.iter())
+            .map(|f| fila(&f.nombre, Celda::Numero(f.cota, 3), f.area, f.volumen))
+            .collect(),
+        total: Some(fila(
+            "Total",
+            "".into(),
+            r.plataformas.iter().map(|f| f.area).sum(),
+            r.total,
+        )),
+        nota: String::new(),
+    }
+}
+
+pub(crate) fn tabla_de_la_obra(r: &Resultados, o: &crate::salidas::Obra) -> Tabla {
+    let fila = |nombre: &str, m: Movimiento, signo: f64| {
+        let mut v = vec![Celda::from(nombre)];
+        let numeros = [m.corte, m.relleno, m.corte_suelto, m.corte_para_relleno, m.neto];
+        v.extend(numeros.map(|n| Celda::Numero(signo * n, 1)));
+        v
+    };
+    let mut filas = Vec::new();
+    if !r.plataformas.is_empty() {
+        filas.push(fila("Plataformas", r.total, 1.0));
+    }
+    if o.comun.corte + o.comun.relleno > 0.0 {
+        filas.push(fila("En común", o.comun, -1.0));
+    }
+    filas.extend(o.caminos.iter().map(|(nombre, m)| fila(nombre, *m, 1.0)));
+    Tabla {
+        titulo: "Corte y relleno, en m³".to_owned(),
+        columnas: columnas([
+            "Parte",
+            "Corte",
+            "Relleno",
+            "Corte suelto",
+            "Corte para relleno",
+            "Sobra o falta",
+        ]),
+        filas,
+        total: Some(fila("Total", o.total, 1.0)),
+        nota: "Donde un camino cruza una plataforma manda el camino. Donde se cruzan dos caminos manda la calzada y, \
+                       entre dos calzadas, la del primero de la lista. Lo que quedaría contado dos veces se descuenta."
+            .to_owned(),
+    }
+}
+
 fn parametros(r: &Resultados) -> Vec<Dato> {
     let mut v = vec![dato("Archivo de puntos", r.fuente.archivo.as_str(), "")];
     if let Some(s) = &r.fuente.sistema_original {
@@ -863,7 +875,7 @@ fn excluidos(r: &Resultados) -> Vec<Excluida> {
     }]
 }
 
-fn camino(c: &Camino, e: &slm::Eje, trazado: &Trazado) -> Vec<Bloque> {
+pub(crate) fn camino(c: &Camino, e: &slm::Eje, trazado: &Trazado) -> Vec<Bloque> {
     let signo = |v: f64| if v < 0.0 { "izq." } else { "der." };
     let mut bloques = vec![
         Bloque::Subtitulo(c.nombre.clone()),
@@ -1181,6 +1193,9 @@ fn reglas(t: &slm::SeccionTipo) -> String {
                 corto(m.cara)
             );
         }
+    }
+    if t.al_natural {
+        s += " Los taludes llegan al terreno natural, también donde hay una plataforma.";
     }
     s
 }

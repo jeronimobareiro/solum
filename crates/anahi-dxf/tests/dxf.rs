@@ -23,6 +23,7 @@ fn ejemplo() -> Obra {
     Obra {
         banquetas: Vec::new(),
         redes: Vec::new(),
+        tablas: obra::Tablas::default(),
         ejes: Vec::new(),
         lotes: Vec::new(),
         bordes: Vec::new(),
@@ -110,6 +111,43 @@ fn otra_biblioteca_lee_lo_mismo() {
     assert_eq!(ajeno.header.default_drawing_units, dxf::enums::Units::Meters);
     let capa = ajeno.layers().find(|l| l.name == obra::PIE_CORTE).unwrap();
     assert_eq!(capa.color.index(), Some(1));
+}
+
+/// Los números de una tabla terminan donde se pidió, para otra biblioteca también.
+#[test]
+fn las_tablas_se_encolumnan() {
+    let celda = |termina: bool| obra::Celda {
+        lugar: c(100.0, 50.0, 0.0),
+        altura: 0.5,
+        texto: "1.234,5".to_owned(),
+        termina,
+    };
+    let o = Obra {
+        tablas: obra::Tablas {
+            lineas: vec![[c(0.0, 0.0, 0.0), c(0.0, 9.0, 0.0)]],
+            textos: vec![celda(false), celda(true)],
+        },
+        ..Obra::default()
+    };
+    let bytes = o.dibujo().unwrap().a_dxf().unwrap();
+    let ajeno = dxf::Drawing::load(&mut bytes.as_slice()).unwrap();
+    let v: Vec<_> = (ajeno.entities())
+        .filter_map(|e| match &e.specific {
+            EntityType::Text(t) => Some((e.common.layer.clone(), t.clone())),
+            _ => None,
+        })
+        .collect();
+    assert!(v.iter().all(|t| t.0 == obra::TABLAS_TEXTO && t.1.value == "1.234,5"));
+    assert_eq!((v[0].1.location.x, v[0].1.location.y), (50.0, 100.0));
+    let derecha = &v[1].1;
+    assert_eq!(
+        derecha.horizontal_text_justification,
+        dxf::enums::HorizontalTextJustification::Right
+    );
+    assert_eq!(
+        (derecha.second_alignment_point.x, derecha.second_alignment_point.y),
+        (50.0, 100.0)
+    );
 }
 
 #[test]

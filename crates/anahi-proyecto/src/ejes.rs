@@ -990,8 +990,9 @@ impl Trazado {
             let z = [s, s - 0.011, s + 0.011].into_iter().find_map(|s| rasante.en(s))?[0];
             // El pedazo de terreno que pasa por el eje.
             let q = (cortes.iter()).find(|c| c[0][0] <= 1e-6 && c[c.len() - 1][0] >= -1e-6)?;
-            // El talud busca la superficie con las plataformas, pero la tierra se cuenta desde el terreno natural.
-            let [natural, apoyo] = [1, 2].map(|i| q.iter().map(|p| [p[0], p[i]]).collect::<Vec<_>>());
+            // El talud busca la superficie que se eligió, pero la tierra se cuenta desde el terreno natural.
+            let [natural, apoyo] =
+                [1, if datos.al_natural { 1 } else { 2 }].map(|i| q.iter().map(|p| [p[0], p[i]]).collect::<Vec<_>>());
             let giro = self.peralte.as_ref().and_then(|p| p.en(s));
             let mut mas = self.sobreancho.as_ref().map(|q| q.en(s));
             for (i, d) in guia_en(&self.eje, &self.ancho, &self.guias, s).into_iter().enumerate() {
@@ -2383,6 +2384,22 @@ mod pruebas {
         for (grilla, v) in suma.into_iter().zip([c.total.corte, c.total.relleno]) {
             assert!((grilla - v).abs() < 0.02 * (suma[0] + suma[1]), "{suma:?} {c:?}");
         }
+        // Con los taludes hasta el terreno natural, los pies van ahí también donde hay una plataforma.
+        let mut e = p.ejes.clone();
+        e[0].tipo.as_mut().unwrap().al_natural = true;
+        p.poner_ejes(e).unwrap();
+        let t = &p.trazados[0];
+        let mut distintos = 0;
+        for (s, a) in &t.camino.as_ref().unwrap().tramos {
+            let l = t.eje.en(*s).unwrap();
+            for (n, signo) in [(a.lados[0].last().unwrap(), -1.0), (a.lados[1].last().unwrap(), 1.0)] {
+                let [x, y] = l.al_costado(signo * n.distancia);
+                let (natural, fin) = p.cotas_de(x, y, false).unwrap();
+                assert!((natural - n.cota).abs() < 1e-6, "{s} {natural} {fin} {}", n.cota);
+                distintos += usize::from((natural - fin).abs() > 0.1);
+            }
+        }
+        assert!(distintos > 0);
         // Sin plataformas no hay nada en común.
         p.poner_plataformas(Vec::new()).unwrap();
         assert_eq!(p.conjunto.as_ref().unwrap().comun, anahi_geom::Volumen::default());

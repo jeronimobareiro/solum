@@ -24,6 +24,8 @@ pub const EJES_BORDES: &str = "SOLUM-EJES-BORDES";
 pub const PROGRESIVAS: &str = "SOLUM-PROGRESIVAS";
 pub const LOTES: &str = "SOLUM-LOTES";
 pub const LOTES_NOMBRE: &str = "SOLUM-LOTES-NOMBRE";
+pub const TABLAS: &str = "SOLUM-TABLAS";
+pub const TABLAS_TEXTO: &str = "SOLUM-TABLAS-TEXTO";
 
 // Los de la ventana de Solum en tema claro, que se distinguen también sobre fondo negro.
 const MAESTRA: [u8; 3] = [0xB4, 0x53, 0x2F];
@@ -99,6 +101,22 @@ pub struct Tubo {
     pub texto: String,
 }
 
+/// Tablas ya repartidas en líneas y textos, al costado del dibujo.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Tablas {
+    pub lineas: Vec<[Coordenada; 2]>,
+    pub textos: Vec<Celda>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Celda {
+    pub lugar: Coordenada,
+    pub altura: f64,
+    pub texto: String,
+    /// El texto termina en su lugar, en vez de empezar ahí.
+    pub termina: bool,
+}
+
 /// Todo lo que se puede exportar. Lo que queda vacío no crea su capa.
 #[derive(Clone, Debug, Default)]
 pub struct Obra {
@@ -123,6 +141,7 @@ pub struct Obra {
     /// Cada uno entero: el lindero entre dos vecinos sale dos veces.
     pub lotes: Vec<Lote>,
     pub redes: Vec<Red>,
+    pub tablas: Tablas,
     /// Altura de los textos, en metros. Cero o menos exporta sin textos.
     pub altura_texto: f64,
 }
@@ -207,6 +226,18 @@ impl Obra {
         }
         for r in &self.redes {
             self.red(&mut d, r)?;
+        }
+        for l in &self.tablas.lineas {
+            let capa = d.capa(TABLAS, GRIS)?;
+            d.polilinea(capa, l.to_vec(), false);
+        }
+        for c in &self.tablas.textos {
+            let capa = d.capa(TABLAS_TEXTO, GRIS)?;
+            if c.termina {
+                d.texto_hasta(capa, c.lugar, c.altura, &c.texto);
+            } else {
+                d.texto(capa, c.lugar, c.altura, &c.texto);
+            }
         }
         for p in &self.puntos {
             let capa = d.capa(PUNTOS, GRIS)?;

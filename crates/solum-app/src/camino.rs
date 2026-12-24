@@ -96,7 +96,7 @@ pub fn editar(ui: &mut Ui, t: &Tema, p: &Proyecto, k: usize, rechazo: Option<&st
     cambio |= limites(ui, t, e, trazado);
 
     grupo(ui, "Sección tipo");
-    cambio |= seccion_tipo(ui, t, e, trazado);
+    cambio |= seccion_tipo(ui, t, e, trazado, !p.plataformas.is_empty());
     if e.tipo.is_some() {
         cambio |= guias(ui, t, p, k, e, trazado);
     }
@@ -711,7 +711,7 @@ fn limites(ui: &mut Ui, t: &Tema, e: &mut slm::Eje, trazado: &Trazado) -> bool {
     cambio
 }
 
-fn seccion_tipo(ui: &mut Ui, t: &Tema, e: &mut slm::Eje, trazado: &Trazado) -> bool {
+fn seccion_tipo(ui: &mut Ui, t: &Tema, e: &mut slm::Eje, trazado: &Trazado, con_plataformas: bool) -> bool {
     let mut cambio = false;
     let Some(s) = &mut e.tipo else {
         let ayuda =
@@ -770,6 +770,19 @@ fn seccion_tipo(ui: &mut Ui, t: &Tema, e: &mut slm::Eje, trazado: &Trazado) -> b
     }
     cambio |= campo(ui, t, "Talud de corte", &mut s.talud_corte, " : 1", 0.05..=20.0);
     cambio |= campo(ui, t, "De relleno", &mut s.talud_relleno, " : 1", 0.05..=20.0);
+    if con_plataformas || s.al_natural {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Llegan a").color(t.texto_2));
+            let opciones = [(false, "Plataformas y terreno"), (true, "Terreno natural")];
+            egui::ComboBox::from_id_salt("apoyo-de-taludes")
+                .selected_text(opciones[usize::from(s.al_natural)].1)
+                .show_ui(ui, |ui| {
+                    for (v, texto) in opciones {
+                        cambio |= ui.selectable_value(&mut s.al_natural, v, texto).changed();
+                    }
+                });
+        });
+    }
     ui.collapsing("Taludes altos y bajos", |ui| {
         let (bajo, banqueta) = (&mut s.corte_bajo, &mut s.banqueta_corte);
         cambio |= reglas_de_talud(ui, t, "corte", s.talud_corte, bajo, banqueta);

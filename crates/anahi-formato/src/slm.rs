@@ -307,6 +307,9 @@ pub struct SeccionTipo {
     pub muro_corte: Option<Muro>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub muro_relleno: Option<Muro>,
+    /// Los taludes llegan al terreno natural aunque haya una plataforma en el medio.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub al_natural: bool,
     /// De arriba hacia abajo.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub capas: Vec<Capa>,
@@ -645,6 +648,43 @@ pub struct Laminas {
     /// Cuántas veces se estira el perfil en vertical.
     pub vertical: u32,
     pub secciones: u32,
+    pub tablas: Tablas,
+}
+
+/// Qué tablas van en las láminas y en el DXF. Lo que dicen no se guarda: sale del modelo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Tablas {
+    pub volumenes: bool,
+    pub curvas: bool,
+    pub materiales: bool,
+    pub lotes: bool,
+    pub puntos: bool,
+}
+
+impl Default for Tablas {
+    fn default() -> Self {
+        Self {
+            volumenes: true,
+            curvas: true,
+            materiales: true,
+            lotes: true,
+            // Puede ser más larga que todo lo demás junto.
+            puntos: false,
+        }
+    }
+}
+
+impl Tablas {
+    pub fn ninguna() -> Self {
+        Self {
+            volumenes: false,
+            curvas: false,
+            materiales: false,
+            lotes: false,
+            puntos: false,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

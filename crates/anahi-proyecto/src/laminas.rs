@@ -11,6 +11,7 @@ use anahi_memoria::{Clase, Fecha};
 use crate::Proyecto;
 use crate::ejes::{Seccion, Trazado, en_corte};
 use crate::numeros::{con_signo, corto, num};
+use crate::tablas::{self, Pieza};
 
 /// Escalas de una lámina: las de siempre.
 pub const ESCALAS: [u32; 11] = [100, 200, 250, 500, 750, 1000, 1500, 2000, 2500, 5000, 10_000];
@@ -21,6 +22,9 @@ const TOPE: usize = 400;
 /// Nombres de las bandas del perfil.
 const NOMBRES: f64 = 27.0;
 const CHICA: f64 = 1.9;
+const LETRA_DE_TABLA: f64 = 2.2;
+/// Lo que se separan las tablas del marco.
+const AIRE_DE_TABLA: f64 = 6.0;
 
 /// Ancho y alto, siempre apaisado.
 pub fn medidas(p: Papel) -> [f64; 2] {
@@ -70,6 +74,33 @@ impl Hoja {
             EnPapel::Texto(t) => t,
             _ => unreachable!("se acaba de agregar"),
         }
+    }
+}
+
+fn en_papel(p: Pieza) -> EnPapel {
+    let correr = |q: [f64; 2]| q.map(|v| v + AIRE_DE_TABLA);
+    match p {
+        Pieza::Linea { puntas, fuerte } => EnPapel::Linea {
+            pluma: if fuerte { Pluma::Fina } else { Pluma::Rejilla },
+            puntos: puntas.map(correr).into(),
+            cerrada: false,
+        },
+        Pieza::Texto {
+            en,
+            termina,
+            texto,
+            tam,
+            negrita,
+        } => EnPapel::Texto(Letrero {
+            en: correr(en),
+            texto,
+            tam,
+            negrita,
+            ancla: if termina { 1.0 } else { 0.0 },
+            giro: 0.0,
+            pluma: Pluma::Texto,
+            halo: false,
+        }),
     }
 }
 
@@ -301,6 +332,27 @@ impl Proyecto {
                 ));
             }
         }
+        let tablas = tablas::acomodar(
+            &self.tablas(),
+            LETRA_DE_TABLA,
+            0.6,
+            area.map(|v| v - 2.0 * AIRE_DE_TABLA),
+        );
+        if laminas.len() + tablas.len() > TOPE {
+            return Err(
+                "Las tablas necesitan demasiadas láminas: sacá la de puntos o elegí un papel más grande.".to_owned(),
+            );
+        }
+        let n = tablas.len();
+        laminas.extend(tablas.into_iter().zip(1..).map(|(piezas, i)| Lamina {
+            titulo: if n > 1 {
+                format!("Tablas, hoja {i} de {n}")
+            } else {
+                "Tablas".to_owned()
+            },
+            escala: "Sin escala".to_owned(),
+            trazos: piezas.into_iter().map(en_papel).collect(),
+        }));
         let mut nota =
             "Tiene que ser revisada por un profesional habilitado, que es quien firma y responde.".to_owned();
         if self.ejemplo {
@@ -1398,7 +1450,8 @@ mod pruebas {
                 titulos[0] == "Planta general" && titulos[1].starts_with("Eje 1: planta y perfil"),
                 "{titulos:?}"
             );
-            assert!(titulos.last().unwrap().starts_with("Eje 1: secciones"));
+            assert!(titulos.iter().any(|t| t.starts_with("Eje 1: secciones")));
+            assert!(titulos.last().unwrap().starts_with("Tablas"));
             assert!(l.nota.contains("NO REAL"));
             assert!(
                 anahi_memoria::lamina::escribir(&l, &letras)

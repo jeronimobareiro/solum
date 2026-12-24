@@ -15,6 +15,7 @@ use crate::Proyecto;
 use crate::lotes::Lindero;
 use crate::numeros::num;
 use crate::sistema::Cuadricula;
+use crate::tablas::{self, Pieza};
 
 /// Todos los números de un proyecto, con sus cifras completas. Es lo que imprime la consola y de
 /// donde sale la memoria.
@@ -356,6 +357,14 @@ impl Proyecto {
             corte: c.volumen.corte,
             relleno: c.volumen.relleno,
         });
+        Resultados {
+            control,
+            ..self.resultados_sin_control()
+        }
+    }
+
+    /// Sin la cuenta por grilla, que es lo único que tarda.
+    pub(crate) fn resultados_sin_control(&self) -> Resultados {
         let e = self.resumen;
         Resultados {
             proyecto: self.nombre.clone(),
@@ -413,7 +422,7 @@ impl Proyecto {
                 })
                 .collect(),
             total: self.movimiento(self.volumen()),
-            control,
+            control: None,
             comparacion: self
                 .comparado
                 .as_ref()
@@ -584,10 +593,52 @@ impl Proyecto {
                 })
                 .collect(),
             redes: (0..self.redes.len()).map(|k| self.red_en_plano(k)).collect(),
+            tablas: self.tablas_en_plano(),
             altura_texto: self.altura_de_texto(),
         }
         .dibujo()?
         .a_dxf()
+    }
+
+    /// Las tablas, a la derecha del terreno y tan altas como él.
+    fn tablas_en_plano(&self) -> obra::Tablas {
+        // Que se lean en un plano donde entra toda la obra.
+        let [ancho, alto] = self.extension.map(|v| v.max(1.0));
+        let tam = ancho.max(alto) / 150.0;
+        let hojas = tablas::acomodar(&self.tablas(), tam, 0.95, [f64::MAX, alto.max(60.0 * tam)]);
+        // Un camino, un lote o una red pueden pasar del terreno.
+        let afuera = (self
+            .trazados
+            .iter()
+            .flat_map(|t| &t.linea)
+            .chain(&self.lotes.red.vertices))
+        .chain(self.redes.iter().flat_map(|r| r.camaras.iter().map(|c| &c.lugar)));
+        let borde = afuera.fold(self.esquina[0] + ancho, |m, q| m.max(q[0]));
+        let (x0, y0) = (borde + ancho * 0.1, self.esquina[1] + self.extension[1]);
+        let en = |[x, y]: [f64; 2]| Coordenada::nueva(self.origen[1] + y0 - y, self.origen[0] + x0 + x, 0.0);
+        let mut salida = obra::Tablas::default();
+        for p in hojas.into_iter().flatten() {
+            match p {
+                Pieza::Linea { puntas, .. } => salida.lineas.push(puntas.map(en)),
+                Pieza::Texto {
+                    en: [x, y],
+                    termina,
+                    texto,
+                    tam,
+                    ..
+                } => {
+                    // Las letras de un CAD no siempre traen el signo menos ni los exponentes.
+                    let texto = texto.replace('−', "-").replace('²', "2").replace('³', "3");
+                    salida.textos.push(obra::Celda {
+                        lugar: en([x, y + tam / 2.0]),
+                        altura: tam,
+                        texto,
+                        termina,
+                    });
+                }
+            }
+        }
+        salida
     }
 
     fn red_en_plano(&self, k: usize) -> obra::Red {

@@ -29,6 +29,7 @@ pub mod numeros;
 pub mod redes;
 pub mod salidas;
 pub mod sistema;
+pub mod tablas;
 pub mod titulo;
 pub mod traer_ejes;
 
