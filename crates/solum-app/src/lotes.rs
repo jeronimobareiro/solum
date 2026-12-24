@@ -6,10 +6,11 @@ use std::sync::Arc;
 
 use eframe::egui::{self, Align2, Color32, Galley, Painter, Pos2, Rect, RichText, Shape, Stroke, Ui, vec2};
 
+use anahi_cogo::Poligonal;
 use anahi_formato::slm::Clase;
 use anahi_parcelas::{self as parcelas, Reparto};
-use anahi_proyecto::Proyecto;
 use anahi_proyecto::lotes::Lotes;
+use anahi_proyecto::{Proyecto, titulo};
 
 use crate::controles::{dato, etiqueta};
 use crate::estilo::{Tema, letra, media, num, semi};
@@ -22,6 +23,8 @@ pub enum Pedido {
     Poner(Lotes, usize),
     Rechazo(String),
     Dibujar(Que),
+    /// Llevar la planta a un lugar.
+    Mirar([f64; 2]),
 }
 
 /// Lo que se va escribiendo en el panel, que no es parte del proyecto.
@@ -33,6 +36,53 @@ pub struct Panel {
     fondo: f64,
     /// Superficie a la que se lleva el lote corriendo un lindero.
     superficie: f64,
+    /// Se está cargando un terreno por sus rumbos y distancias.
+    pub titulo: Option<Titulo>,
+}
+
+/// Lo escrito para cargar un terreno como está en su título.
+pub struct Titulo {
+    texto: String,
+    /// Norte y este del primer vértice.
+    pub desde: [f64; 2],
+    /// Se suma a todos los rumbos: la declinación, si son magnéticos.
+    giro: f64,
+    repartir: bool,
+}
+
+impl Titulo {
+    fn nuevo(p: &Proyecto) -> Self {
+        let [x, y] = p.centro();
+        let redondo = |v: f64| (v * 100.0).round() / 100.0;
+        Self {
+            texto: String::new(),
+            desde: [redondo(p.origen[1] + y), redondo(p.origen[0] + x)],
+            giro: 0.0,
+            repartir: true,
+        }
+    }
+
+    fn poligonal(&self) -> (Option<Poligonal>, Vec<String>) {
+        let (mut lados, errores) = titulo::leer(&self.texto);
+        lados.iter_mut().for_each(|l| l.0 += self.giro);
+        (Poligonal::nueva(self.desde, &lados, self.repartir), errores)
+    }
+
+    /// En coordenadas locales.
+    fn borde(&self, p: &Proyecto, l: &Poligonal) -> Vec<[f64; 2]> {
+        l.vertices
+            .iter()
+            .map(|[n, e]| [e - p.origen[0], n - p.origen[1]])
+            .collect()
+    }
+
+    /// El borde cerrado, para verlo en la planta mientras se escribe.
+    pub fn vista(&self, p: &Proyecto) -> Vec<Vec<[f64; 2]>> {
+        let Some(l) = self.poligonal().0 else { return Vec::new() };
+        let mut v = self.borde(p, &l);
+        v.extend(v.first().copied());
+        vec![v]
+    }
 }
 
 impl Default for Panel {
@@ -48,6 +98,7 @@ impl Default for Panel {
             },
             fondo: 30.0,
             superficie: 360.0,
+            titulo: None,
         }
     }
 }
@@ -69,7 +120,10 @@ fn campo(ui: &mut Ui, t: &Tema, nombre: &str, v: &mut f64, unidad: &str, rango: 
 }
 
 /// Lo que se ve cuando todavía no hay ningún lote.
-pub fn empezar(ui: &mut Ui, t: &Tema, p: &Proyecto, rechazo: Option<&str>) -> Option<Pedido> {
+pub fn empezar(ui: &mut Ui, t: &Tema, p: &Proyecto, panel: &mut Panel, rechazo: Option<&str>) -> Option<Pedido> {
+    if panel.titulo.is_some() {
+        return cargar(ui, t, p, panel, rechazo);
+    }
     let mut pedido = None;
     if let Some(r) = rechazo {
         parrafo(ui, r, t.corte);
@@ -78,9 +132,112 @@ pub fn empezar(ui: &mut Ui, t: &Tema, p: &Proyecto, rechazo: Option<&str>) -> Op
     if ui.button("Dibujar el terreno").clicked() {
         pedido = Some(Pedido::Dibujar(Que::Lote));
     }
+    boton_de_titulo(ui, p, panel);
     pedido = pedido.or(contornos(ui, p));
     let nota = "Marcás el borde del terreno o de la manzana y después lo dividís con líneas, o pedís un loteo con frente y superficie mínimos. Los linderos son compartidos: la suma de los lotes es siempre la del terreno.";
     parrafo(ui, nota, t.texto_3);
+    pedido
+}
+
+fn boton_de_titulo(ui: &mut Ui, p: &Proyecto, panel: &mut Panel) {
+    if (ui.button("Cargar rumbos y distancias"))
+        .on_hover_text("El terreno como está descripto en su título o en el informe pericial")
+        .clicked()
+    {
+        panel.titulo = Some(Titulo::nuevo(p));
+    }
+}
+
+/// Un terreno por el rumbo y la distancia de cada lado.
+fn cargar(ui: &mut Ui, t: &Tema, p: &Proyecto, panel: &mut Panel, rechazo: Option<&str>) -> Option<Pedido> {
+    let q = panel.titulo.as_mut()?;
+    let mut pedido = None;
+    if let Some(r) = rechazo {
+        parrafo(ui, r, t.corte);
+    }
+    parrafo(ui, "Escribí o pegá un lado por renglón:", t.texto_2);
+    let ejemplo = "N 45°30'20\" E  35,20\nS 44°29'40\" E  80,00\n…";
+    ui.add(
+        egui::TextEdit::multiline(&mut q.texto)
+            .desired_rows(6)
+            .desired_width(245.0)
+            .hint_text(ejemplo),
+    );
+    let (l, errores) = q.poligonal();
+    for e in errores.iter().take(4) {
+        parrafo(ui, format!("{e}."), t.corte);
+    }
+    if errores.len() > 4 {
+        parrafo(ui, format!("Y {} renglones más.", errores.len() - 4), t.corte);
+    }
+    if let Some(l) = &l {
+        let superficie = parcelas::area(&q.borde(p, l)).abs();
+        dato(ui, t, "Superficie", &format!("{} m²", num(superficie, 2)));
+        dato(ui, t, "Perímetro", &format!("{} m", num(l.perimetro, 2)));
+        if let Some((acimut, d)) = l.lado_que_falta() {
+            let falta = format!(
+                "Los lados no cierran. Solum agrega el que falta: {}, {} m. Si el título lo trae, revisá los demás.",
+                anahi_cogo::rumbo(acimut),
+                num(d, 2)
+            );
+            parrafo(ui, falta, t.corte);
+        } else {
+            let error = l.error();
+            dato(ui, t, "Error de cierre", &format!("{} m", num(error, 3)));
+            // Por debajo del milímetro es redondeo.
+            if error >= 1e-3 {
+                dato(ui, t, "Precisión", &format!("1:{}", num(l.perimetro / error, 0)));
+            }
+            ui.checkbox(&mut q.repartir, "Repartir el error")
+                .on_hover_text("Entre todos los lados, según su largo. Si no, lo absorbe el último");
+        }
+    }
+    ui.add_space(6.0);
+    ui.label(
+        RichText::new("Comienzo del primer lado")
+            .font(media(12.0))
+            .color(t.texto_3),
+    );
+    let [norte, este] = &mut q.desde;
+    campo(ui, t, "Norte", norte, " m", f64::MIN..=f64::MAX);
+    campo(ui, t, "Este", este, " m", f64::MIN..=f64::MAX);
+    if ui.button("Marcarlo en la planta").clicked() {
+        pedido = Some(Pedido::Dibujar(Que::Comienzo));
+    }
+    campo(ui, t, "Giro", &mut q.giro, "°", -180.0..=180.0);
+    let nota = "El giro se suma a todos los rumbos. Si son magnéticos, es la declinación: negativa hacia el oeste.";
+    parrafo(ui, nota, t.texto_3);
+    ui.add_space(4.0);
+    let mut cerrar = false;
+    ui.horizontal(|ui| {
+        let listo = l.as_ref().filter(|_| errores.is_empty());
+        if ui
+            .add_enabled(listo.is_some(), egui::Button::new("Agregar el terreno"))
+            .clicked()
+            && let Some(l) = listo
+        {
+            let mut lotes = Lotes::clone(&p.lotes);
+            pedido = Some(match lotes.agregar(&q.borde(p, l)) {
+                Ok(k) => {
+                    cerrar = true;
+                    Pedido::Poner(lotes, k)
+                }
+                Err(e) => Pedido::Rechazo(e),
+            });
+        }
+        if let Some(l) = &l
+            && ui
+                .button("Ver")
+                .on_hover_text("Lleva la planta hasta el terreno")
+                .clicked()
+        {
+            pedido = Some(Pedido::Mirar(parcelas::centro(&q.borde(p, l))));
+        }
+        cerrar |= ui.button("Cancelar").clicked();
+    });
+    if cerrar {
+        panel.titulo = None;
+    }
     pedido
 }
 
@@ -114,6 +271,9 @@ pub fn editar(
     panel: &mut Panel,
     rechazo: Option<&str>,
 ) -> Option<Pedido> {
+    if panel.titulo.is_some() {
+        return cargar(ui, t, p, panel, rechazo);
+    }
     let red = &p.lotes.red;
     let linderos = p.lotes.linderos(k, p.origen);
     let lados = red.lados(k);
@@ -228,6 +388,7 @@ pub fn editar(
 
     grupo(ui, "Más terrenos");
     otro |= ui.button("Dibujar otro terreno").clicked();
+    boton_de_titulo(ui, p, panel);
     let nota = "En la planta, arrastrá un vértice para moverlo con todos los lotes que lo usan, o el medio de un lado para quebrarlo. Clic derecho saca un vértice.";
     parrafo(ui, nota, t.texto_3);
     if dividir {

@@ -340,6 +340,8 @@ impl Ventana {
     }
 
     fn mostrar_proyecto(&mut self, p: Proyecto) {
+        // Lo que se estaba escribiendo era de la otra obra.
+        self.lotes = lotes::Panel::default();
         self.p = p;
         self.limpiar_filtro();
         (self.eje, self.seccion_de_eje, self.vista_perfil) = (0, None, None);
@@ -551,7 +553,7 @@ impl Ventana {
             Que::Eje => self.ver.ejes = true,
             Que::Lote | Que::Division => self.ver.lotes = true,
             Que::Lado => self.ver.triangulos = true,
-            Que::Punto => self.ver.puntos = true,
+            Que::Punto | Que::Comienzo => self.ver.puntos = true,
             Que::Zona | Que::Suavizar | Que::Gota | Que::Cuenca => {}
         }
         self.trazo = Some(Trazo::nuevo(que));
@@ -607,6 +609,13 @@ impl Ventana {
                         self.aviso = Some(("No se pudo agregar el terreno", e));
                         self.trazo = Some(z);
                     }
+                }
+                return;
+            }
+            Que::Comienzo => {
+                if let (Some((q, _)), Some(titulo)) = (z.marcas.first(), &mut self.lotes.titulo) {
+                    let en = |c: f64| (c * 1000.0).round() / 1000.0;
+                    titulo.desde = [en(origen[1] + q[1]), en(origen[0] + q[0])];
                 }
                 return;
             }
@@ -1529,9 +1538,10 @@ impl Ventana {
                             pedido = if k < p.lotes.nombres.len() {
                                 lotes::editar(ui, t, p, k, &mut self.lotes, rechazo)
                             } else {
-                                lotes::empezar(ui, t, p, rechazo)
+                                lotes::empezar(ui, t, p, &mut self.lotes, rechazo)
                             }
                             .map(Pedido::Lote);
+                            self.trazos = self.lotes.titulo.as_ref().map_or_else(Vec::new, |q| q.vista(p));
                         }
                         Eleccion::Comparacion => pedido = comparacion(ui, t, p),
                         Eleccion::Memoria => pedido = memoria(ui, t, p),
@@ -1577,7 +1587,7 @@ impl Ventana {
             self.en_3d = false;
             self.eleccion = Eleccion::Calculos;
         }
-        if self.eleccion != Eleccion::Calculos {
+        if !matches!(self.eleccion, Eleccion::Calculos | Eleccion::Lote(_)) {
             self.trazos.clear();
         }
         if unir {
@@ -1619,6 +1629,10 @@ impl Ventana {
             Some(Pedido::Camino(camino::Pedido::Borrar(k))) => self.borrar_eje(k),
             Some(Pedido::Lote(lotes::Pedido::Poner(l, k))) => self.cambiar_lotes(l, k),
             Some(Pedido::Lote(lotes::Pedido::Rechazo(e))) => self.rechazo = Some(e),
+            Some(Pedido::Lote(lotes::Pedido::Mirar(lugar))) => {
+                self.camara.centro = lugar;
+                self.camara.encuadrada = false;
+            }
             Some(Pedido::Lote(lotes::Pedido::Dibujar(que))) => self.empezar(que),
             Some(Pedido::BorrarPlataforma(k)) => self.borrar_plataforma(k),
             Some(Pedido::Terminar) => {

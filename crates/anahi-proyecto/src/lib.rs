@@ -26,6 +26,7 @@ pub mod norma;
 pub mod numeros;
 pub mod salidas;
 pub mod sistema;
+pub mod titulo;
 pub mod traer_ejes;
 
 use lotes::Lotes;

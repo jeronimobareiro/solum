@@ -617,7 +617,7 @@ fn dibujar(
         z.marcas.pop();
     }
     if z.de_un_clic() {
-        return un_clic(ui, g, t, p, cam, resp, z);
+        return un_clic(ui, g, t, p, cam, ver, resp, z);
     }
     let puntero = resp.hover_pos().map(|m| (m, iman(p, cam, r, ver, m)));
     // Una breakline lleva cota en cada vértice: afuera del terreno solo puede ir en un punto.
@@ -682,19 +682,28 @@ fn rayas(v: &[Pos2], izquierda: bool, s: Stroke) -> Vec<Shape> {
 }
 
 /// Punto nuevo o lado que se voltea: muestra qué va a pasar y lo hace al primer clic.
+#[allow(clippy::too_many_arguments)]
 fn un_clic(
     ui: &Ui,
     g: &Painter,
     t: &Tema,
     p: &Proyecto,
     cam: &Camara,
+    ver: &Mostrar,
     resp: &eframe::egui::Response,
     z: &mut Trazo,
 ) -> bool {
     use eframe::egui::CursorIcon;
     let Some(m) = resp.hover_pos() else { return false };
-    let q = cam.a_mundo(resp.rect, m);
     let xy = |q: [f64; 2]| cam.a_pantalla(resp.rect, q);
+    let q = if z.que == Que::Comienzo {
+        // Un mojón suele estar levantado: se pega a los puntos, y puede quedar fuera del terreno.
+        let (q, _) = iman(p, cam, resp.rect, ver, m);
+        g.circle_stroke(xy(q), 7.0, Stroke::new(1.5, t.acento));
+        q
+    } else {
+        cam.a_mundo(resp.rect, m)
+    };
     let vale = if z.que == Que::Lado {
         let v = p.volteo(q).filter(|v| v.distancia * cam.escala < 14.0);
         if let Some(v) = v {
@@ -708,7 +717,7 @@ fn un_clic(
         }
         v.is_some()
     } else {
-        p.tin.cota(q[0], q[1]).is_some()
+        z.que == Que::Comienzo || p.tin.cota(q[0], q[1]).is_some()
     };
     ui.ctx().set_cursor_icon(if vale {
         CursorIcon::Crosshair

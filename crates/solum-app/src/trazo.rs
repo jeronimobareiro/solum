@@ -13,6 +13,8 @@ pub enum Que {
     Lote,
     /// Línea de dos puntos que divide un lote.
     Division,
+    /// Primer vértice de un terreno que se carga por rumbos y distancias, con un clic.
+    Comienzo,
     /// Zona para filtrar puntos: no queda en el proyecto.
     Zona,
     /// Zona del terreno que se suaviza.
@@ -49,7 +51,7 @@ impl Trazo {
 
     pub fn completo(&self) -> bool {
         let hacen_falta = match self.que {
-            Que::Punto | Que::Lado | Que::Gota | Que::Cuenca => 1,
+            Que::Punto | Que::Lado | Que::Gota | Que::Cuenca | Que::Comienzo => 1,
             _ if self.cerrado() => 3,
             _ => 2,
         };
@@ -58,7 +60,10 @@ impl Trazo {
 
     /// Se hace con un solo clic y la herramienta sigue lista para el próximo.
     pub fn de_un_clic(&self) -> bool {
-        matches!(self.que, Que::Punto | Que::Lado | Que::Gota | Que::Cuenca)
+        matches!(
+            self.que,
+            Que::Punto | Que::Lado | Que::Gota | Que::Cuenca | Que::Comienzo
+        )
     }
 
     pub fn ayuda(&self) -> &'static str {
@@ -69,6 +74,7 @@ impl Trazo {
             Que::Plataforma => "Marcá los vértices de la plataforma",
             Que::Eje => "Marcá el comienzo, cada cambio de dirección y el final",
             Que::Lote => "Marcá los vértices del terreno",
+            Que::Comienzo => "Tocá dónde empieza el primer lado",
             Que::Division => "Marcá dos lugares: el lote se corta por esa recta",
             Que::Zona => "Marcá la zona de los puntos que buscás",
             Que::Suavizar => "Marcá la zona que querés suavizar",

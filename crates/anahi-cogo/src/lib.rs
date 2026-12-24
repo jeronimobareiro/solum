@@ -5,8 +5,10 @@
 //! del reloj.
 
 mod angulo;
+mod poligonal;
 
 pub use angulo::{Angular, leer, rumbo};
+pub use poligonal::Poligonal;
 
 /// Norte y este.
 pub type Lugar = [f64; 2];
