@@ -274,6 +274,8 @@ pub struct Plataforma {
     pub banqueta_relleno: Option<Banqueta>,
     /// Tangente, y grados desde el norte hacia donde baja.
     pub caida: Option<[f64; 2]>,
+    /// La cota más baja y la más alta, si cada vértice tiene la suya. Entonces `cota` es solo la de referencia.
+    pub cotas: Option<[f64; 2]>,
     /// Norte, este y cota.
     pub vertices: Vec<[f64; 3]>,
     pub volumen: Movimiento,
@@ -418,6 +420,7 @@ impl Proyecto {
                         .map(|[x, y]| [self.origen[1] + y, self.origen[0] + x, o.forma.cota_en([*x, *y])])
                         .collect(),
                     caida: o.forma.caida.map(|c| [c.pendiente, c.acimut]),
+                    cotas: o.forma.por_vertice().then(|| o.forma.cotas_de_vertices()),
                     volumen: self.movimiento(self.explanacion.volumenes.get(k).copied().unwrap_or_default()),
                 })
                 .collect(),
@@ -733,7 +736,13 @@ impl Proyecto {
             );
         };
         for (o, v) in self.plataformas.iter().zip(&self.explanacion.volumenes) {
-            fila(&o.nombre, o.forma.cota.to_string(), o.forma.area(), *v);
+            // Con una cota por vértice no hay una sola que poner.
+            let cota = if o.forma.por_vertice() {
+                String::new()
+            } else {
+                o.forma.cota.to_string()
+            };
+            fila(&o.nombre, cota, o.forma.area(), *v);
         }
         if let Some(c) = &self.conjunto {
             if c.comun != Volumen::default() {

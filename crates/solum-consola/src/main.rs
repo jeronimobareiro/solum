@@ -168,7 +168,10 @@ fn resumen(r: &Resultados) -> String {
         };
         for f in &r.plataformas {
             let v = f.volumen;
-            fila(&f.nombre, num(f.cota, 2), v.corte, v.relleno, con_signo(v.neto, 1));
+            let cota = f
+                .cotas
+                .map_or_else(|| num(f.cota, 2), |[a, b]| format!("{} a {}", num(a, 2), num(b, 2)));
+            fila(&f.nombre, cota, v.corte, v.relleno, con_signo(v.neto, 1));
         }
         if let Some(o) = &r.obra {
             let v = o.comun;

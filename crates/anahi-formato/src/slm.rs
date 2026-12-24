@@ -89,6 +89,9 @@ pub struct Plataforma {
     /// Lo que sigue, desde la versión 3.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caida: Option<Caida>,
+    /// Lo que cada vértice está por encima de `cota`, si cada uno tiene la suya.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub desniveles: Vec<f64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub franjas: Vec<Franja>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -100,6 +103,7 @@ pub struct Plataforma {
 impl Plataforma {
     fn es_simple(&self) -> bool {
         self.caida.is_none()
+            && self.desniveles.is_empty()
             && self.franjas.is_empty()
             && self.banqueta_corte.is_none()
             && self.banqueta_relleno.is_none()
@@ -499,6 +503,7 @@ impl From<Rectangulo> for Plataforma {
             talud_corte: r.talud_corte,
             talud_relleno: r.talud_relleno,
             caida: None,
+            desniveles: Vec::new(),
             franjas: Vec::new(),
             banqueta_corte: None,
             banqueta_relleno: None,
@@ -1269,6 +1274,8 @@ pub fn leer(datos: &[u8]) -> Result<Documento, String> {
         && explanacion.plataformas.iter().all(|p| {
             p.vertices.len() >= 3
                 && p.vertices.iter().flatten().chain([&p.cota]).all(|v| v.is_finite())
+                && (p.desniveles.is_empty() || p.desniveles.len() == p.vertices.len())
+                && p.desniveles.iter().all(|z| z.is_finite())
                 && positivo(p.talud_corte)
                 && positivo(p.talud_relleno)
                 && (p.caida.iter()).all(|c| c.acimut.is_finite() && (0.0..=1.0).contains(&c.pendiente))

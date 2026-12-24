@@ -5,11 +5,13 @@
 //! lado se agota o cuando una esquina alcanza a otro lado (esqueleto recto exterior). Con pocos
 //! lados alcanza con buscar el próximo suceso entre todos.
 
+use std::collections::BTreeSet;
+
 use spade::handles::FixedVertexHandle;
 use spade::{ConstrainedDelaunayTriangulation, Point2, Triangulation};
 
 use crate::dentro;
-use crate::recortes::{Lugar, caja, doble_area, en_convexo, se_tocan, vacia};
+use crate::recortes::{Lugar, caja, dividir, doble_area, en_convexo, se_tocan, vacia};
 
 /// Zona convexa, en sentido antihorario, donde la distancia es un solo plano. `lado` falta adentro.
 pub(crate) struct Celda {
@@ -18,9 +20,34 @@ pub(crate) struct Celda {
     /// Distancia `a·x + b·y + c`.
     pub distancia: [f64; 3],
     pub lado: Option<usize>,
+    /// Lo que la obra se aparta ahí de su cota, también `a·x + b·y + c`.
+    pub desvio: [f64; 3],
+    /// Distancia y desvío de otros lados que se encuentran con este en un rincón: manda el que
+    /// deja el talud de corte más bajo o el de relleno más alto. Solo hay si cada vértice tiene su cota.
+    pub otras: Vec<(usize, [f64; 3], [f64; 3])>,
+}
+
+fn plano_en(p: &[f64; 3], x: f64, y: f64) -> f64 {
+    p[0] * x + p[1] * y + p[2]
 }
 
 impl Celda {
+    pub fn desvio_en(&self, x: f64, y: f64) -> f64 {
+        plano_en(&self.desvio, x, y)
+    }
+
+    /// Los otros lados del rincón, cada uno como si fuera el dueño de esta zona.
+    pub fn vecinas(&self) -> impl Iterator<Item = Self> {
+        self.otras.iter().map(|(lado, distancia, desvio)| Self {
+            poligono: self.poligono.clone(),
+            caja: self.caja,
+            distancia: *distancia,
+            lado: Some(*lado),
+            desvio: *desvio,
+            otras: Vec::new(),
+        })
+    }
+
     pub fn en(&self, x: f64, y: f64) -> f64 {
         (self.distancia[0] * x + self.distancia[1] * y + self.distancia[2]).max(0.0)
     }
@@ -41,6 +68,8 @@ struct Frente {
     /// Normal hacia afuera y término independiente de cada recta.
     rectas: Vec<[f64; 3]>,
     celdas: Vec<(usize, Vec<Lugar>)>,
+    /// Lados que en algún momento forman un rincón.
+    rincones: BTreeSet<[usize; 2]>,
 }
 
 fn suma(p: Lugar, v: Lugar, k: f64) -> Lugar {
@@ -76,6 +105,16 @@ impl Frente {
         Some([(m[1] - n[1]) / det, (n[0] - m[0]) / det])
     }
 
+    fn anotar_rincones(&mut self, lazo: &[Tramo]) {
+        for k in 0..lazo.len() {
+            let (i, j) = (lazo[(k + lazo.len() - 1) % lazo.len()].lado, lazo[k].lado);
+            let (n, m) = (self.normal(i), self.normal(j));
+            if n[0] * m[1] - n[1] * m[0] < -1e-11 {
+                self.rincones.insert([i.min(j), i.max(j)]);
+            }
+        }
+    }
+
     fn cerrar(&mut self, t: &Tramo, siguiente: Lugar, hasta: f64) -> [Lugar; 2] {
         let dt = hasta - t.desde;
         let fin = [suma(t.puntas[0], t.velocidad, dt), suma(t.puntas[1], siguiente, dt)];
@@ -95,6 +134,7 @@ impl Frente {
             if n < 3 {
                 continue;
             }
+            self.anotar_rincones(&lazo);
             if pasos > 20 * self.rectas.len() + 100 {
                 return None;
             }
@@ -200,6 +240,10 @@ impl Frente {
 /// Reparto de una zona entre un polígono y el talud de cada uno de sus lados.
 pub struct Distancias {
     pub(crate) celdas: Vec<Celda>,
+    rectas: Vec<[f64; 3]>,
+    rincones: BTreeSet<[usize; 2]>,
+    /// Entre cuánto y cuánto se aparta la obra de su cota, si cada vértice tiene la suya.
+    pub(crate) rango: Option<[f64; 2]>,
 }
 
 impl Distancias {
@@ -218,9 +262,18 @@ impl Distancias {
         todo.extend([[zona[0], zona[1]], [zona[2], zona[3]]]);
         let c = caja(&todo);
         let limite = (c[2] - c[0]).hypot(c[3] - c[1]) + 1.0;
+        // Dos lados seguidos en línea son la misma recta, desde donde empieza hasta donde termina.
+        let sigue = |i: usize| {
+            let (a, b, c) = (v[(i + n - 1) % n], v[i % n], v[(i + 1) % n]);
+            let largo = (c[0] - a[0]).hypot(c[1] - a[1]);
+            doble_area(&[a, b, c]).abs() <= 1e-9 * largo.max(1.0)
+        };
+        let comienzo = |i: usize| (0..n).map(|k| (i + n - k) % n).find(|k| !sigue(*k)).unwrap_or(i);
         let rectas: Vec<[f64; 3]> = (0..n)
             .map(|i| {
-                let (a, b) = (v[i], v[(i + 1) % n]);
+                let fin = (1..=n).map(|k| (i + k) % n).find(|k| !sigue(*k)).unwrap_or(i);
+                let i = comienzo(i);
+                let (a, b) = (v[i], v[fin]);
                 let l = (b[0] - a[0]).hypot(b[1] - a[1]);
                 // Un giro distinto para cada lado, siempre el mismo.
                 let g = giro * (((i as f64 + 1.0) * 0.618_033_988_75).fract() - 0.5);
@@ -233,10 +286,15 @@ impl Distancias {
         let mut f = Frente {
             rectas,
             celdas: Vec::new(),
+            rincones: BTreeSet::new(),
         };
         let esquina = |i: usize| -> Option<Lugar> {
             if giro == 0.0 {
                 return Some(v[i % n]);
+            }
+            if sigue(i) {
+                let (p, r) = (v[i % n], f.rectas[i % n]);
+                return Some(suma(p, [r[0], r[1]], -plano_en(&r, p[0], p[1])));
             }
             let (p, q) = (f.rectas[(i + n - 1) % n], f.rectas[i % n]);
             let det = p[0] * q[1] - p[1] * q[0];
@@ -283,29 +341,154 @@ impl Distancias {
                 poligono,
                 distancia,
                 lado,
+                desvio: [0.0; 3],
+                otras: Vec::new(),
             });
         }
         // La comprobación que vale para cualquier forma: cubrir todo, una sola vez.
         let zona = (zona[2] - zona[0]) * (zona[3] - zona[1]);
-        ((area - zona).abs() < 1e-6 * zona.max(1.0)).then_some(Self { celdas })
+        ((area - zona).abs() < 1e-6 * zona.max(1.0)).then_some(Self {
+            celdas,
+            rectas: f.rectas,
+            rincones: f.rincones,
+            rango: None,
+        })
+    }
+
+    /// Toda la obra sigue un plano, que dice cuánto se aparta de su cota.
+    pub(crate) fn inclinar(&mut self, plano: [f64; 3]) {
+        for c in &mut self.celdas {
+            c.desvio = plano;
+        }
+    }
+
+    /// Cada vértice de `v` se aparta lo que dice `z`.
+    ///
+    /// Adentro la obra va por triángulos. Afuera cada talud sale a escuadra de su lado con la altura
+    /// que tiene ahí, y en las puntas gira con la del vértice.
+    pub(crate) fn por_vertice(&mut self, v: &[Lugar], z: &[f64]) {
+        let n = v.len();
+        let mas_cerca = |p: Lugar| {
+            let d = |i: &usize| (v[*i][0] - p[0]).hypot(v[*i][1] - p[1]);
+            (0..n).min_by(|a, b| d(a).total_cmp(&d(b))).unwrap_or(0)
+        };
+        // Los tres pedazos de un lado: antes de su comienzo, enfrente y después de su final.
+        let por_lado = |i: usize, poligono: &[Lugar]| -> Vec<(Vec<Lugar>, [f64; 3])> {
+            let j = (i + 1) % n;
+            let (a, b, r) = (v[i], v[j], self.rectas[i]);
+            let eje = [-r[1], r[0]];
+            let (sa, sb) = (punto(a, eje), punto(b, eje));
+            let g = (z[j] - z[i]) / (sb - sa);
+            let [resto, antes] = dividir(poligono, |p| punto([p[0], p[1]], eje) - sa);
+            let [frente, despues] = dividir(&resto, |p| sb - punto([p[0], p[1]], eje));
+            [
+                (antes, [0.0, 0.0, z[i]]),
+                (frente, [g * eje[0], g * eje[1], z[i] - g * sa]),
+                (despues, [0.0, 0.0, z[j]]),
+            ]
+            .into_iter()
+            .filter(|(v, _)| !vacia(v))
+            .collect()
+        };
+        let mut celdas = Vec::new();
+        for c in &self.celdas {
+            let Some(i) = c.lado else {
+                let t: Vec<[f64; 3]> = (c.poligono.iter()).map(|p| [p[0], p[1], z[mas_cerca(*p)]]).collect();
+                celdas.push(Celda {
+                    desvio: por_tres(&t),
+                    poligono: c.poligono.clone(),
+                    otras: Vec::new(),
+                    ..*c
+                });
+                continue;
+            };
+            let vecinos: Vec<usize> = (self.rincones.iter())
+                .filter_map(|[a, b]| (*a == i).then_some(*b).or((*b == i).then_some(*a)))
+                .collect();
+            for (poligono, desvio) in por_lado(i, &c.poligono) {
+                let mut partes = vec![(poligono, Vec::new())];
+                for j in &vecinos {
+                    let mut nuevas = Vec::new();
+                    let (d, e) = (c.distancia, self.rectas[*j]);
+                    for (p, otras) in partes {
+                        // Más cerca que el dueño de la zona, el otro lado ya no está enfrente.
+                        let [vale, no] = dividir(&p, |q| plano_en(&e, q[0], q[1]) - plano_en(&d, q[0], q[1]));
+                        if !vacia(&no) {
+                            nuevas.push((no, otras.clone()));
+                        }
+                        if vacia(&vale) {
+                            continue;
+                        }
+                        for (p, desvio) in por_lado(*j, &vale) {
+                            let mut otras: Vec<_> = otras.clone();
+                            otras.push((*j, e, desvio));
+                            nuevas.push((p, otras));
+                        }
+                    }
+                    partes = nuevas;
+                }
+                celdas.extend(partes.into_iter().map(|(poligono, otras)| Celda {
+                    caja: caja(&poligono),
+                    poligono,
+                    desvio,
+                    otras,
+                    ..*c
+                }));
+            }
+        }
+        self.celdas = celdas;
+        self.rango = Some(z.iter().fold([f64::MAX, f64::MIN], |[a, b], z| [a.min(*z), b.max(*z)]));
+    }
+
+    /// Donde cambia la pendiente adentro de una plataforma con una cota por vértice.
+    pub(crate) fn quiebres(&self) -> Vec<[Lugar; 2]> {
+        let adentro: Vec<&Celda> = self.celdas.iter().filter(|c| c.lado.is_none()).collect();
+        let mut salida = Vec::new();
+        for (i, a) in adentro.iter().enumerate().filter(|_| self.rango.is_some()) {
+            for k in 0..a.poligono.len() {
+                let (p, q) = (a.poligono[k], a.poligono[(k + 1) % a.poligono.len()]);
+                let toca = |c: &&&Celda| [p, q].iter().all(|v| c.poligono.iter().any(|u| casi_iguales(*u, *v)));
+                let vecina = adentro[i + 1..].iter().find(toca);
+                let gira = |c: &Celda| (0..2).any(|k| (c.desvio[k] - a.desvio[k]).abs() > 1e-6);
+                if vecina.is_some_and(|c| gira(c)) {
+                    salida.push([p, q]);
+                }
+            }
+        }
+        salida
     }
 
     /// Distancia en inglete; 0 adentro. `None` fuera de la zona.
     pub fn en(&self, p: Lugar) -> Option<f64> {
-        let q = [p[0], p[1], p[0], p[1]];
-        self.celdas
-            .iter()
-            .filter(|c| se_tocan(&c.caja, &q))
-            .find(|c| {
-                let v = &c.poligono;
-                (0..v.len()).all(|i| {
-                    let (a, b) = (v[i], v[(i + 1) % v.len()]);
-                    let l = (b[0] - a[0]).hypot(b[1] - a[1]);
-                    (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]) >= -1e-7 * l
-                })
-            })
-            .map(|c| c.en(p[0], p[1]))
+        self.celda(p).map(|c| c.en(p[0], p[1]))
     }
+
+    pub(crate) fn celda(&self, p: Lugar) -> Option<&Celda> {
+        let q = [p[0], p[1], p[0], p[1]];
+        self.celdas.iter().filter(|c| se_tocan(&c.caja, &q)).find(|c| {
+            let v = &c.poligono;
+            (0..v.len()).all(|i| {
+                let (a, b) = (v[i], v[(i + 1) % v.len()]);
+                let l = (b[0] - a[0]).hypot(b[1] - a[1]);
+                (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]) >= -1e-7 * l
+            })
+        })
+    }
+}
+
+/// Plano que pasa por los tres primeros puntos.
+fn por_tres(t: &[[f64; 3]]) -> [f64; 3] {
+    let [a, b, c, ..] = t else { return [0.0; 3] };
+    let (u, w) = (
+        [b[0] - a[0], b[1] - a[1], b[2] - a[2]],
+        [c[0] - a[0], c[1] - a[1], c[2] - a[2]],
+    );
+    let det = u[0] * w[1] - u[1] * w[0];
+    if det == 0.0 {
+        return [0.0, 0.0, a[2]];
+    }
+    let (gx, gy) = ((u[2] * w[1] - u[1] * w[2]) / det, (u[0] * w[2] - u[2] * w[0]) / det);
+    [gx, gy, a[2] - gx * a[0] - gy * a[1]]
 }
 
 /// Triángulos del polígono.

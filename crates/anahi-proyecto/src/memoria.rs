@@ -315,7 +315,7 @@ impl Proyecto {
                     Rotulo {
                         clase: Clase::Plataforma,
                         en: [self.origen[0] + c[0], self.origen[1] + c[1]],
-                        texto: format!("{} · {}", o.nombre, num(o.forma.cota, 2)).into(),
+                        texto: format!("{} · {}", o.nombre, o.cota_escrita(2)).into(),
                         giro: 0.0,
                     }
                 })
@@ -728,6 +728,15 @@ impl Proyecto {
     }
 }
 
+/// La cota de una plataforma, o entre cuáles va.
+fn cota_de(f: &crate::salidas::Plataforma) -> Celda {
+    match f.cotas {
+        Some([a, b]) if b - a > 5e-4 => format!("{} a {}", num(a, 3), num(b, 3)).into(),
+        Some([a, _]) => Celda::Numero(a, 3),
+        None => Celda::Numero(f.cota, 3),
+    }
+}
+
 pub(crate) fn tabla_de_plataformas(r: &Resultados) -> Tabla {
     let fila = |nombre: &str, cota: Celda, area: f64, m: Movimiento| {
         let mut v = vec![Celda::from(nombre), cota, Celda::Numero(area, 1)];
@@ -747,7 +756,7 @@ pub(crate) fn tabla_de_plataformas(r: &Resultados) -> Tabla {
             "Sobra o falta",
         ]),
         filas: (r.plataformas.iter())
-            .map(|f| fila(&f.nombre, Celda::Numero(f.cota, 3), f.area, f.volumen))
+            .map(|f| fila(&f.nombre, cota_de(f), f.area, f.volumen))
             .collect(),
         total: Some(fila(
             "Total",
@@ -1285,7 +1294,7 @@ fn plataformas(r: &Resultados) -> Capitulo {
             .map(|f| {
                 vec![
                     f.nombre.as_str().into(),
-                    Celda::Numero(f.cota, 3),
+                    cota_de(f),
                     Celda::Numero(f.area, 1),
                     talud(f.talud_corte),
                     talud(f.talud_relleno),
@@ -1300,6 +1309,10 @@ fn plataformas(r: &Resultados) -> Capitulo {
         let mut desde = [0.0, f.cota];
         if let Some([pendiente, acimut]) = f.caida {
             let que = format!("Caída de {} % hacia los {}°", corto(pendiente * 100.0), corto(acimut));
+            filas.push(vec![f.nombre.as_str().into(), que.into(), "".into(), "".into()]);
+        }
+        if f.cotas.is_some() {
+            let que = "Una cota por vértice: están en la tabla de abajo";
             filas.push(vec![f.nombre.as_str().into(), que.into(), "".into(), "".into()]);
         }
         for (i, hasta) in f.franjas.iter().enumerate() {

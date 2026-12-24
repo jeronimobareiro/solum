@@ -133,9 +133,18 @@ impl Proyecto {
                 e.transparencia = 0.3;
                 e.propiedades = vec![
                     ("Volumen", Valor::Volumen(v)),
-                    ("Cota de la plataforma", Valor::Largo(o.forma.cota)),
                     ("Área de la plataforma", Valor::Area(o.forma.area())),
                 ];
+                if o.forma.por_vertice() {
+                    let [a, b] = o.forma.cotas_de_vertices().map(Valor::Largo);
+                    e.propiedades.extend([
+                        ("Cota más baja de la plataforma", a),
+                        ("Cota más alta de la plataforma", b),
+                    ]);
+                } else {
+                    e.propiedades
+                        .push(("Cota de la plataforma", Valor::Largo(o.forma.cota)));
+                }
                 if comun {
                     let nota = "Incluye la tierra de donde pasa un camino, que en el total de Solum cuenta una vez";
                     e.propiedades.push(("Nota", Valor::Texto(nota.to_owned())));

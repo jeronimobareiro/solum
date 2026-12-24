@@ -1259,7 +1259,7 @@ impl Ventana {
             ui.add_space(6.0);
             titulo_grupo(ui, t, "Explanación");
             for (k, o) in p.plataformas.iter().enumerate() {
-                let nivel = format!("cota {}", num(o.forma.cota, 2));
+                let nivel = format!("cota {}", o.cota_escrita(2));
                 // Un solo ojo para todas: van juntas en el dibujo.
                 let capa = (k == 0).then_some((&mut v.plataforma, true));
                 let elegida = *e == Eleccion::Plataforma(k);
@@ -1504,6 +1504,7 @@ impl Ventana {
             }
             .to_owned(),
             Eleccion::Plataforma(k) => match self.p.plataformas.get(k) {
+                Some(o) if o.nombre.starts_with("Rampa") => o.nombre.clone(),
                 Some(o) => format!("Plataforma {}", o.nombre),
                 None => "Explanación".to_owned(),
             },
@@ -1854,6 +1855,13 @@ impl Ventana {
                 });
             }
             Some(Pedido::Equilibrar(k)) => self.equilibrar(k),
+            Some(Pedido::Rampa(k, lado, ancho, pendiente)) => match self.p.agregar_rampa(k, lado, ancho, pendiente) {
+                Ok(k) => {
+                    self.rechazo = None;
+                    self.eleccion = Eleccion::Plataforma(k);
+                }
+                Err(e) => self.rechazo = Some(e),
+            },
             Some(Pedido::Borrar(i)) => self.borrar_linea(i),
             Some(Pedido::Filtrar) => self.filtrar(),
             Some(Pedido::Limpiar) => self.limpiar_filtro(),
@@ -2069,7 +2077,7 @@ impl Ventana {
             .map(|(i, o)| {
                 let f = &o.forma;
                 let v = p.explanacion.volumenes.get(i).copied().unwrap_or_default();
-                ([o.nombre.clone(), num(f.cota, 2), num(f.area(), 1)], numeros(v))
+                ([o.nombre.clone(), o.cota_escrita(2), num(f.area(), 1)], numeros(v))
             })
             .collect();
         if let Some(c) = &p.conjunto {
@@ -2508,14 +2516,14 @@ impl Ventana {
     fn editar_esquinas(&mut self, k: usize, ev: &planta::Eventos) {
         let mut v = self.p.plataformas.clone();
         if let Some((a, (lugar, _))) = ev.vertice {
-            let e = &mut v[k].forma.vertices;
+            let f = &mut v[k].forma;
             if a.nuevo {
-                e.insert(a.vertice, lugar);
+                f.insertar(a.vertice, lugar);
             } else {
-                e[a.vertice] = lugar;
+                f.vertices[a.vertice] = lugar;
             }
         } else if let Some(i) = ev.borrar {
-            v[k].forma.vertices.remove(i);
+            v[k].forma.quitar(i);
         } else {
             return;
         }
@@ -3028,6 +3036,33 @@ fn franjas(ui: &mut Ui, t: &Tema, f: &mut Plataforma) -> bool {
     cambio
 }
 
+/// Lado, ancho y pendiente de una rampa nueva hasta el terreno, si la pidieron.
+fn rampa(ui: &mut Ui, t: &Tema, f: &anahi_geom::Plataforma) -> Option<(usize, f64, f64)> {
+    let id = ui.scope_id().with("rampa");
+    let n = f.vertices.len();
+    let (mut lado, mut ancho, mut por_ciento): (usize, f64, f64) =
+        ui.data(|d| d.get_temp(id)).unwrap_or((0, 4.0, 12.0));
+    lado = lado.min(n.saturating_sub(1));
+    let nombre = |i: usize| format!("{} a {}", i + 1, (i + 1) % n + 1);
+    ui.horizontal(|ui| {
+        etiqueta(ui, t, "Desde el lado");
+        egui::ComboBox::from_id_salt("lado-de-rampa")
+            .selected_text(nombre(lado))
+            .show_ui(ui, |ui| {
+                for i in 0..n {
+                    ui.selectable_value(&mut lado, i, nombre(i));
+                }
+            });
+    });
+    campo(ui, t, "Ancho", &mut ancho, " m", 0.5..=100.0, 0.1);
+    campo(ui, t, "Pendiente", &mut por_ciento, " %", 0.5..=100.0, 0.1);
+    ui.data_mut(|d| d.insert_temp(id, (lado, ancho, por_ciento)));
+    ui.button("Agregar una rampa")
+        .on_hover_text("Sale del medio de ese lado y sube o baja hasta el terreno.")
+        .clicked()
+        .then_some((lado, ancho, por_ciento / 100.0))
+}
+
 fn editar_plataforma(ui: &mut Ui, t: &Tema, p: &Proyecto, k: usize, rechazo: Option<&str>) -> Option<Pedido> {
     let mut lista = p.plataformas.clone();
     let o = &mut lista[k];
@@ -3050,9 +3085,47 @@ fn editar_plataforma(ui: &mut Ui, t: &Tema, p: &Proyecto, k: usize, rechazo: Opt
         .inner;
     let f = &mut o.forma;
     let cotas = p.cota_min - 50.0..=p.cota_max + 50.0;
-    cambio |= campo(ui, t, "Cota", &mut f.cota, " m", cotas, 0.05);
+    let mut sueltas = f.por_vertice();
+    if !sueltas {
+        cambio |= campo(ui, t, "Cota", &mut f.cota, " m", cotas.clone(), 0.05);
+    }
+    let ayuda = "Para una rampa, un borde que sube o una superficie que no es un solo plano.";
+    if ui
+        .checkbox(&mut sueltas, "Una cota por vértice")
+        .on_hover_text(ayuda)
+        .changed()
+    {
+        if sueltas {
+            // Arranca como está: con la caída que tenga.
+            f.desniveles = f
+                .vertices
+                .iter()
+                .map(|v| ((f.cota_en(*v) - f.cota) * 1e3).round() / 1e3)
+                .collect();
+            f.caida = None;
+        } else {
+            let [a, b] = f.cotas_de_vertices();
+            f.cota = (f64::midpoint(a, b) * 1e3).round() / 1e3;
+            f.desniveles.clear();
+        }
+        cambio = true;
+    }
+    if sueltas {
+        for (i, d) in f.desniveles.iter_mut().enumerate() {
+            let mut z = f.cota + *d;
+            if campo(ui, t, &format!("Vértice {}", i + 1), &mut z, " m", cotas.clone(), 0.05) {
+                *d = z - f.cota;
+                cambio = true;
+            }
+        }
+        if !f.franjas.is_empty() && f.con_rincones() {
+            let nota =
+                "En los rincones, las franjas pueden quedar con un escalón: ahí cada lado llega con otra altura.";
+            ui.label(RichText::new(nota).color(t.corte));
+        }
+    }
     let mut inclinada = f.caida.is_some();
-    if ui.checkbox(&mut inclinada, "Con caída").changed() {
+    if !sueltas && ui.checkbox(&mut inclinada, "Con caída").changed() {
         f.caida = inclinada.then_some(Caida {
             pendiente: 0.02,
             acimut: 180.0,
@@ -3098,6 +3171,10 @@ fn editar_plataforma(ui: &mut Ui, t: &Tema, p: &Proyecto, k: usize, rechazo: Opt
     cambio |= banqueta(ui, t, "Banquetas en relleno", &mut f.banqueta_relleno);
     grupo(ui, "Alrededor, antes de los taludes");
     cambio |= franjas(ui, t, f);
+    grupo(ui, "Rampa");
+    if let Some((lado, ancho, pendiente)) = rampa(ui, t, f) {
+        pedido = Some(Pedido::Rampa(k, lado, ancho, pendiente));
+    }
     grupo(ui, "Volumen");
     volumenes(ui, t, p, Some(k));
     ui.add_space(4.0);
@@ -3217,6 +3294,7 @@ enum Pedido {
     Plataformas(Vec<Obra>),
     BorrarPlataforma(usize),
     Equilibrar(usize),
+    Rampa(usize, usize, f64, f64),
     Comparar,
     Terminar,
     Camino(camino::Pedido),

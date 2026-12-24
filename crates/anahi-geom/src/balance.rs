@@ -78,11 +78,12 @@ pub fn control(tin: &Tin, plataformas: &[Plataforma], zona: [f64; 4], paso: f64)
             let Some(z) = tin.cota(p[0], p[1]) else { continue };
             let k = j * columnas + i;
             let obra = con.iter().find_map(|(f, d, perfil)| {
-                if f.contiene(p) {
-                    return Some(f.cota_en(p));
+                let c = d.celda(p)?;
+                if c.lado.is_none() {
+                    return Some(f.cota + c.desvio_en(p[0], p[1]));
                 }
-                let d = d.en(p)?;
-                perfil.franja(d).map(|t| t.en(d) + perfil.desvio(p[0], p[1]))
+                let d = c.en(p[0], p[1]);
+                perfil.franja(d).map(|t| t.en(d) + c.desvio_en(p[0], p[1]))
             });
             if let Some(fin) = obra {
                 dz[k] = fin - z;
@@ -93,10 +94,13 @@ pub fn control(tin: &Tin, plataformas: &[Plataforma], zona: [f64; 4], paso: f64)
             let (techo, piso) = con
                 .iter()
                 .fold((f64::INFINITY, f64::NEG_INFINITY), |(techo, piso), (_, d, perfil)| {
-                    let Some(d) = d.en(p) else { return (techo, piso) };
-                    let (t, q) = perfil.taludes(d);
-                    let (t, q) = (t + perfil.desvio(p[0], p[1]), q + perfil.desvio(p[0], p[1]));
-                    (techo.min(t), piso.max(q))
+                    let Some(c) = d.celda(p) else { return (techo, piso) };
+                    let uno = |c: &Celda| {
+                        let ((t, q), z) = (perfil.taludes(c.en(p[0], p[1])), c.desvio_en(p[0], p[1]));
+                        (t + z, q + z)
+                    };
+                    let todas = std::iter::once(uno(c)).chain(c.vecinas().map(|c| uno(&c)));
+                    todas.fold((techo, piso), |(a, b), (t, q)| (a.min(t), b.max(q)))
                 });
             dz[k] = z.max(piso).min(techo) - z;
         }

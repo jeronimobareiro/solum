@@ -142,6 +142,7 @@ fn en_relieve_coincide_con_la_grilla() {
     let f = Plataforma {
         vertices: forma,
         cota: 1.0,
+        desniveles: Vec::new(),
         caida: Some(Caida {
             pendiente: 0.03,
             acimut: 130.0,

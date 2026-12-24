@@ -127,6 +127,8 @@ pub fn describir(a: &Estado, b: &Estado) -> String {
             format!("Llevar {} a cota {}", y.nombre, num(g.cota, 2))
         } else if f.vertices != g.vertices {
             format!("Mover o cambiar la forma de {}", y.nombre)
+        } else if f.desniveles != g.desniveles {
+            format!("Cambiar las cotas de los vértices de {}", y.nombre)
         } else if f.caida != g.caida {
             format!("Cambiar la caída de {}", y.nombre)
         } else if f.franjas != g.franjas {

@@ -19,6 +19,8 @@ pub struct Plataforma {
     /// Si tiene caída, la del centro.
     pub cota: f64,
     pub caida: Option<Caida>,
+    /// Lo que cada vértice está por encima de `cota`. Vacío si no lleva cada uno la suya; entonces vale la caída.
+    pub desniveles: Vec<f64>,
     /// Talud horizontal:vertical de corte y de relleno.
     pub talud_corte: f64,
     pub talud_relleno: f64,
@@ -60,8 +62,66 @@ impl Plataforma {
 
     /// Cota de la plataforma en un lugar.
     pub fn cota_en(&self, [x, y]: Lugar) -> f64 {
+        if self.por_vertice() {
+            return self.cota + self.desnivel_en([x, y]);
+        }
         let p = plano(self);
         self.cota + p[0] * x + p[1] * y + p[2]
+    }
+
+    /// Si cada vértice tiene su cota.
+    pub fn por_vertice(&self) -> bool {
+        self.desniveles.len() == self.vertices.len() && !self.vertices.is_empty()
+    }
+
+    fn desnivel_en(&self, p: Lugar) -> f64 {
+        let lejos = |v: &Lugar| (v[0] - p[0]).hypot(v[1] - p[1]);
+        let cerca = (self.vertices.iter().map(lejos).zip(&self.desniveles)).min_by(|a, b| a.0.total_cmp(&b.0));
+        let Some((d, z)) = cerca else { return 0.0 };
+        if d < 1e-6 {
+            return *z;
+        }
+        // Una zona que alcanza justo para lo de adentro.
+        let c = caja(&self.vertices);
+        let celdas = self.distancias([c[0] - 0.1, c[1] - 0.1, c[2] + 0.1, c[3] + 0.1]);
+        celdas
+            .and_then(|c| Some(c.celda(p)?.desvio_en(p[0], p[1])))
+            .unwrap_or(*z)
+    }
+
+    /// La cota más baja y la más alta de los vértices.
+    pub fn cotas_de_vertices(&self) -> [f64; 2] {
+        let z = self.vertices.iter().map(|v| self.cota_en(*v));
+        z.fold([f64::MAX, f64::MIN], |[a, b], z| [a.min(z), b.max(z)])
+    }
+
+    /// ¿Tiene algún rincón, donde dos lados se miran?
+    pub fn con_rincones(&self) -> bool {
+        let (v, _) = self.esquinas();
+        let n = v.len();
+        (0..n).any(|k| doble_area(&[v[(k + n - 1) % n], v[k], v[(k + 1) % n]]) < 0.0)
+    }
+
+    /// Agrega un vértice en ese lugar de la lista, a la cota que ahí tiene el lado.
+    pub fn insertar(&mut self, i: usize, p: Lugar) {
+        if self.por_vertice() {
+            let n = self.vertices.len();
+            let (a, b) = ((i + n - 1) % n, i % n);
+            let (d, e) = [a, b]
+                .map(|k| (self.vertices[k][0] - p[0]).hypot(self.vertices[k][1] - p[1]))
+                .into();
+            let k = if d + e > 0.0 { d / (d + e) } else { 0.0 };
+            let z = self.desniveles[a] + k * (self.desniveles[b] - self.desniveles[a]);
+            self.desniveles.insert(i, z);
+        }
+        self.vertices.insert(i, p);
+    }
+
+    pub fn quitar(&mut self, i: usize) {
+        if self.por_vertice() {
+            self.desniveles.remove(i);
+        }
+        self.vertices.remove(i);
     }
 
     /// Distancia al borde y cota donde empieza la primera franja y donde termina cada una.
@@ -84,11 +144,18 @@ impl Plataforma {
         dentro(&self.vertices, p)
     }
 
-    /// Vértices en sentido antihorario, sin repetidos ni los que están en medio de un lado recto.
-    fn esquinas(&self) -> Vec<Lugar> {
+    /// Vértices en sentido antihorario y su desnivel, sin repetidos ni los que están en medio de un lado recto
+    /// y a la altura que ahí tiene ese lado.
+    fn esquinas(&self) -> (Vec<Lugar>, Vec<f64>) {
         let mut v = self.vertices.clone();
+        let mut z = if self.por_vertice() {
+            self.desniveles.clone()
+        } else {
+            vec![0.0; v.len()]
+        };
         if doble_area(&v) < 0.0 {
             v.reverse();
+            z.reverse();
         }
         let mut k = 0;
         while v.len() > 3 && k < v.len() {
@@ -96,20 +163,24 @@ impl Plataforma {
             let (a, b, c) = (v[(k + n - 1) % n], v[k], v[(k + 1) % n]);
             let largo = (c[0] - a[0]).hypot(c[1] - a[1]);
             let recta = doble_area(&[a, b, c]).abs() <= 1e-9 * largo.max(1.0);
-            if recta {
+            let hasta = (b[0] - a[0]).hypot(b[1] - a[1]);
+            let (za, zc) = (z[(k + n - 1) % n], z[(k + 1) % n]);
+            let pareja = hasta < 1e-9 || (za + (zc - za) * hasta / largo.max(1e-9) - z[k]).abs() < 1e-6;
+            if recta && pareja {
                 v.remove(k);
+                z.remove(k);
                 // Al sacar uno, el anterior puede haber quedado en línea.
                 k = k.saturating_sub(1);
             } else {
                 k += 1;
             }
         }
-        v
+        (v, z)
     }
 
     /// Cuánto más ancho es el talud en la esquina más aguda que sobre un lado; 1,41 a 90°.
     pub fn punta(&self) -> f64 {
-        let v = self.esquinas();
+        let (v, _) = self.esquinas();
         let n = v.len();
         (0..n)
             .map(|k| {
@@ -123,10 +194,17 @@ impl Plataforma {
 
     /// Distancia en inglete en la zona `[x0, y0, x1, y1]`. Falla si el polígono se cruza.
     pub fn distancias(&self, zona: [f64; 4]) -> Option<Distancias> {
-        let v = self.esquinas();
-        (v.len() >= 3 && self.area() > 1e-6)
-            .then(|| Distancias::nuevas(&v, zona))
-            .flatten()
+        let (v, z) = self.esquinas();
+        if v.len() < 3 || self.area() <= 1e-6 {
+            return None;
+        }
+        let mut d = Distancias::nuevas(&v, zona)?;
+        if self.por_vertice() {
+            d.por_vertice(&v, &z);
+        } else {
+            d.inclinar(plano(self));
+        }
+        Some(d)
     }
 }
 
@@ -272,9 +350,13 @@ impl Indice {
 /// ¿Alguna plataforma puede cambiar este triángulo?
 fn alcanza(t: &[Punto; 3], c: &[f64; 4], plataformas: &[Armada]) -> bool {
     plataformas.iter().any(|(_, d, perfil)| {
-        let (z0, z1) = (t.iter().map(|p| p.z - perfil.desvio(p.x, p.y)))
-            .fold((f64::MAX, f64::MIN), |(a, b), z| (a.min(z), b.max(z)));
+        let rango = d.rango;
         d.celdas.iter().filter(|k| se_tocan(&k.caja, c)).any(|k| {
+            // Con una cota por vértice, lo peor que pueda pasar en toda la obra.
+            let desvios = |p: &Punto| rango.unwrap_or([k.desvio_en(p.x, p.y); 2]);
+            let (z0, z1) = (t.iter().map(|p| (p.z, desvios(p)))).fold((f64::MAX, f64::MIN), |(a, b), (z, [e0, e1])| {
+                (a.min(z - e1), b.max(z - e0))
+            });
             // La distancia es un plano: su mínimo en el triángulo está en un vértice.
             let d = t
                 .iter()
@@ -306,7 +388,7 @@ fn sumar(k: usize, (f, d, perfil): &Armada, q: Parcial, salida: &mut Vec<Parcial
         }
         if celda.lado.is_none() {
             for p in &mut resto {
-                p[3] = f.cota + perfil.desvio(p[0], p[1]);
+                p[3] = f.cota + celda.desvio_en(p[0], p[1]);
             }
             let adentro = Some(Autor {
                 plataforma: k,
@@ -320,6 +402,37 @@ fn sumar(k: usize, (f, d, perfil): &Armada, q: Parcial, salida: &mut Vec<Parcial
             });
             continue;
         }
+        if celda.otras.is_empty() {
+            por_tramos(k, celda, perfil, &q, resto, salida);
+            continue;
+        }
+        let mut partes = Vec::new();
+        por_tramos(k, celda, perfil, &q, resto, &mut partes);
+        for otra in celda.vecinas() {
+            let mut nuevas = Vec::new();
+            for q in partes {
+                if q.adentro.is_some() {
+                    nuevas.push(q);
+                } else {
+                    por_tramos(k, &otra, perfil, &q, q.v.clone(), &mut nuevas);
+                }
+            }
+            partes = nuevas;
+        }
+        salida.extend(partes);
+    }
+}
+
+/// Suma lo que un lado de la plataforma `k` hace en una zona donde su distancia es un plano.
+fn por_tramos(
+    k: usize,
+    celda: &Celda,
+    perfil: &Perfil,
+    q: &Parcial,
+    mut resto: Vec<[f64; 5]>,
+    salida: &mut Vec<Parcial>,
+) {
+    {
         let d = |p: &[f64; 5]| celda.en(p[0], p[1]);
         // Entre un quiebre y el que sigue, la obra y los taludes son planos.
         let (d0, d1) = (resto.iter().map(d)).fold((f64::MAX, f64::MIN), |(a, b), d| (a.min(d), b.max(d)));
@@ -336,7 +449,7 @@ fn sumar(k: usize, (f, d, perfil): &Armada, q: Parcial, salida: &mut Vec<Parcial
             let medio = f64::midpoint(desde, hasta);
             desde = hasta;
             if !vacia(&v) {
-                sumar_tramo(k, celda, perfil, medio, &q, v, salida);
+                sumar_tramo(k, celda, perfil, medio, q, v, salida);
             }
         }
     }
@@ -362,7 +475,7 @@ fn sumar_tramo(
     };
     if let Some(t) = perfil.franja(medio) {
         for p in &mut v {
-            p[3] = t.en(d(p)) + perfil.desvio(p[0], p[1]);
+            p[3] = t.en(d(p)) + celda.desvio_en(p[0], p[1]);
         }
         salida.push(Parcial {
             v,
@@ -373,8 +486,8 @@ fn sumar_tramo(
     }
     let [fin, z] = perfil.fin();
     let (sube, baja) = (perfil.corte.tramo(medio - fin), perfil.relleno.tramo(medio - fin));
-    let techo = |p: &[f64; 5]| z + sube.en(d(p) - fin) + perfil.desvio(p[0], p[1]);
-    let piso = |p: &[f64; 5]| z - baja.en(d(p) - fin) + perfil.desvio(p[0], p[1]);
+    let techo = |p: &[f64; 5]| z + sube.en(d(p) - fin) + celda.desvio_en(p[0], p[1]);
+    let piso = |p: &[f64; 5]| z - baja.en(d(p) - fin) + celda.desvio_en(p[0], p[1]);
     let (del_techo, del_piso) = (autor(sube.es_banqueta()), autor(baja.es_banqueta()));
     let con_techo = if q.techo.is_none() {
         vec![(v, true)]
@@ -616,6 +729,9 @@ pub fn explanar(tin: &Tin, plataformas: &[Plataforma]) -> Result<Explanacion, us
     }
     s.apretadas = apretadas(&con_celdas);
     s.bordes = bordes_de(&s.piezas);
+    for (_, d, _) in &con_celdas {
+        s.bordes.extend(d.quiebres());
+    }
     s.indice = Indice::nuevo(&s.piezas);
     Ok(s)
 }
@@ -625,7 +741,7 @@ fn apretadas(plataformas: &[Armada]) -> Vec<(usize, usize)> {
     let mut salida = Vec::new();
     for (i, (baja, d, perfil)) in plataformas.iter().enumerate() {
         for (j, (alta, ..)) in plataformas.iter().enumerate() {
-            if alta.cota <= baja.cota {
+            if alta.cotas_de_vertices()[1] <= baja.cotas_de_vertices()[0] {
                 continue;
             }
             let v = &alta.vertices;
@@ -634,8 +750,11 @@ fn apretadas(plataformas: &[Armada]) -> Vec<(usize, usize)> {
                 (0..32).any(|m| {
                     let t = f64::from(m) / 32.0;
                     let p = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
-                    let hace_falta = perfil.llega(alta.cota_en(p) - perfil.desvio(p[0], p[1]));
-                    d.en(p).is_some_and(|d| d < hace_falta - 1e-6)
+                    let (za, zb) = (alta.cota_en(a), alta.cota_en(b));
+                    d.celda(p).is_some_and(|c| {
+                        let hace_falta = perfil.llega(za + t * (zb - za) - c.desvio_en(p[0], p[1]));
+                        c.en(p[0], p[1]) < hace_falta - 1e-6
+                    })
                 })
             });
             if cerca {
@@ -676,7 +795,7 @@ impl Explanacion {
     pub fn taludes(&self, plataformas: &[Plataforma], paso: f64) -> Vec<Talud> {
         let mut salida = Vec::new();
         for (k, f) in plataformas.iter().enumerate() {
-            let v = f.esquinas();
+            let (v, _) = f.esquinas();
             for i in 0..v.len() {
                 let (a, b) = (v[i], v[(i + 1) % v.len()]);
                 let largo = (b[0] - a[0]).hypot(b[1] - a[1]);

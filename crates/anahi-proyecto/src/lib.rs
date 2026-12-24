@@ -62,6 +62,17 @@ pub struct Obra {
     pub forma: Plataforma,
 }
 
+impl Obra {
+    /// Su cota, o entre cuáles va si cada vértice tiene la suya.
+    pub fn cota_escrita(&self, decimales: usize) -> String {
+        if !self.forma.por_vertice() {
+            return num(self.forma.cota, decimales);
+        }
+        let [a, b] = self.forma.cotas_de_vertices().map(|z| num(z, decimales));
+        if a == b { a } else { format!("{a} a {b}") }
+    }
+}
+
 /// Volumen por una grilla independiente, para poner al lado del exacto.
 #[derive(Clone, Copy)]
 pub struct Control {
@@ -411,6 +422,7 @@ impl Proyecto {
                         pendiente: c.pendiente,
                         acimut: c.acimut,
                     }),
+                    desniveles: f.desniveles,
                     franjas: f.franjas.into_iter().map(de_franja).collect(),
                     banqueta_corte: f.banqueta_corte.map(|b| Banqueta {
                         cada: b.cada,
@@ -431,6 +443,7 @@ impl Proyecto {
                     .iter()
                     .all(|t| (0.01..=100.0).contains(t))
                 && f.cota.abs() < 1.0e5
+                && f.desniveles.iter().all(|z| z.abs() < 1.0e5)
                 && (f.banqueta_corte.iter().chain(&f.banqueta_relleno)).all(|b| b.cada >= 0.1 && b.ancho >= 0.01)
                 && f.franjas.len() <= 100
                 && f.contorno()[0] < 1.0e5
@@ -500,6 +513,7 @@ impl Proyecto {
                         pendiente: c.pendiente,
                         acimut: c.acimut,
                     }),
+                    desniveles: f.desniveles.clone(),
                     franjas: f.franjas.iter().copied().map(a_franja).collect(),
                     banqueta_corte: f.banqueta_corte.map(|b| slm::Banqueta {
                         cada: b.cada,
@@ -879,6 +893,86 @@ impl Proyecto {
                 ..Plataforma::default()
             },
         });
+        self.poner_plataformas(v)?;
+        Ok(self.plataformas.len() - 1)
+    }
+
+    /// Rampa desde el medio de un lado de la plataforma `k` hasta el terreno, para arriba o para abajo según haga
+    /// falta. `pendiente` es tangente. Queda como una plataforma más, con una cota por vértice.
+    pub fn agregar_rampa(&mut self, k: usize, lado: usize, ancho: f64, pendiente: f64) -> Result<usize, String> {
+        let o = self.plataformas.get(k).ok_or("Esa plataforma ya no está.")?;
+        let f = &o.forma;
+        let n = f.vertices.len();
+        let (Some(a), Some(b)) = (
+            f.vertices.get(lado).copied(),
+            f.vertices.get((lado + 1) % n.max(1)).copied(),
+        ) else {
+            return Err("Ese lado ya no está.".to_owned());
+        };
+        let largo = (b[0] - a[0]).hypot(b[1] - a[1]);
+        if !(ancho > 0.0 && pendiente > 0.0) || ancho > largo + 1e-9 {
+            return Err(format!("La rampa no entra: ese lado mide {} m.", num(largo, 2)));
+        }
+        let eje = [(b[0] - a[0]) / largo, (b[1] - a[1]) / largo];
+        let adentro = f.contiene([
+            f64::midpoint(a[0], b[0]) - 1e-4 * eje[1],
+            f64::midpoint(a[1], b[1]) + 1e-4 * eje[0],
+        ]);
+        let giro = if adentro { 1.0 } else { -1.0 };
+        let afuera = [giro * eje[1], -giro * eje[0]];
+        // Sale de donde terminan las franjas.
+        let [corre, z_fin] = f.contorno();
+        let (za, zb) = (f.cota_en(a) + z_fin - f.cota, f.cota_en(b) + z_fin - f.cota);
+        let punta = |s: f64, d: f64| {
+            let q = [0, 1].map(|i| a[i] + s * eje[i] + (corre + d) * afuera[i]);
+            (q, za + (zb - za) * s / largo)
+        };
+        let medio = |d: f64| punta(largo / 2.0, d);
+        let falta = |d: f64| -> Option<f64> {
+            let ([x, y], z) = medio(d);
+            Some(self.tin.cota(x, y)? - z)
+        };
+        let fuera = || "La rampa sale del terreno antes de llegar: probá con más pendiente u otro lado.".to_owned();
+        let sube = falta(0.0).ok_or_else(fuera)?;
+        if sube.abs() < 0.02 {
+            return Err("Ahí el terreno ya está a la altura de la plataforma: no hace falta una rampa.".to_owned());
+        }
+        let signo = sube.signum();
+        let queda = |d: f64| falta(d).map(|z| signo * z - pendiente * d);
+        let (mut d0, mut d1) = (0.0, 0.25);
+        while queda(d1).ok_or_else(fuera)? > 0.0 {
+            (d0, d1) = (d1, d1 + 0.25);
+        }
+        for _ in 0..40 {
+            let m = f64::midpoint(d0, d1);
+            if queda(m).is_some_and(|z| z > 0.0) {
+                d0 = m
+            } else {
+                d1 = m
+            }
+        }
+        let (s0, s1) = ((largo - ancho) / 2.0, f64::midpoint(largo, ancho));
+        let esquinas = [(s0, 0.0), (s1, 0.0), (s1, d1), (s0, d1)].map(|(s, d)| {
+            let (q, z) = punta(s, d);
+            (q, z + signo * pendiente * d)
+        });
+        let nombre = (1..)
+            .map(|k| format!("Rampa {k}"))
+            .find(|n| self.plataformas.iter().all(|o| o.nombre != *n))
+            .unwrap_or_default();
+        let rampa = Obra {
+            nombre,
+            forma: Plataforma {
+                vertices: esquinas.map(|e| e.0).to_vec(),
+                cota: z_fin,
+                desniveles: esquinas.map(|e| e.1 - z_fin).to_vec(),
+                talud_corte: f.talud_corte,
+                talud_relleno: f.talud_relleno,
+                ..Plataforma::default()
+            },
+        };
+        let mut v = self.plataformas.clone();
+        v.push(rampa);
         self.poner_plataformas(v)?;
         Ok(self.plataformas.len() - 1)
     }
@@ -1413,6 +1507,41 @@ mod pruebas {
             vec![p(0.0, 0.0), p(1.0, 1.0), p(2.0, 2.0)],
         ] {
             assert!(terreno(v).is_err());
+        }
+    }
+
+    /// La rampa sale de la plataforma a su cota y termina en el terreno, para arriba y para abajo.
+    #[test]
+    fn una_rampa_va_de_la_plataforma_al_terreno() {
+        for (cota, signo) in [(-3.0, 1.0), (3.0, -1.0)] {
+            let mut p = Proyecto::ejemplo().unwrap();
+            let c = rectangulo(&p.plataformas[0].forma.vertices).unwrap().0;
+            let mut v = p.plataformas.clone();
+            v[0].forma.vertices = vertices_de(c, 20.0, 14.0, 0.3);
+            v[0].forma.cota = p.tin.cota(c[0], c[1]).unwrap() + cota;
+            p.poner_plataformas(v).unwrap();
+            let antes = p.volumen();
+            assert!(p.agregar_rampa(0, 1, 30.0, 0.15).is_err());
+            let k = p.agregar_rampa(0, 1, 4.0, 0.15).unwrap();
+            let f = p.plataformas[k].forma.clone();
+            let z: Vec<f64> = f.vertices.iter().map(|v| f.cota_en(*v)).collect();
+            assert!((z[0] - p.plataformas[0].forma.cota).abs() < 1e-9 && (z[1] - z[0]).abs() < 1e-9);
+            let largo = (f.vertices[2][0] - f.vertices[1][0]).hypot(f.vertices[2][1] - f.vertices[1][1]);
+            assert!(((z[2] - z[1]) / largo - signo * 0.15).abs() < 1e-9);
+            let fin = [0, 1].map(|i| f64::midpoint(f.vertices[2][i], f.vertices[3][i]));
+            assert!((p.tin.cota(fin[0], fin[1]).unwrap() - z[2]).abs() < 1e-6);
+            // Mueve más tierra, y no deja un escalón contra la plataforma.
+            let v = p.volumen();
+            assert!(if signo > 0.0 {
+                v.corte > antes.corte
+            } else {
+                v.relleno > antes.relleno
+            });
+            assert!(p.explanacion.apretadas.is_empty());
+            // Va y vuelve del archivo.
+            let q = Proyecto::desde(slm::leer(&slm::escribir(&p.documento()).unwrap()).unwrap(), "x").unwrap();
+            assert_eq!((&q.plataformas, q.volumen()), (&p.plataformas, v));
+            assert!(p.plataformas[k].cota_escrita(2).contains(" a "));
         }
     }
 

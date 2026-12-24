@@ -1232,7 +1232,11 @@ fn plataforma(
     if !con_fondo {
         return; // sobre el mapa van las diferencias, no los nombres
     }
-    if caja.width() > 70.0 {
+    // En una rampa larga y angosta, todo en un renglón o nada.
+    if caja.height() <= 40.0 && caja.width() > 180.0 {
+        let texto = format!("{} · {}", o.nombre, o.cota_escrita(2));
+        g.text(caja.center(), Align2::CENTER_CENTER, texto, semi(12.0), t.texto);
+    } else if caja.width() > 70.0 && caja.height() > 40.0 {
         let c = xy(rotulo_en(&f.vertices));
         g.text(
             c - vec2(0.0, 9.0),
@@ -1244,7 +1248,7 @@ fn plataforma(
         g.text(
             c + vec2(0.0, 9.0),
             Align2::CENTER_CENTER,
-            num(f.cota, 2),
+            o.cota_escrita(2),
             letra(13.0),
             t.texto,
         );
@@ -1256,6 +1260,21 @@ fn plataforma(
             g.arrow(de, d * 28.0, Stroke::new(1.6, t.acento));
             let texto = format!("{} %", num(k.pendiente * 100.0, 1));
             g.text(c + vec2(24.0, 34.0), Align2::LEFT_CENTER, texto, letra(12.0), t.texto_2);
+        }
+    }
+    // Los números de los vértices, para saber cuál es cada uno en el panel.
+    if elegida && f.vertices.len() <= 40 {
+        let centro = caja.center();
+        for (i, q) in f.vertices.iter().enumerate() {
+            let p = xy(*q);
+            // Hacia afuera, para no tapar una plataforma angosta.
+            let hacia = (p - centro).normalized();
+            let texto = if f.por_vertice() {
+                format!("{} · {}", i + 1, num(f.cota_en(*q), 2))
+            } else {
+                (i + 1).to_string()
+            };
+            placa(g, t, p + vec2(hacia.x * 34.0, hacia.y * 18.0), &texto, t.texto_2);
         }
     }
     for (texto, color, corte) in [

@@ -457,7 +457,7 @@ impl Proyecto {
         }
         for o in &self.plataformas {
             let en = v.papel(self.dentro_de(&o.forma.vertices));
-            for (i, s) in [o.nombre.clone(), num(o.forma.cota, 2)].into_iter().enumerate() {
+            for (i, s) in [o.nombre.clone(), o.cota_escrita(2)].into_iter().enumerate() {
                 let l = h.texto([en[0], en[1] + 3.2 * i as f64], 0.5, s);
                 (l.tam, l.negrita, l.halo, l.pluma) = (2.4, i == 0, true, Pluma::De(Clase::Plataforma));
             }

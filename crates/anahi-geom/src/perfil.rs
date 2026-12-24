@@ -125,8 +125,6 @@ impl Ladera {
 pub(crate) struct Perfil {
     /// Distancia y cota donde termina cada franja. La primera entrada es el borde.
     nudos: Vec<[f64; 2]>,
-    /// Lo que la plataforma se aparta de su cota: `x·[0] + y·[1] + [2]`. Franjas y taludes la siguen.
-    plano: [f64; 3],
     pub corte: Ladera,
     pub relleno: Ladera,
 }
@@ -138,15 +136,9 @@ impl Perfil {
         let z = nudos[nudos.len() - 1][1];
         Self {
             nudos,
-            plano: plano(f),
             corte: Ladera::nueva(f.talud_corte, f.banqueta_corte, cotas[1] - z),
             relleno: Ladera::nueva(f.talud_relleno, f.banqueta_relleno, z - cotas[0]),
         }
-    }
-
-    /// Lo que hay que sumar en ese lugar a las cotas del perfil.
-    pub fn desvio(&self, x: f64, y: f64) -> f64 {
-        self.plano[0] * x + self.plano[1] * y + self.plano[2]
     }
 
     /// Hasta dónde llega la obra y con qué cota.
@@ -203,13 +195,14 @@ pub(crate) fn plano(f: &Plataforma) -> [f64; 3] {
     [gx, gy, -gx * x - gy * y]
 }
 
-/// Las cotas de todo, abiertas lo que pueda apartarse una plataforma inclinada en esa zona.
+/// Las cotas de todo, abiertas lo que pueda apartarse de la suya una plataforma en esa zona.
 pub(crate) fn con_caida(cotas: [f64; 2], plataformas: &[Plataforma], zona: [f64; 4]) -> [f64; 2] {
     let peor = |f: &Plataforma| {
         let p = plano(f);
         let esquinas = [(0, 1), (2, 1), (0, 3), (2, 3)];
         (esquinas.iter())
             .map(|(i, j)| (p[0] * zona[*i] + p[1] * zona[*j] + p[2]).abs())
+            .chain(f.desniveles.iter().map(|z| z.abs()))
             .fold(0.0, f64::max)
     };
     let mas = 2.0 * plataformas.iter().map(peor).fold(0.0, f64::max);

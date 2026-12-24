@@ -82,6 +82,7 @@ fn documento() -> Documento {
             talud_corte: 1.0,
             talud_relleno: 1.5,
             caida: None,
+            desniveles: Vec::new(),
             franjas: Vec::new(),
             banqueta_corte: None,
             banqueta_relleno: None,
