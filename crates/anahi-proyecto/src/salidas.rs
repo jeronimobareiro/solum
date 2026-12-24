@@ -824,6 +824,53 @@ impl Proyecto {
         Ok(p)
     }
 
+    /// El terreno, la superficie final y las de los caminos, en coordenadas locales.
+    pub(crate) fn superficies(&self) -> Vec<Superficie> {
+        // Sin los vértices que ningún triángulo usa: no son parte de la superficie.
+        let mut nuevo = vec![usize::MAX; self.tin.vertices.len()];
+        let mut vertices = Vec::new();
+        let caras = (self.tin.caras.iter())
+            .map(|c| {
+                c.map(|i| {
+                    if nuevo[i] == usize::MAX {
+                        nuevo[i] = vertices.len();
+                        vertices.push(self.tin.vertices[i]);
+                    }
+                    nuevo[i]
+                })
+            })
+            .collect();
+        let mut v = vec![Superficie {
+            nombre: "Terreno natural".to_owned(),
+            que: Que::Terreno,
+            vertices,
+            caras,
+        }];
+        if !self.plataformas.is_empty() {
+            let (vertices, caras) = self.malla_final();
+            v.push(Superficie {
+                nombre: "Superficie final".to_owned(),
+                que: Que::Final,
+                vertices,
+                caras,
+            });
+        }
+        for (k, (e, t)) in self.ejes.iter().zip(&self.trazados).enumerate() {
+            let camino = (format!("Camino {}", e.nombre), Que::Camino(k), t.malla().0);
+            let capas = t.capas(e).into_iter().map(|(nombre, caras)| (nombre, Que::Capa, caras));
+            v.extend(std::iter::once(camino).chain(capas).filter_map(|(nombre, que, caras)| {
+                let (vertices, caras) = unir(&caras);
+                (!caras.is_empty()).then_some(Superficie {
+                    nombre,
+                    que,
+                    vertices,
+                    caras,
+                })
+            }));
+        }
+        v
+    }
+
     /// Puntos en uso, el terreno natural y, si hay plataformas, la superficie final.
     ///
     /// `fecha` es `AAAA-MM-DD` y `HH:MM:SS`.
@@ -833,52 +880,14 @@ impl Proyecto {
                 .map(|p| [self.origen[1] + p.y, self.origen[0] + p.x, p.z])
                 .collect()
         };
-        // Sin los vértices que ningún triángulo usa: no son parte de la superficie.
-        let mut nuevo = vec![usize::MAX; self.tin.vertices.len()];
-        let mut usados = Vec::new();
-        let caras = self
-            .tin
-            .caras
-            .iter()
-            .map(|c| {
-                c.map(|i| {
-                    if nuevo[i] == usize::MAX {
-                        nuevo[i] = usados.len();
-                        usados.push(self.tin.vertices[i]);
-                    }
-                    nuevo[i]
-                })
+        let superficies = self.superficies();
+        let superficies: Vec<landxml::Superficie> = (superficies.iter())
+            .map(|s| landxml::Superficie {
+                nombre: &s.nombre,
+                vertices: absolutos(&s.vertices),
+                caras: s.caras.clone(),
             })
             .collect();
-        let mut superficies = vec![landxml::Superficie {
-            nombre: "Terreno natural",
-            vertices: absolutos(&usados),
-            caras,
-        }];
-        if !self.plataformas.is_empty() {
-            let (vertices, caras) = self.malla_final();
-            superficies.push(landxml::Superficie {
-                nombre: "Superficie final",
-                vertices: absolutos(&vertices),
-                caras,
-            });
-        }
-        let caminos: Vec<(String, Vec<Punto>, Vec<[usize; 3]>)> = (self.ejes.iter().zip(&self.trazados))
-            .flat_map(|(e, t)| {
-                let mut v = vec![(format!("Camino {}", e.nombre), t.malla().0)];
-                v.extend(t.capas(e));
-                v
-            })
-            .filter_map(|(nombre, caras)| {
-                let (vertices, caras) = unir(&caras);
-                (!caras.is_empty()).then_some((nombre, vertices, caras))
-            })
-            .collect();
-        superficies.extend(caminos.iter().map(|(nombre, vertices, caras)| landxml::Superficie {
-            nombre,
-            vertices: absolutos(vertices),
-            caras: caras.clone(),
-        }));
         let puntos = self.fichas.iter().zip(&self.usado).filter(|(_, u)| **u);
         let ejes: Vec<landxml::Eje> = (self.ejes.iter().zip(&self.trazados))
             .map(|(e, t)| t.landxml(e, self.origen))
@@ -909,6 +918,23 @@ impl Proyecto {
             fecha,
         )
     }
+}
+
+/// Una superficie para otro programa.
+pub(crate) struct Superficie {
+    pub nombre: String,
+    pub que: Que,
+    pub vertices: Vec<Punto>,
+    pub caras: Vec<[usize; 3]>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Que {
+    Terreno,
+    Final,
+    /// El lugar de su eje.
+    Camino(usize),
+    Capa,
 }
 
 /// Los triángulos de un camino con sus vértices compartidos.

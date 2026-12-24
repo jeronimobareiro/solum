@@ -24,6 +24,7 @@ pub enum Salidas {
     Laminas,
     Dxf,
     LandXml,
+    Ifc,
     Shp,
     GeoJson,
     Puntos,
@@ -34,11 +35,12 @@ pub enum Salidas {
 }
 
 impl Salidas {
-    pub const TODAS: [Self; 11] = [
+    pub const TODAS: [Self; 12] = [
         Self::Memoria,
         Self::Laminas,
         Self::Dxf,
         Self::LandXml,
+        Self::Ifc,
         Self::Shp,
         Self::GeoJson,
         Self::Puntos,
@@ -73,6 +75,12 @@ impl Salidas {
                 "LandXML…",
                 "Puntos, superficies, capas, lotes, redes y ejes con su rasante y sus secciones, para otros programas",
                 "xml",
+                "",
+            ],
+            Self::Ifc => [
+                "Modelo IFC…",
+                "Terreno, corte y relleno en sólidos, caminos, lotes y redes en 3D y ubicados, para programas BIM",
+                "ifc",
                 "",
             ],
             Self::Shp => [
@@ -139,6 +147,10 @@ impl Salidas {
             Self::LandXml => {
                 let [dia, hora] = fecha::ahora();
                 p.landxml([&dia, &hora]).into_bytes()
+            }
+            Self::Ifc => {
+                let [dia, hora] = fecha::ahora();
+                p.ifc([&dia, &hora]).into_bytes()
             }
             Self::Shp => p.shp()?,
             Self::GeoJson => p.geojson()?,

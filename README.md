@@ -16,6 +16,7 @@ cargo test
 - `crates/anahi-parcelas`: lotes que comparten sus linderos.
 - `crates/anahi-redes`: redes cloacales y pluviales por gravedad, y de agua potable e incendio a presión.
 - `crates/anahi-gis`: capas SHP y GeoJSON, de ida y de vuelta.
+- `crates/anahi-ifc`: modelos IFC4 para programas BIM.
 - `crates/anahi-coord`: coordenadas UTM y factor de cuadrícula.
 - `crates/anahi-memoria`: la memoria de cálculo y las láminas en PDF.
 - `crates/anahi-proyecto`: un proyecto abierto, con sus resultados y su historial.

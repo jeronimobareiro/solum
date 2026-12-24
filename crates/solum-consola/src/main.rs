@@ -16,6 +16,7 @@ solum: los cálculos de Solum sin abrir la ventana
   solum obra.slm                    resumen para leer
   solum obra.slm --json             todos los resultados, con todas sus cifras
   solum obra.slm --landxml sal.xml  puntos, terreno y superficie final
+  solum obra.slm --ifc modelo.ifc   terreno, corte y relleno, caminos, lotes y redes, para BIM
   solum obra.slm --dxf plano.dxf    curvas, triángulos, plataformas y taludes por capas
   solum obra.slm --memoria mem.pdf  memoria de cálculo
   solum obra.slm --laminas lam.pdf  láminas a escala, para imprimir
@@ -35,6 +36,7 @@ struct Orden {
     proyecto: PathBuf,
     json: bool,
     landxml: Option<PathBuf>,
+    ifc: Option<PathBuf>,
     dxf: Option<PathBuf>,
     shp: Option<PathBuf>,
     geojson: Option<PathBuf>,
@@ -59,6 +61,7 @@ fn leer_orden(args: impl Iterator<Item = std::ffi::OsString>) -> Result<Orden, S
         match opcion.as_ref() {
             "--json" => o.json = true,
             "--landxml" => o.landxml = Some(ruta()?),
+            "--ifc" => o.ifc = Some(ruta()?),
             "--dxf" => o.dxf = Some(ruta()?),
             "--shp" => o.shp = Some(ruta()?),
             "--geojson" => o.geojson = Some(ruta()?),
@@ -92,6 +95,10 @@ fn hacer(o: &Orden) -> Result<String, String> {
     escribir(&o.landxml, &|| {
         let [dia, hora] = fecha::ahora();
         Ok(p.landxml([&dia, &hora]).into_bytes())
+    })?;
+    escribir(&o.ifc, &|| {
+        let [dia, hora] = fecha::ahora();
+        Ok(p.ifc([&dia, &hora]).into_bytes())
     })?;
     escribir(&o.dxf, &|| p.dxf())?;
     escribir(&o.shp, &|| p.shp())?;

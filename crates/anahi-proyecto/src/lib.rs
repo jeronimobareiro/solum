@@ -19,6 +19,7 @@ pub mod ejes;
 pub mod fecha;
 pub mod gis;
 pub mod historial;
+pub mod ifc;
 pub mod importacion;
 pub mod laminas;
 pub mod lotes;
