@@ -15,6 +15,7 @@ use anahi_gis::{Capa, Geometria, Lugar, Poligono, Rasgo, Sistema, Valor, geojson
 use crate::importacion::{Traido, de_dxf, proponer_usos};
 use crate::lotes::Lotes;
 use crate::numeros::num;
+use crate::redes::nombre_de_clase;
 use crate::{Proyecto, sistema};
 
 /// Dos vértices de parcelas vecinas a menos que esto son el mismo: cada programa redondea por su lado.
@@ -459,6 +460,7 @@ impl Proyecto {
                 "Tubos",
                 &[
                     "red",
+                    "clase",
                     "desde",
                     "hasta",
                     "tubo",
@@ -480,6 +482,7 @@ impl Proyecto {
                                 let linea = vec![punta(q.desde, q.cotas[0]), punta(q.hasta, q.cotas[1])];
                                 let datos = vec![
                                     t(&r.nombre),
+                                    t(nombre_de_clase(r.clase)),
                                     t(&s.desde),
                                     t(&s.hasta),
                                     t(&s.medida),
@@ -497,7 +500,7 @@ impl Proyecto {
             ),
             capa(
                 "Cámaras",
-                &["nombre", "red", "tapa", "fondo", "profundida"],
+                &["nombre", "red", "tapa", "fondo", "profundida", "piezas"],
                 (0..self.redes.len())
                     .flat_map(|k| {
                         let r = self.resumen_de_red(k);
@@ -505,7 +508,14 @@ impl Proyecto {
                         (r.camaras.into_iter())
                             .map(|c| {
                                 let lugar = [c.este, c.norte, c.fondo.unwrap_or(0.0)];
-                                let datos = vec![t(&c.nombre), t(&r.nombre), o(c.tapa), o(c.fondo), o(c.profundidad)];
+                                let datos = vec![
+                                    t(&c.nombre),
+                                    t(&r.nombre),
+                                    o(c.tapa),
+                                    o(c.fondo),
+                                    o(c.profundidad),
+                                    t(&c.piezas.join(" + ")),
+                                ];
                                 (Geometria::Puntos(vec![lugar]), datos)
                             })
                             .collect::<Vec<_>>()

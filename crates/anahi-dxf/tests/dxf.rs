@@ -22,8 +22,7 @@ fn ejemplo() -> Obra {
     anillo.push(anillo[0]);
     Obra {
         banquetas: Vec::new(),
-        camaras: Vec::new(),
-        tubos: Vec::new(),
+        redes: Vec::new(),
         ejes: Vec::new(),
         lotes: Vec::new(),
         bordes: Vec::new(),
@@ -320,6 +319,9 @@ fn cada_capa_a_su_uso() {
         ("SOLUM-HUECOS", Uso::Hueco),
         ("SOLUM-BREAKLINES", Uso::Breaklines),
         ("SOLUM-PUNTOS", Uso::Puntos),
+        ("SOLUM-AGUA-NUDOS", Uso::Ignorar),
+        ("SOLUM-CLOACAL-CAMARAS", Uso::Ignorar),
+        ("SOLUM-PLUVIAL", Uso::Ignorar),
         ("C-TOPO-CONTOUR", Uso::Curvas),
         ("Muebles", Uso::Ignorar),
     ] {

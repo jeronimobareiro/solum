@@ -261,6 +261,16 @@ fn escrita(e: f64) -> String {
     format!("1:{}", num(e, 0))
 }
 
+/// La línea de cada clase de red en los planos.
+pub(crate) fn de_red(c: anahi_redes::Clase) -> Clase {
+    match c {
+        anahi_redes::Clase::Cloacal => Clase::RedCloacal,
+        anahi_redes::Clase::Pluvial => Clase::RedPluvial,
+        anahi_redes::Clase::Agua => Clase::RedDeAgua,
+        anahi_redes::Clase::Incendio => Clase::RedDeIncendio,
+    }
+}
+
 impl Proyecto {
     /// El juego completo. Para el PDF, [`anahi_memoria::lamina::escribir`].
     pub fn laminas(&self, fecha: Fecha) -> Result<Laminas, String> {
@@ -370,7 +380,7 @@ impl Proyecto {
         for r in self.redes.iter() {
             for t in &r.tubos {
                 let mut puntas = [t.desde, t.hasta].map(|c| r.camaras[c].lugar).into_iter();
-                poner(h, Clase::Tubo, &mut puntas);
+                poner(h, de_red(r.clase), &mut puntas);
             }
         }
         for t in &self.trazados {
@@ -415,10 +425,10 @@ impl Proyecto {
                 }
             }
         }
-        for c in self.redes.iter().flat_map(|r| &r.camaras) {
+        for (r, c) in self.redes.iter().flat_map(|r| r.camaras.iter().map(move |c| (r, c))) {
             let en = v.papel(c.lugar);
             let l = h.texto([en[0], en[1] - 1.2], 0.5, c.nombre.clone());
-            (l.tam, l.halo, l.pluma) = (1.9, true, Pluma::De(Clase::Tubo));
+            (l.tam, l.halo, l.pluma) = (1.9, true, Pluma::De(de_red(r.clase)));
         }
         clases
     }

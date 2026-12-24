@@ -536,7 +536,8 @@ impl Ventana {
     /// La red elegida, su cámara o su tubo pueden dejar de existir.
     fn corregir_red(&mut self) {
         let Eleccion::Red(k) = self.eleccion else { return };
-        let k = k.min(self.p.redes.len().saturating_sub(1));
+        // Una de más es el panel para empezar otra.
+        let k = k.min(self.p.redes.len());
         self.eleccion = Eleccion::Red(k);
         let hay = |v: fn(&anahi_redes::Red) -> usize| self.p.redes.get(k).map_or(0, v);
         self.redes.elegido = match self.redes.elegido {
@@ -575,14 +576,15 @@ impl Ventana {
             }
         };
         let lugares: Vec<_> = z.marcas.iter().map(|(q, _)| *q).collect();
-        match self.p.trazar_red(&mut v[k], &lugares, self.redes.medida) {
+        let medida = *self.redes.medida(v[k].clase);
+        match self.p.trazar_red(&mut v[k], &lugares, medida) {
             Ok(tubos) => {
                 self.redes.nueva = None;
                 self.elegir_red(k, Elegido::Nada);
                 let primero = tubos.first().map_or(Elegido::Nada, |i| Elegido::Tubo(*i));
                 self.cambiar_redes(v, primero);
                 // Los ramales son varios: la herramienta queda lista para el próximo.
-                self.trazo = Some(Trazo::nuevo(Que::Red));
+                self.trazo = Some(self.trazo_de_red());
             }
             Err(e) => {
                 self.aviso = Some(("No se pudo trazar la red", e));
@@ -655,7 +657,21 @@ impl Ventana {
             Que::Punto | Que::Comienzo => self.ver.puntos = true,
             Que::Zona | Que::Suavizar | Que::Gota | Que::Cuenca => {}
         }
-        self.trazo = Some(Trazo::nuevo(que));
+        self.trazo = Some(match que {
+            Que::Red => self.trazo_de_red(),
+            _ => Trazo::nuevo(que),
+        });
+    }
+
+    fn trazo_de_red(&self) -> Trazo {
+        let red = match (self.eleccion, self.redes.nueva) {
+            (Eleccion::Red(k), None) => self.p.redes.get(k).map(|r| (Some(k), r.clase)),
+            (_, c) => c.map(|c| (None, c)),
+        };
+        Trazo {
+            presion: red.filter(|(_, c)| c.a_presion()).map(|(k, _)| k),
+            ..Trazo::nuevo(Que::Red)
+        }
     }
 
     /// Lleva al proyecto lo dibujado. Si no sirve, queda en pantalla para corregirlo.
@@ -1314,7 +1330,7 @@ impl Ventana {
                 }
             }
             entubar = fila(ui, t, "redes", "Trazar una red", "", false, None)
-                .on_hover_text("Cloacal o pluvial, por gravedad")
+                .on_hover_text("Cloacal, pluvial, de agua potable o de incendio")
                 .clicked();
             traer_redes = fila(ui, t, "abrir", "Traer de un LandXML…", "", false, None)
                 .on_hover_text(redes::TRAER)
@@ -1365,9 +1381,9 @@ impl Ventana {
             self.elegir_red(k, Elegido::Nada);
         }
         if entubar {
+            // El panel ofrece las cuatro clases.
             self.ir_a(REDES);
-            self.redes.nueva = Some(self.redes.nueva.unwrap_or_default());
-            self.empezar(Que::Red);
+            self.eleccion = Eleccion::Red(self.p.redes.len());
         }
         if traer_redes {
             self.traer_redes();
@@ -2153,10 +2169,13 @@ impl Ventana {
             "Llenado (%)",
             "Agua (m/s)",
         ];
-        let clic = tabla(ui, t, &columnas, r.tubos.len(), elegido, None, |i| {
+        // A presión el tubo va lleno: no hay llenado que mirar.
+        let presion = r.clase.a_presion();
+        let columnas = &columnas[..if presion { 7 } else { 9 }];
+        let clic = tabla(ui, t, columnas, r.tubos.len(), elegido, None, |i| {
             let (u, q) = (&r.tubos[i], &p.control_de_redes.revisiones[k].tramos[i]);
             let flujo = |f: fn(&anahi_redes::Flujo) -> String| q.flujo.as_ref().map_or_else(String::new, f);
-            vec![
+            let mut fila = vec![
                 redes::nombre_de_tubo(r, i),
                 u.medida.nombre(),
                 num(q.largo, 2),
@@ -2164,10 +2183,12 @@ impl Ventana {
                 num(u.cotas[0], 2),
                 num(u.cotas[1], 2),
                 (q.tapadas).map_or_else(String::new, |[a, b]| format!("{} a {}", num(a, 2), num(b, 2))),
-                flujo(|f| num(f.llenado * 100.0, 0)),
-                flujo(|f| num(f.velocidad, 2)),
-                redes::mayuscula(&redes::faltas(p, k, i).join("; ")),
-            ]
+            ];
+            if !presion {
+                fila.extend([flujo(|f| num(f.llenado * 100.0, 0)), flujo(|f| num(f.velocidad, 2))]);
+            }
+            fila.push(redes::mayuscula(&redes::faltas(p, k, i).join("; ")));
+            fila
         });
         if let Some(i) = clic {
             self.elegir_red(k, Elegido::Tubo(i));

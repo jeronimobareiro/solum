@@ -98,6 +98,27 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, p: &Proyecto, k: usize, perfil: &Perfil, e
         let Some(fondo) = red.fondo(*c) else { continue };
         let arriba = tapa(*c).unwrap_or(fondo + 1.0);
         let ancho = ((1.2 * ex) as f32).clamp(6.0, 26.0);
+        if red.clase.a_presion() {
+            let suya = elegido == Elegido::Camara(*c);
+            let color = if suya { t.acento } else { color };
+            if let Some(z) = red.eje(*c) {
+                d.circle(
+                    en(*s, z),
+                    4.5,
+                    t.panel,
+                    Stroke::new(if suya { 2.4 } else { 1.6 }, color),
+                );
+            }
+            let nombre = &red.camaras[*c].nombre;
+            g.text(
+                pos2(x(*s), area.top() - 8.0),
+                Align2::CENTER_CENTER,
+                nombre,
+                semi(11.0),
+                color,
+            );
+            continue;
+        }
         let caja = Rect::from_x_y_ranges(x(*s) - ancho / 2.0..=x(*s) + ancho / 2.0, y(arriba)..=y(fondo));
         let suya = elegido == Elegido::Camara(*c);
         let borde = if suya {
@@ -166,7 +187,10 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, p: &Proyecto, k: usize, perfil: &Perfil, e
         }
     };
     por_camara(banda("Distancia"), &|n, _| Some((num(perfil.camaras[n], 2), t.texto_2)));
-    por_camara(banda("Tapa"), &|_, c| tapa(c).map(|z| (num(z, 2), t.texto)));
+    por_camara(
+        banda(if red.clase.a_presion() { "Terreno" } else { "Tapa" }),
+        &|_, c| tapa(c).map(|z| (num(z, 2), t.texto)),
+    );
     por_camara(banda("Fondo"), &|_, c| {
         red.fondo(c).map(|z| (num(z, 2), t.acento_texto))
     });

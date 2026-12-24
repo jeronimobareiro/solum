@@ -36,6 +36,8 @@ pub struct Resumen {
     pub tubos: Vec<Tubo>,
     /// Metros de cada medida.
     pub materiales: Vec<(String, f64)>,
+    /// Cuántos hay de cada accesorio, si es a presión.
+    pub accesorios: Vec<(String, usize)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -48,6 +50,8 @@ pub struct Camara {
     pub profundidad: Option<f64>,
     /// Litros por segundo que entran ahí.
     pub caudal: f64,
+    /// Lo que lleva el nudo, si es a presión.
+    pub piezas: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -112,6 +116,8 @@ pub fn nombre_de_clase(c: Clase) -> &'static str {
     match c {
         Clase::Cloacal => "Cloacal",
         Clase::Pluvial => "Pluvial",
+        Clase::Agua => "Agua potable",
+        Clase::Incendio => "Incendio",
     }
 }
 
@@ -134,6 +140,10 @@ pub fn escribir(f: &Falta) -> String {
         Falta::MuyLleno(v) => format!("muy lleno, {} % del diámetro", num(v * 100.0, 0)),
         Falta::MuyLento(v) => format!("agua lenta, {} m/s", m(*v)),
         Falta::MuyRapido(v) => format!("agua rápida, {} m/s", m(*v)),
+        Falta::SinCodo(v) => format!("no hay codo para un giro de {}°", num(*v, 1)),
+        Falta::SinTe => "la unión no es una te ni una cruz a 90°".to_owned(),
+        Falta::MuchosTubos(n) => format!("se juntan {n} tubos en un nudo"),
+        Falta::NoCoincide(v) => format!("su eje llega al nudo a {} m del de los otros", num(*v, 3)),
         Falta::SinTerreno => "no hay terreno encima de todo el tubo".to_owned(),
     }
 }
@@ -196,7 +206,8 @@ pub(crate) fn describir(a: &[Red], b: &[Red]) -> String {
         format!("Cambiar los límites de {n}")
     } else if a.camaras != b.camaras {
         let c = a.camaras.iter().zip(&b.camaras).find(|(a, b)| a != b);
-        format!("Cambiar la cámara {} de {n}", c.map_or("", |(_, c)| &c.nombre))
+        let que = if b.clase.a_presion() { "el nudo" } else { "la cámara" };
+        format!("Cambiar {que} {} de {n}", c.map_or("", |(_, c)| &c.nombre))
     } else {
         format!("Cambiar tubos de {n}")
     }
@@ -293,7 +304,8 @@ impl Proyecto {
 
     /// Red nueva, sin tubos. No entra en el proyecto hasta que se la traza.
     pub fn red_nueva(&self, clase: Clase) -> Red {
-        let base = format!("Red {}", nombre_de_clase(clase).to_lowercase());
+        let de = if clase.a_presion() { "de " } else { "" };
+        let base = format!("Red {de}{}", nombre_de_clase(clase).to_lowercase());
         let libre = |n: &String| self.redes.iter().all(|r| r.nombre != *n);
         let nombre = std::iter::once(base.clone())
             .chain((2..).map(|k| format!("{base} {k}")))
@@ -312,11 +324,11 @@ impl Proyecto {
         self.con_terminado(|z| red.proponer(&todos, z))
     }
 
-    /// Las redes por gravedad de un LandXML, a continuación de las que hay.
+    /// Las redes de un LandXML, a continuación de las que hay.
     pub fn traer_redes(&self, texto: &str) -> Result<(Vec<Red>, Vec<String>), String> {
         let (leidas, mut avisos) = landxml_redes::leer(texto)?;
         if leidas.is_empty() {
-            avisos.push("El archivo no trae redes por gravedad.".to_owned());
+            avisos.push("El archivo no trae redes de tuberías.".to_owned());
             return Err(avisos.join("\n"));
         }
         let mut redes = Vec::clone(&self.redes);
@@ -346,6 +358,14 @@ impl Proyecto {
                 None => materiales.push((t.medida, r.largo(i))),
             }
         }
+        let mut accesorios: Vec<(String, usize)> = Vec::new();
+        for a in v.piezas.iter().flatten() {
+            match accesorios.iter_mut().find(|(n, _)| n == a) {
+                Some((_, k)) => *k += 1,
+                None => accesorios.push((a.clone(), 1)),
+            }
+        }
+        accesorios.sort();
         materiales.sort_by(|a, b| a.0.interior.total_cmp(&b.0.interior));
         Resumen {
             nombre: r.nombre.clone(),
@@ -363,6 +383,7 @@ impl Proyecto {
                         fondo,
                         profundidad,
                         caudal: c.caudal,
+                        piezas: v.piezas[i].clone(),
                     }
                 })
                 .collect(),
@@ -388,6 +409,7 @@ impl Proyecto {
                 })
                 .collect(),
             materiales: materiales.into_iter().map(|(m, l)| (m.nombre(), l)).collect(),
+            accesorios,
         }
     }
 
@@ -571,11 +593,51 @@ mod pruebas {
         }
         assert_eq!(p.csv_redes().lines().count(), 5);
         let dxf = String::from_utf8_lossy(&p.dxf().unwrap()).into_owned();
-        assert!(dxf.contains("SOLUM-REDES-CAMARAS") && dxf.contains("PVC 160"));
+        assert!(dxf.contains("SOLUM-CLOACAL-CAMARAS") && dxf.contains("PVC 160"));
         let capas: Vec<String> = p.capas_gis().into_iter().map(|c| c.nombre).collect();
         assert!(capas.contains(&"Tubos".to_owned()) && capas.contains(&"Cámaras".to_owned()));
         let m = p.memoria(crate::fecha::local());
         assert!(m.capitulos.iter().any(|c| c.titulo == "Redes" && c.bloques.len() == 6));
+    }
+
+    /// Una de agua junto a la cloaca: con sus piezas, y por todos los formatos.
+    #[test]
+    fn una_red_a_presion() {
+        let mut p = obra();
+        let mut a = p.red_nueva(Clase::Agua);
+        assert_eq!(a.nombre, "Red de agua potable");
+        let medidas = Material::Pead.medidas();
+        p.trazar_red(&mut a, &[[230.0, 175.0], [130.0, 175.0], [130.0, 130.0]], medidas[3])
+            .unwrap();
+        p.trazar_red(&mut a, &[[180.0, 175.0], [180.0, 160.0]], medidas[0])
+            .unwrap();
+        a.camaras[0].accesorio = Some(anahi_redes::Accesorio::Valvula);
+        let mut v = Vec::clone(&p.redes);
+        v.push(a);
+        p.poner_redes(v).unwrap();
+        let r = p.resumen_de_red(2);
+        let cuenta: Vec<String> = r.accesorios.iter().map(|(n, k)| format!("{k} {n}")).collect();
+        assert_eq!(
+            cuenta,
+            [
+                "1 Codo 90° PEAD PN 10 110",
+                "1 Tapón PEAD PN 10 110",
+                "1 Tapón PEAD PN 10 63",
+                "1 Te PEAD PN 10 110 × 63",
+                "1 Válvula PEAD PN 10 110"
+            ]
+        );
+        let q = Proyecto::desde(slm::leer(&slm::escribir(&p.documento()).unwrap()).unwrap(), "x").unwrap();
+        assert_eq!((&q.redes, &q.control_de_redes), (&p.redes, &p.control_de_redes));
+        let (redes, avisos) = Proyecto::ejemplo()
+            .unwrap()
+            .traer_redes(&p.landxml(["2026-12-24", "10:00:00"]))
+            .unwrap();
+        assert!(avisos.is_empty(), "{avisos:?}");
+        assert_eq!((redes[2].clase, &redes[2].tubos), (Clase::Agua, &p.redes[2].tubos));
+        let m = p.memoria(crate::fecha::local());
+        let c = m.capitulos.iter().find(|c| c.titulo == "Redes").unwrap();
+        assert_eq!(c.bloques.len(), 9);
     }
 
     #[test]

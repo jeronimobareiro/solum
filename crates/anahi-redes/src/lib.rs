@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Redes de tuberías por gravedad, cloacales o pluviales.
+//! Redes de tuberías: cloacales y pluviales por gravedad, de agua potable y de incendio a presión.
 //!
-//! Las cotas de un tubo son las de su fondo por adentro. El agua va siempre de `desde` a `hasta`.
+//! Las cotas de un tubo son las de su fondo por adentro. Por gravedad, el agua va siempre de `desde` a `hasta`. A
+//! presión, los tubos de un nudo se juntan por su eje y pueden formar mallas.
 
 mod choques;
 mod hidraulica;
+mod piezas;
 mod proponer;
 mod revisar;
 
 pub use choques::{Choque, Conducto, choques};
 pub use hidraulica::{Flujo, flujo};
+pub use piezas::{Accesorio, CODOS};
 pub use revisar::{Falta, Revision, Tramo};
 
 use serde::{Deserialize, Serialize};
@@ -25,8 +28,20 @@ pub enum Clase {
     #[default]
     Cloacal,
     Pluvial,
+    /// Agua potable.
+    Agua,
+    Incendio,
 }
 
+impl Clase {
+    pub const TODAS: [Self; 4] = [Self::Cloacal, Self::Pluvial, Self::Agua, Self::Incendio];
+
+    pub fn a_presion(self) -> bool {
+        matches!(self, Self::Agua | Self::Incendio)
+    }
+}
+
+/// Una cámara, o un nudo si la red es a presión.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Camara {
     pub nombre: String,
@@ -36,6 +51,9 @@ pub struct Camara {
     pub tapa: Option<f64>,
     /// Lo que entra a la red en esta cámara, en litros por segundo.
     pub caudal: f64,
+    /// Solo a presión.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accesorio: Option<Accesorio>,
 }
 
 /// Un tubo del catálogo. Medidas en metros.
@@ -53,15 +71,28 @@ pub struct Medida {
 pub enum Material {
     Pvc,
     Hormigon,
+    PvcPresion,
+    Pead,
+    Fundicion,
 }
 
 impl Material {
-    pub const TODOS: [Self; 2] = [Self::Pvc, Self::Hormigon];
+    /// Los que se usan en esa clase de red.
+    pub fn de(clase: Clase) -> &'static [Self] {
+        if clase.a_presion() {
+            &[Self::PvcPresion, Self::Pead, Self::Fundicion]
+        } else {
+            &[Self::Pvc, Self::Hormigon]
+        }
+    }
 
     pub fn nombre(self) -> &'static str {
         match self {
             Self::Pvc => "PVC",
             Self::Hormigon => "Hormigón",
+            Self::PvcPresion => "PVC PN 10",
+            Self::Pead => "PEAD PN 10",
+            Self::Fundicion => "Hierro dúctil",
         }
     }
 
@@ -91,6 +122,43 @@ impl Material {
             Self::Hormigon => [300, 400, 500, 600, 800, 1000, 1200, 1500]
                 .map(|d| medida(d, f64::from(d), (f64::from(d) / 12.0 + 25.4).round()))
                 .to_vec(),
+            // Los dos se nombran por el de afuera: SDR 21 el PVC, SDR 17 y PE 100 el PEAD.
+            Self::PvcPresion => [
+                (50, 2.4),
+                (63, 3.0),
+                (75, 3.6),
+                (90, 4.3),
+                (110, 5.3),
+                (160, 7.7),
+                (200, 9.6),
+                (250, 11.9),
+                (315, 15.0),
+            ]
+            .map(|(d, e)| medida(d, f64::from(d) - 2.0 * e, e))
+            .to_vec(),
+            Self::Pead => [
+                (63, 3.8),
+                (75, 4.5),
+                (90, 5.4),
+                (110, 6.6),
+                (160, 9.5),
+                (200, 11.9),
+                (250, 14.8),
+                (315, 18.7),
+            ]
+            .map(|(d, e)| medida(d, f64::from(d) - 2.0 * e, e))
+            .to_vec(),
+            // Diámetro de afuera y pared de la clase K9.
+            Self::Fundicion => [
+                (80, 98.0, 6.0),
+                (100, 118.0, 6.0),
+                (150, 170.0, 6.0),
+                (200, 222.0, 6.3),
+                (250, 274.0, 6.8),
+                (300, 326.0, 7.2),
+            ]
+            .map(|(d, afuera, e)| medida(d, afuera - 2.0 * e, e))
+            .to_vec(),
         }
     }
 }
@@ -136,6 +204,13 @@ pub struct Criterios {
     pub sobreancho: f64,
     /// Entre un tubo y otro de cualquier red.
     pub separacion: f64,
+    /// Lo que puede desviarse una unión o un accesorio a presión, en grados.
+    #[serde(default = "juego")]
+    pub juego: f64,
+}
+
+fn juego() -> f64 {
+    2.0
 }
 
 impl Criterios {
@@ -153,9 +228,15 @@ impl Criterios {
             rugosidad: 0.013,
             sobreancho: 0.25,
             separacion: 0.2,
+            juego: juego(),
         };
         match clase {
             Clase::Cloacal => cloacal,
+            Clase::Agua | Clase::Incendio => Self {
+                tapada_minima: 0.8,
+                tapada_maxima: 2.0,
+                ..cloacal
+            },
             Clase::Pluvial => Self {
                 pendiente_minima: 0.003,
                 tapada_minima: 0.8,
@@ -301,19 +382,25 @@ impl Red {
             c.rugosidad,
             c.sobreancho,
             c.separacion,
+            c.juego,
         ];
         if !finito(&limites) || limites.iter().any(|v| *v < 0.0) || c.rugosidad < 1e-3 {
             return Err("Un límite de la red no sirve.".to_owned());
         }
+        if self.clase.a_presion() {
+            // Las mallas valen.
+            return Ok(());
+        }
         self.orden().map(|_| ())
     }
 
-    /// El número que sigue: «C12».
+    /// El número que sigue: «C12», o «N12» si es un nudo.
     fn siguiente(&self) -> String {
+        let letra = if self.clase.a_presion() { 'N' } else { 'C' };
         let mayor = (self.camaras.iter())
-            .filter_map(|c| c.nombre.strip_prefix('C')?.parse::<usize>().ok())
+            .filter_map(|c| c.nombre.strip_prefix(letra)?.parse::<usize>().ok())
             .max();
-        format!("C{}", mayor.unwrap_or(0).saturating_add(1))
+        format!("{letra}{}", mayor.unwrap_or(0).saturating_add(1))
     }
 
     /// Una cámara en ese lugar: la que ya está ahí, o una nueva. Si cae sobre un tubo, lo parte.
@@ -336,6 +423,7 @@ impl Red {
             lugar,
             tapa: None,
             caudal: 0.0,
+            accesorio: None,
         });
         if let Some((i, k)) = sobre {
             let mut segundo = self.tubos[i].clone();
@@ -372,6 +460,15 @@ impl Red {
             return Err("Hacen falta dos lugares distintos.".to_owned());
         }
         r.sana()?;
+        if self.clase.a_presion() {
+            for n in 0..r.camaras.len() {
+                // Lo que ya estaba mal no impide seguir; lo nuevo tiene que poder armarse.
+                let tocado = paso.contains(&n);
+                if let Some(f) = r.piezas(n).err().filter(|_| tocado) {
+                    return Err(format!("En {} {}", r.camaras[n].nombre, f.motivo()));
+                }
+            }
+        }
         let nuevos: Vec<usize> = (antes..r.tubos.len()).collect();
         r.proponer(&nuevos, terreno)?;
         *self = r;
@@ -446,7 +543,10 @@ impl Red {
         let mut v = vec![tubo];
         let mut hasta = self.tubos[tubo].hasta;
         while v.len() <= self.tubos.len() {
-            let Some(i) = self.salen(hasta).next() else { break };
+            // En una malla, hasta que vuelve.
+            let Some(i) = self.salen(hasta).find(|i| !v.contains(i)) else {
+                break;
+            };
             v.push(i);
             hasta = self.tubos[i].hasta;
         }

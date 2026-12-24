@@ -204,7 +204,7 @@ fn resumen(r: &Resultados) -> String {
     if !r.redes.is_empty() {
         s += &format!(
             "\n{:<20}{:>12}{:>12}{:>12}{:>14}\n",
-            "Red", "Tubos", "Cámaras", "Largo m", "Zanja m³"
+            "Red", "Tubos", "Uniones", "Largo m", "Zanja m³"
         );
         for q in &r.redes {
             s += &format!(

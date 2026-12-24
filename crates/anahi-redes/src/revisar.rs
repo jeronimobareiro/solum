@@ -27,6 +27,33 @@ pub enum Falta {
     MuyRapido(f64),
     /// No hay terreno sobre todo el tubo, y la tapada no se controló entera.
     SinTerreno,
+    /// Giro en un nudo a presión para el que no hay codo, en grados.
+    SinCodo(f64),
+    /// Tres o cuatro tubos que no se juntan como una te o una cruz.
+    SinTe,
+    MuchosTubos(usize),
+    /// El eje llega a un nudo a otra altura que los demás: metros de diferencia.
+    NoCoincide(f64),
+}
+
+impl Falta {
+    /// Por qué no se puede armar un nudo a presión.
+    pub(crate) fn motivo(&self) -> String {
+        match self {
+            Self::SinCodo(v) => {
+                let hay = crate::piezas::CODOS.map(crate::piezas::grados).join("°, ");
+                format!(
+                    "el giro es de {}° y no hay codo para eso. Los hay de {hay}°.",
+                    v.round()
+                )
+            }
+            Self::SinTe => {
+                "los tubos no se juntan como una te ni una cruz: el que se deriva tiene que salir a 90°.".to_owned()
+            }
+            Self::MuchosTubos(n) => format!("se juntan {n} tubos y no hay pieza para más de cuatro."),
+            _ => "no hay con qué armarlo.".to_owned(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -49,22 +76,46 @@ pub struct Revision {
     pub tramos: Vec<Tramo>,
     /// Profundidad de cada cámara, de la tapa al fondo.
     pub profundidades: Vec<Option<f64>>,
+    /// Lo que lleva cada nudo a presión.
+    pub piezas: Vec<Vec<String>>,
 }
 
 impl Red {
     pub fn revisar(&self, terreno: Terreno) -> Revision {
         let caudales = self.caudales().unwrap_or_else(|_| vec![0.0; self.tubos.len()]);
         let c = &self.criterios;
+        let presion = self.clase.a_presion();
+        // Lo de un nudo se anota en uno solo de sus tubos: el último que se le unió.
+        let mut de_nudos: Vec<Vec<Falta>> = vec![Vec::new(); self.tubos.len()];
+        let mut piezas = vec![Vec::new(); self.camaras.len()];
+        for (n, suyas) in piezas.iter_mut().enumerate().filter(|_| presion) {
+            match self.piezas(n) {
+                Ok(v) => *suyas = v,
+                Err(f) => {
+                    if let Some(i) = self.llegan(n).chain(self.salen(n)).max() {
+                        de_nudos[i].push(f);
+                    }
+                }
+            }
+        }
         let tramos = (self.tubos.iter().enumerate())
             .map(|(i, t)| {
                 let (largo, pendiente, m) = (self.largo(i), self.pendiente(i), t.medida);
                 let mut faltas = Vec::new();
-                if pendiente < c.pendiente_minima - 1e-6 {
+                if presion {
+                    faltas.append(&mut de_nudos[i]);
+                    for (n, z) in [(t.desde, t.cotas[0]), (t.hasta, t.cotas[1])] {
+                        let d = (z + m.interior / 2.0 - self.eje(n).unwrap_or(z)).abs();
+                        if d > IGUAL {
+                            faltas.push(Falta::NoCoincide(d));
+                        }
+                    }
+                } else if pendiente < c.pendiente_minima - 1e-6 {
                     faltas.push(Falta::PocaPendiente(pendiente));
                 } else if pendiente > c.pendiente_maxima + 1e-6 {
                     faltas.push(Falta::MuchaPendiente(pendiente));
                 }
-                if largo > c.entre_camaras + 1e-3 {
+                if !presion && largo > c.entre_camaras + 1e-3 {
                     faltas.push(Falta::MuyLargo(largo));
                 }
                 let encima = perfil(self, i, terreno);
@@ -89,7 +140,7 @@ impl Red {
                 if !completo {
                     faltas.push(Falta::SinTerreno);
                 }
-                let sale = self.salen(t.hasta).map(|k| &self.tubos[k]);
+                let sale = self.salen(t.hasta).filter(|_| !presion).map(|k| &self.tubos[k]);
                 if let Some(s) = sale.min_by(|a, b| a.cotas[0].total_cmp(&b.cotas[0])) {
                     let caida = t.cotas[1] - s.cotas[0];
                     if caida > c.caida_maxima + IGUAL {
@@ -98,11 +149,15 @@ impl Red {
                         faltas.push(Falta::LlegaBajo(-caida));
                     }
                 }
-                let mayor = (self.llegan(t.desde).map(|k| self.tubos[k].medida.interior)).fold(0.0, f64::max);
+                let mayor = (self
+                    .llegan(t.desde)
+                    .filter(|_| !presion)
+                    .map(|k| self.tubos[k].medida.interior))
+                .fold(0.0, f64::max);
                 if mayor > m.interior + 1e-6 {
                     faltas.push(Falta::MasChico(mayor - m.interior));
                 }
-                let q = Some(caudales[i]).filter(|q| *q > 0.0);
+                let q = Some(caudales[i]).filter(|q| *q > 0.0 && !presion);
                 let flujo = q.and_then(|q| flujo(q, m.interior, pendiente, c.rugosidad));
                 if let Some(f) = flujo {
                     if f.llenado > c.llenado + 1e-6 {
@@ -134,6 +189,10 @@ impl Red {
         let profundidades = (0..self.camaras.len())
             .map(|k| Some(self.tapa(k, terreno)? - self.fondo(k)?))
             .collect();
-        Revision { tramos, profundidades }
+        Revision {
+            tramos,
+            profundidades,
+            piezas,
+        }
     }
 }

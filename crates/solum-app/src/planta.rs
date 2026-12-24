@@ -675,6 +675,9 @@ fn dibujar(
     let puntero = resp.hover_pos().map(|m| {
         let (q, punto) = iman(p, cam, r, ver, m);
         let suelto = z.que == Que::Red && punto.is_none() && q == cam.a_mundo(r, m);
+        if suelto && let Some(red) = z.presion {
+            return (m, (acomodar(p, red, &z.marcas, q, 8.0 / cam.escala), None));
+        }
         let sobre = tubo(m).filter(|_| suelto && ver.redes);
         (m, sobre.map_or((q, punto), |(q, _)| (q, None)))
     });
@@ -733,6 +736,18 @@ fn dibujar(
         g.circle(*q, 3.5, t.panel, Stroke::new(1.5, t.acento));
     }
     listo && z.completo()
+}
+
+/// Lleva el lugar señalado a un rumbo para el que hay codo o te, y justo a un tubo de la red si pasa cerca.
+fn acomodar(p: &Proyecto, red: Option<usize>, marcas: &[Marca], q: [f64; 2], cerca: f64) -> [f64; 2] {
+    let nueva = anahi_redes::Red::nueva(String::new(), anahi_redes::Clase::Agua);
+    let red = red.and_then(|k| p.redes.get(k)).unwrap_or(&nueva);
+    let Some((desde, _)) = marcas.last() else {
+        return red.sobre_tubo(q).filter(|(_, d)| *d < cerca).map_or(q, |(q, _)| q);
+    };
+    let antes = marcas.iter().rev().nth(1).map(|(q, _)| *q);
+    let q = red.enderezar(antes, *desde, q);
+    red.hasta_un_tubo(*desde, q, cerca).unwrap_or(q)
 }
 
 /// Rayas cortas a un lado de una línea, en pantalla.

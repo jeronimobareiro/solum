@@ -35,6 +35,13 @@ pub(crate) fn escribir(s: &mut String, redes: &[Red], tapas: &[Vec<Option<f64>>]
         let clase = match r.clase {
             Clase::Cloacal => "sanitary",
             Clase::Pluvial => "storm",
+            // El formato no distingue la de incendio: lo dice la descripción.
+            Clase::Agua | Clase::Incendio => "water",
+        };
+        let nota = if r.clase == Clase::Incendio {
+            " desc=\"Incendio\""
+        } else {
+            ""
         };
         let mut suyos = HashSet::new();
         let camaras: Vec<String> = r.camaras.iter().map(|c| unico(&mut suyos, &c.nombre)).collect();
@@ -44,7 +51,7 @@ pub(crate) fn escribir(s: &mut String, redes: &[Red], tapas: &[Vec<Option<f64>>]
         // Escribir en un String no falla.
         let _ = writeln!(
             s,
-            "<PipeNetwork name=\"{}\" pipeNetType=\"{clase}\">\n<Structs>",
+            "<PipeNetwork name=\"{}\" pipeNetType=\"{clase}\"{nota}>\n<Structs>",
             escape(unico(&mut nombres, &r.nombre))
         );
         for (i, c) in r.camaras.iter().enumerate() {
@@ -102,7 +109,7 @@ type TuboLeido = (String, [String; 2], Option<f64>, f64, String);
 #[derive(Default)]
 struct Cruda {
     nombre: String,
-    pluvial: bool,
+    clase: Clase,
     /// Nombre, lugar y tapa.
     camaras: Vec<(String, Option<[f64; 2]>, Option<f64>)>,
     /// Cota de un tubo en una cámara, por el nombre del tubo y el de la cámara.
@@ -115,12 +122,15 @@ fn numero(e: &BytesStart, nombre: &str) -> Option<f64> {
 }
 
 /// Un tubo del catálogo con ese interior, o uno a medida.
-fn medida(interior: f64, espesor: f64, material: &str) -> Medida {
+fn medida(clase: Clase, interior: f64, espesor: f64, material: &str) -> Medida {
     let m = material.to_lowercase();
-    let material = if ["concret", "hormig", "rcp"].iter().any(|n| m.contains(n)) {
-        Material::Hormigon
-    } else {
-        Material::Pvc
+    let dice = |v: &[&str]| v.iter().any(|n| m.contains(n));
+    let material = match (clase.a_presion(), dice(&["concret", "hormig", "rcp"])) {
+        (false, true) => Material::Hormigon,
+        (false, false) => Material::Pvc,
+        _ if dice(&["pead", "hdpe", "poliet", "polyeth"]) => Material::Pead,
+        _ if dice(&["ductil", "dúctil", "iron", "hierro", "fundici"]) => Material::Fundicion,
+        _ => Material::PvcPresion,
     };
     let catalogo = material.medidas().into_iter();
     let igual =
@@ -135,7 +145,7 @@ fn medida(interior: f64, espesor: f64, material: &str) -> Medida {
     })
 }
 
-/// Las redes por gravedad del archivo, en metros, y qué quedó afuera.
+/// Las redes del archivo, en metros, y qué quedó afuera.
 pub fn leer(texto: &str) -> Result<(Vec<Red>, Vec<String>), String> {
     let mut xml = Reader::from_str(texto);
     let (mut k, mut kd) = (1.0, 0.001);
@@ -165,18 +175,18 @@ pub fn leer(texto: &str) -> Result<(Vec<Red>, Vec<String>), String> {
                     "PipeNetwork" => {
                         let clase = atributo(&e, "pipeNetType").unwrap_or_default().to_lowercase();
                         let nombre = atributo(&e, "name").unwrap_or_default();
-                        en_red = clase != "water";
-                        if en_red {
-                            crudas.push(Cruda {
-                                nombre,
-                                pluvial: clase == "storm",
-                                ..Cruda::default()
-                            });
-                        } else {
-                            avisos.push(format!(
-                                "La red «{nombre}» es de agua a presión, y Solum todavía no la lee."
-                            ));
-                        }
+                        let nota = atributo(&e, "desc").unwrap_or_default().to_lowercase();
+                        en_red = true;
+                        crudas.push(Cruda {
+                            nombre,
+                            clase: match clase.as_str() {
+                                "storm" => Clase::Pluvial,
+                                "water" if nota.contains("incendio") || nota.contains("fire") => Clase::Incendio,
+                                "water" => Clase::Agua,
+                                _ => Clase::Cloacal,
+                            },
+                            ..Cruda::default()
+                        });
                     }
                     _ if !en_red => {}
                     otro => {
@@ -241,8 +251,8 @@ impl Cruda {
     }
 
     fn armar(self, k: f64, kd: f64, avisos: &mut Vec<String>) -> Result<Red, String> {
-        let clase = if self.pluvial { Clase::Pluvial } else { Clase::Cloacal };
-        let mut r = Red::nueva(self.nombre, clase);
+        let presion = self.clase.a_presion();
+        let mut r = Red::nueva(self.nombre, self.clase);
         for (nombre, lugar, tapa) in self.camaras {
             let lugar = lugar.ok_or_else(|| format!("La cámara {nombre} no dice dónde está."))?;
             r.camaras.push(Camara {
@@ -250,6 +260,7 @@ impl Cruda {
                 lugar: lugar.map(|v| v * k),
                 tapa: tapa.map(|z| z * k),
                 caudal: 0.0,
+                accesorio: None,
             });
         }
         for (nombre, puntas, diametro, espesor, material) in self.tubos {
@@ -268,11 +279,11 @@ impl Cruda {
             let mut t = Tubo {
                 desde,
                 hasta,
-                medida: medida(d * kd, espesor * kd, &material),
+                medida: medida(self.clase, d * kd, espesor * kd, &material),
                 cotas: [z0, z1],
             };
             // El sentido lo da la bajada: el comienzo del archivo puede ser cualquiera.
-            if z0 < z1 {
+            if z0 < z1 && !presion {
                 (t.desde, t.hasta) = (hasta, desde);
                 t.cotas.reverse();
             }

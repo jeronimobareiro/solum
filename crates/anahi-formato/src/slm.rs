@@ -30,7 +30,7 @@ const PROPIOS: [(&str, u32); 8] = [
     ("comparacion", 5),
     ("ejes", 1),
     ("lotes", 1),
-    ("redes", 1),
+    ("redes", 2),
 ];
 /// Tope de lo que se descomprime: un archivo hostil de pocos KB puede declarar terabytes.
 const TOPE: u64 = 1 << 30;
@@ -947,7 +947,9 @@ pub fn escribir(d: &Documento) -> Result<Vec<u8>, String> {
         modulos.insert("lotes".to_owned(), modulo(1, &["lotes.json"])?);
     }
     if !d.redes.redes.is_empty() {
-        modulos.insert("redes".to_owned(), modulo(1, &["redes.json"])?);
+        // La 2 trae redes a presión, que la versión anterior de Solum no conoce.
+        let version = 1 + u32::from(d.redes.redes.iter().any(|r| r.clase.a_presion()));
+        modulos.insert("redes".to_owned(), modulo(version, &["redes.json"])?);
     }
     let manifiesto = Manifiesto {
         formato: FORMATO.to_owned(),

@@ -37,6 +37,8 @@ pub type Marca = ([f64; 2], Option<usize>);
 pub struct Trazo {
     pub que: Que,
     pub marcas: Vec<Marca>,
+    /// Lo trazado es de una red a presión: solo dobla donde hay codo. Con la red a la que se suma, si ya está.
+    pub presion: Option<Option<usize>>,
 }
 
 impl Trazo {
@@ -44,6 +46,7 @@ impl Trazo {
         Self {
             que,
             marcas: Vec::new(),
+            presion: None,
         }
     }
 
@@ -81,6 +84,7 @@ impl Trazo {
             Que::Lote => "Marcá los vértices del terreno",
             Que::Comienzo => "Tocá dónde empieza el primer lado",
             Que::Division => "Marcá dos lugares: el lote se corta por esa recta",
+            Que::Red if self.presion.is_some() => "Marcá cada giro y cada extremo: el trazo se acomoda a los codos",
             Que::Red => "Marcá las cámaras en el sentido del agua",
             Que::Zona => "Marcá la zona de los puntos que buscás",
             Que::Suavizar => "Marcá la zona que querés suavizar",

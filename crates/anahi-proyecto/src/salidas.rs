@@ -8,6 +8,7 @@ use anahi_dxf::{Coordenada, obra};
 use anahi_formato::landxml;
 use anahi_formato::slm::{self, Clase, Origen, Tipo};
 use anahi_geom::{Punto, Volumen};
+use anahi_redes::Clase as De;
 use serde::Serialize;
 
 use crate::Proyecto;
@@ -568,36 +569,49 @@ impl Proyecto {
                     }
                 })
                 .collect(),
-            tubos: (self.redes.iter())
-                .flat_map(|r| {
-                    r.tubos.iter().enumerate().map(move |(i, t)| obra::Tubo {
-                        puntas: [(t.desde, t.cotas[0]), (t.hasta, t.cotas[1])].map(|(c, z)| {
-                            let [x, y] = r.camaras[c].lugar;
-                            en(x, y, z)
-                        }),
-                        texto: format!(
-                            "{} L={} i={} %",
-                            t.medida.nombre(),
-                            num(r.largo(i), 2),
-                            num(r.pendiente(i) * 100.0, 2)
-                        ),
-                    })
-                })
-                .collect(),
-            camaras: (0..self.redes.len())
-                .flat_map(|k| self.resumen_de_red(k).camaras)
-                .map(|c| {
-                    let fondo = c.fondo.unwrap_or(0.0);
-                    let mut v = vec![c.nombre];
-                    v.extend(c.tapa.map(|z| format!("Tapa {}", num(z, 2))));
-                    v.push(format!("Fondo {}", num(fondo, 2)));
-                    (Coordenada::nueva(c.norte, c.este, fondo), v)
-                })
-                .collect(),
+            redes: (0..self.redes.len()).map(|k| self.red_en_plano(k)).collect(),
             altura_texto: self.altura_de_texto(),
         }
         .dibujo()?
         .a_dxf()
+    }
+
+    fn red_en_plano(&self, k: usize) -> obra::Red {
+        let r = &self.redes[k];
+        let presion = r.clase.a_presion();
+
+        obra::Red {
+            servicio: match r.clase {
+                De::Cloacal => obra::Servicio::Cloacal,
+                De::Pluvial => obra::Servicio::Pluvial,
+                De::Agua => obra::Servicio::Agua,
+                De::Incendio => obra::Servicio::Incendio,
+            },
+            tubos: (r.tubos.iter().enumerate())
+                .map(|(i, t)| {
+                    let mut texto = format!("{} L={}", t.medida.nombre(), num(r.largo(i), 2));
+                    if !presion {
+                        texto += &format!(" i={} %", num(r.pendiente(i) * 100.0, 2));
+                    }
+                    let puntas = [(t.desde, t.cotas[0]), (t.hasta, t.cotas[1])].map(|(c, z)| {
+                        let [x, y] = r.camaras[c].lugar;
+                        Coordenada::nueva(self.origen[1] + y, self.origen[0] + x, z)
+                    });
+                    obra::Tubo { puntas, texto }
+                })
+                .collect(),
+            uniones: (self.resumen_de_red(k).camaras.into_iter())
+                .map(|c| {
+                    let fondo = c.fondo.unwrap_or(0.0);
+                    let tapa = if presion { "Terreno" } else { "Tapa" };
+                    let mut v = vec![c.nombre];
+                    v.extend(c.tapa.map(|z| format!("{tapa} {}", num(z, 2))));
+                    v.push(format!("Fondo {}", num(fondo, 2)));
+                    v.extend(c.piezas);
+                    (Coordenada::nueva(c.norte, c.este, fondo), v)
+                })
+                .collect(),
+        }
     }
 
     /// Un tercio de la separación típica entre puntos: así los nombres no se pisan.

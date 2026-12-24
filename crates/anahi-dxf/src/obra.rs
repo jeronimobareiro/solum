@@ -25,15 +25,10 @@ pub const PROGRESIVAS: &str = "SOLUM-PROGRESIVAS";
 pub const LOTES: &str = "SOLUM-LOTES";
 pub const LOTES_NOMBRE: &str = "SOLUM-LOTES-NOMBRE";
 
-pub const REDES: &str = "SOLUM-REDES";
-pub const REDES_CAMARAS: &str = "SOLUM-REDES-CAMARAS";
-pub const REDES_TEXTO: &str = "SOLUM-REDES-TEXTO";
-
 // Los de la ventana de Solum en tema claro, que se distinguen también sobre fondo negro.
 const MAESTRA: [u8; 3] = [0xB4, 0x53, 0x2F];
 const GRIS: [u8; 3] = [0x8C; 3];
 const LOTE: [u8; 3] = [0x8E, 0x6B, 0xBF];
-const RED: [u8; 3] = [0x2A, 0x9D, 0x8A];
 
 /// Curva de nivel: todos los tramos que tiene una misma cota.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -56,6 +51,45 @@ pub struct Lote {
     pub centro: Coordenada,
     pub nombre: String,
     pub superficie: String,
+}
+
+/// Lo que lleva una red. Cada una va en sus capas, para poder verla sola.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Servicio {
+    #[default]
+    Cloacal,
+    Pluvial,
+    Agua,
+    Incendio,
+}
+
+impl Servicio {
+    /// Las capas de los tubos, de sus uniones y de los textos.
+    pub fn capas(self) -> [&'static str; 3] {
+        match self {
+            Self::Cloacal => ["SOLUM-CLOACAL", "SOLUM-CLOACAL-CAMARAS", "SOLUM-CLOACAL-TEXTO"],
+            Self::Pluvial => ["SOLUM-PLUVIAL", "SOLUM-PLUVIAL-CAMARAS", "SOLUM-PLUVIAL-TEXTO"],
+            Self::Agua => ["SOLUM-AGUA", "SOLUM-AGUA-NUDOS", "SOLUM-AGUA-TEXTO"],
+            Self::Incendio => ["SOLUM-INCENDIO", "SOLUM-INCENDIO-NUDOS", "SOLUM-INCENDIO-TEXTO"],
+        }
+    }
+
+    fn color(self) -> [u8; 3] {
+        match self {
+            Self::Cloacal => [0x95, 0x74, 0xC4],
+            Self::Pluvial => [0x3B, 0x8F, 0xB8],
+            Self::Agua => [0x3F, 0x9E, 0x66],
+            Self::Incendio => [0xD0, 0x55, 0x9B],
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Red {
+    pub servicio: Servicio,
+    pub tubos: Vec<Tubo>,
+    /// Fondo de cada cámara o nudo y sus renglones.
+    pub uniones: Vec<(Coordenada, Vec<String>)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -88,9 +122,7 @@ pub struct Obra {
     pub puntos: Vec<Punto>,
     /// Cada uno entero: el lindero entre dos vecinos sale dos veces.
     pub lotes: Vec<Lote>,
-    pub tubos: Vec<Tubo>,
-    /// Fondo de cada cámara y sus renglones.
-    pub camaras: Vec<(Coordenada, Vec<String>)>,
+    pub redes: Vec<Red>,
     /// Altura de los textos, en metros. Cero o menos exporta sin textos.
     pub altura_texto: f64,
 }
@@ -173,26 +205,8 @@ impl Obra {
                 }
             }
         }
-        for t in &self.tubos {
-            let capa = d.capa(REDES, RED)?;
-            d.polilinea(capa, t.puntas.to_vec(), false);
-            if con_textos {
-                let [a, b] = t.puntas;
-                let medio = |a: f64, b: f64| f64::midpoint(a, b);
-                let lugar = Coordenada::nueva(medio(a.norte, b.norte), medio(a.este, b.este), medio(a.cota, b.cota));
-                let capa = d.capa(REDES_TEXTO, RED)?;
-                d.texto(capa, lugar, self.altura_texto, &t.texto);
-            }
-        }
-        for (lugar, renglones) in &self.camaras {
-            let capa = d.capa(REDES_CAMARAS, RED)?;
-            d.punto(capa, *lugar);
-            for (i, texto) in renglones.iter().enumerate().filter(|_| con_textos) {
-                let h = self.altura_texto;
-                let capa = d.capa(REDES_TEXTO, RED)?;
-                let lugar = Coordenada::nueva(lugar.norte + (0.5 - 1.3 * i as f64) * h, lugar.este + h, lugar.cota);
-                d.texto(capa, lugar, h, texto);
-            }
+        for r in &self.redes {
+            self.red(&mut d, r)?;
         }
         for p in &self.puntos {
             let capa = d.capa(PUNTOS, GRIS)?;
@@ -217,5 +231,31 @@ impl Obra {
             }
         }
         Ok(d)
+    }
+
+    fn red(&self, d: &mut Dibujo, r: &Red) -> Result<(), String> {
+        let ([tubos, uniones, textos], color) = (r.servicio.capas(), r.servicio.color());
+        let h = self.altura_texto;
+        for t in &r.tubos {
+            let capa = d.capa(tubos, color)?;
+            d.polilinea(capa, t.puntas.to_vec(), false);
+            if h > 0.0 {
+                let [a, b] = t.puntas;
+                let medio = |a: f64, b: f64| f64::midpoint(a, b);
+                let lugar = Coordenada::nueva(medio(a.norte, b.norte), medio(a.este, b.este), medio(a.cota, b.cota));
+                let capa = d.capa(textos, color)?;
+                d.texto(capa, lugar, h, &t.texto);
+            }
+        }
+        for (lugar, renglones) in &r.uniones {
+            let capa = d.capa(uniones, color)?;
+            d.punto(capa, *lugar);
+            for (i, texto) in renglones.iter().enumerate().filter(|_| h > 0.0) {
+                let capa = d.capa(textos, color)?;
+                let lugar = Coordenada::nueva(lugar.norte + (0.5 - 1.3 * i as f64) * h, lugar.este + h, lugar.cota);
+                d.texto(capa, lugar, h, texto);
+            }
+        }
+        Ok(())
     }
 }

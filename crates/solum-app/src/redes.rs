@@ -5,7 +5,7 @@ use eframe::egui::{self, Align2, Color32, Painter, Pos2, Rect, RichText, Shape, 
 
 use anahi_proyecto::Proyecto;
 use anahi_proyecto::redes::{escribir, nombre_de_clase};
-use anahi_redes::{Clase, Criterios, Material, Medida, Red, Tramo};
+use anahi_redes::{Accesorio, Clase, Criterios, Material, Medida, Red, Tramo};
 
 use crate::controles::{avisos, dato, etiqueta};
 use crate::estilo::{Tema, letra, media, num, semi};
@@ -35,8 +35,8 @@ pub enum Pedido {
 /// Lo que se elige en el panel y no es parte del proyecto.
 pub struct Panel {
     pub elegido: Elegido,
-    /// Con qué tubo se traza.
-    pub medida: Medida,
+    /// Con qué tubo se traza por gravedad y a presión.
+    medidas: [Medida; 2],
     /// Lo próximo que se trace es una red nueva.
     pub nueva: Option<Clase>,
 }
@@ -45,16 +45,21 @@ impl Default for Panel {
     fn default() -> Self {
         Self {
             elegido: Elegido::Nada,
-            medida: Material::Pvc.medidas()[1],
+            medidas: [Material::Pvc.medidas()[1], Material::PvcPresion.medidas()[4]],
             nueva: None,
         }
     }
 }
 
-const NOTA_TRAZAR: &str =
-    "Marcás las cámaras en el sentido en que corre el agua y Solum propone las cotas con la menor excavación.";
+impl Panel {
+    pub fn medida(&mut self, c: Clase) -> &mut Medida {
+        &mut self.medidas[usize::from(c.a_presion())]
+    }
+}
 
-pub const TRAER: &str = "Las redes por gravedad de un LandXML. Tienen que estar en el mismo sistema de coordenadas.";
+const NOTA_TRAZAR: &str = "Marcás las cámaras en el sentido en que corre el agua, o los giros si es a presión, y Solum propone las cotas con la menor excavación.";
+
+pub const TRAER: &str = "Las redes de un LandXML. Tienen que estar en el mismo sistema de coordenadas.";
 
 /// Color de cada clase de red. Ninguno se usa para otra cosa en el mismo dibujo.
 pub fn color(t: &Tema, c: Clase) -> Color32 {
@@ -62,6 +67,10 @@ pub fn color(t: &Tema, c: Clase) -> Color32 {
         (Clase::Pluvial, _) => t.relleno,
         (Clase::Cloacal, false) => Color32::from_rgb(0x6F, 0x4B, 0x9B),
         (Clase::Cloacal, true) => Color32::from_rgb(0xBB, 0x9D, 0xE8),
+        (Clase::Agua, false) => Color32::from_rgb(0x2F, 0x7D, 0x4F),
+        (Clase::Agua, true) => Color32::from_rgb(0x7F, 0xCB, 0x9C),
+        (Clase::Incendio, false) => Color32::from_rgb(0xB0, 0x30, 0x7A),
+        (Clase::Incendio, true) => Color32::from_rgb(0xF2, 0x8F, 0xC4),
     }
 }
 
@@ -87,7 +96,7 @@ fn grupo(ui: &mut Ui, t: &Tema, s: &str) {
     ui.label(RichText::new(s).font(media(12.0)).color(t.texto_3));
 }
 
-fn elegir_medida(ui: &mut Ui, t: &Tema, id: &str, m: &mut Medida) -> bool {
+fn elegir_medida(ui: &mut Ui, t: &Tema, id: &str, clase: Clase, m: &mut Medida) -> bool {
     let antes = *m;
     ui.horizontal(|ui| {
         etiqueta(ui, t, "Tubo");
@@ -95,7 +104,7 @@ fn elegir_medida(ui: &mut Ui, t: &Tema, id: &str, m: &mut Medida) -> bool {
             .width(130.0)
             .selected_text(m.nombre())
             .show_ui(ui, |ui| {
-                for q in Material::TODOS.into_iter().flat_map(Material::medidas) {
+                for q in Material::de(clase).iter().flat_map(|m| m.medidas()) {
                     ui.selectable_value(m, q, q.nombre())
                         .on_hover_text(format!("{} mm por adentro", num(q.interior * 1000.0, 1)));
                 }
@@ -104,14 +113,26 @@ fn elegir_medida(ui: &mut Ui, t: &Tema, id: &str, m: &mut Medida) -> bool {
     *m != antes
 }
 
-fn nuevas(ui: &mut Ui) -> Option<Pedido> {
+fn nuevas(ui: &mut Ui, t: &Tema, panel: &mut Panel) -> Option<Pedido> {
     let mut pedido = None;
-    for c in [Clase::Cloacal, Clase::Pluvial] {
-        let texto = format!("Trazar una red {}", nombre_de_clase(c).to_lowercase());
-        if ui.button(texto).clicked() {
-            pedido = Some(Pedido::Trazar(Some(c)));
-        }
+    for (titulo, id, clases) in [
+        ("Por gravedad", "tubo por gravedad", [Clase::Cloacal, Clase::Pluvial]),
+        ("A presión", "tubo a presión", [Clase::Agua, Clase::Incendio]),
+    ] {
+        grupo(ui, t, titulo);
+        elegir_medida(ui, t, id, clases[0], panel.medida(clases[0]));
+        ui.horizontal(|ui| {
+            for c in clases {
+                if (ui.button(nombre_de_clase(c)))
+                    .on_hover_text("Trazar una red nueva")
+                    .clicked()
+                {
+                    pedido = Some(Pedido::Trazar(Some(c)));
+                }
+            }
+        });
     }
+    ui.add_space(4.0);
     if ui.button("Traer de un LandXML…").on_hover_text(TRAER).clicked() {
         pedido = Some(Pedido::Traer);
     }
@@ -121,9 +142,8 @@ fn nuevas(ui: &mut Ui) -> Option<Pedido> {
 /// Lo que se ve cuando todavía no hay ninguna red.
 pub fn empezar(ui: &mut Ui, t: &Tema, panel: &mut Panel, rechazo: Option<&str>) -> Option<Pedido> {
     avisos(ui, t, rechazo);
-    parrafo(ui, "Todavía no hay ninguna red.", t.texto_2);
-    elegir_medida(ui, t, "tubo nuevo", &mut panel.medida);
-    let pedido = nuevas(ui);
+    parrafo(ui, "Elegí qué red vas a trazar.", t.texto_2);
+    let pedido = nuevas(ui, t, panel);
     parrafo(ui, NOTA_TRAZAR, t.texto_3);
     parrafo(
         ui,
@@ -144,6 +164,7 @@ pub fn editar(
     let mut r = p.redes[k].clone();
     let revision = &p.control_de_redes.revisiones[k];
     let (mut cambio, mut pedido) = (false, None);
+    let presion = r.clase.a_presion();
     avisos(ui, t, rechazo);
     match panel.elegido {
         Elegido::Tubo(i) if i < r.tubos.len() => {
@@ -160,9 +181,10 @@ pub fn editar(
                         Err(e) => pedido = Some(Pedido::Rechazo(e)),
                     }
                 }
-                if (ui.button("Invertir"))
-                    .on_hover_text("Que el agua corra para el otro lado")
-                    .clicked()
+                if !presion
+                    && (ui.button("Invertir"))
+                        .on_hover_text("Que el agua corra para el otro lado")
+                        .clicked()
                 {
                     r.invertir(i);
                     cambio = true;
@@ -175,8 +197,14 @@ pub fn editar(
             }
         }
         Elegido::Camara(c) if c < r.camaras.len() => {
-            titulo(ui, &format!("Cámara {}", r.camaras[c].nombre));
+            titulo(
+                ui,
+                &format!("{} {}", if presion { "Nudo" } else { "Cámara" }, r.camaras[c].nombre),
+            );
             cambio |= camara(ui, t, p, &mut r, c, revision.profundidades[c]);
+            if presion {
+                cambio |= nudo(ui, t, &mut r, c);
+            }
             if (ui.button("Borrar (Supr)"))
                 .on_hover_text("Si es de paso, los dos tubos quedan en uno")
                 .clicked()
@@ -194,7 +222,19 @@ pub fn editar(
         let suma = |f: fn(&Tramo) -> f64| revision.tramos.iter().map(f).sum::<f64>();
         dato(ui, t, "Largo", &format!("{} m", num(suma(|t| t.largo), 2)));
         dato(ui, t, "Zanja", &format!("{} m³", num(suma(|t| t.zanja), 1)));
-        dato(ui, t, "Cámaras", &num(r.camaras.len() as f64, 0));
+        dato(
+            ui,
+            t,
+            if presion { "Nudos" } else { "Cámaras" },
+            &num(r.camaras.len() as f64, 0),
+        );
+        if presion {
+            ui.collapsing("Accesorios", |ui| {
+                for (nombre, n) in p.resumen_de_red(k).accesorios {
+                    parrafo(ui, format!("{n} × {nombre}"), t.texto_2);
+                }
+            });
+        }
         let malos: Vec<usize> = (0..p.redes[k].tubos.len()).filter(|i| con_problema(p, k, *i)).collect();
         grupo(ui, t, "Para corregir");
         if malos.is_empty() {
@@ -217,7 +257,7 @@ pub fn editar(
     }
 
     grupo(ui, t, "Seguir la red");
-    elegir_medida(ui, t, "tubo nuevo", &mut panel.medida);
+    elegir_medida(ui, t, "tubo nuevo", r.clase, panel.medida(r.clase));
     if ui.button("Trazar más tubos").clicked() {
         pedido = Some(Pedido::Trazar(None));
     }
@@ -232,13 +272,20 @@ pub fn editar(
     }
     parrafo(
         ui,
-        "En la planta, arrastrá una cámara para moverla. Clic derecho la saca.",
+        if presion {
+            "En la planta, arrastrá un nudo para moverlo. Clic derecho lo saca."
+        } else {
+            "En la planta, arrastrá una cámara para moverla. Clic derecho la saca."
+        },
         t.texto_3,
     );
-    ui.collapsing("Límites", |ui| cambio |= limites(ui, t, &mut r.criterios));
+    ui.collapsing("Límites", |ui| cambio |= limites(ui, t, r.clase, &mut r.criterios));
 
-    grupo(ui, t, "Más redes");
-    pedido = pedido.or(nuevas(ui));
+    ui.collapsing("Otra red", |ui| {
+        if let Some(q) = nuevas(ui, t, panel) {
+            pedido = Some(q);
+        }
+    });
     let mut v = Vec::clone(&p.redes);
     if ui.button("Borrar esta red").clicked() {
         v.remove(k);
@@ -275,8 +322,12 @@ fn general(ui: &mut Ui, t: &Tema, r: &mut Red) -> bool {
     ui.horizontal(|ui| {
         etiqueta(ui, t, "Clase");
         let antes = r.clase;
-        for c in [Clase::Cloacal, Clase::Pluvial] {
-            cambio |= ui.selectable_value(&mut r.clase, c, nombre_de_clase(c)).changed();
+        // Por gravedad y a presión se proyectan distinto: no se pasa de una a otra.
+        let suyas = Clase::TODAS.into_iter().filter(|c| c.a_presion() == antes.a_presion());
+        for c in suyas {
+            // «Agua potable» no entra al lado de «Incendio».
+            let texto = if c == Clase::Agua { "Agua" } else { nombre_de_clase(c) };
+            cambio |= ui.selectable_value(&mut r.clase, c, texto).changed();
         }
         // Los límites de fábrica acompañan a la clase; los que se tocaron quedan.
         if r.clase != antes && r.criterios == Criterios::de(antes) {
@@ -291,9 +342,28 @@ fn tubo(ui: &mut Ui, t: &Tema, r: &mut Red, i: usize, q: &Tramo) -> bool {
     let largo = r.largo(i);
     let [desde, hasta] = [r.tubos[i].desde, r.tubos[i].hasta].map(|c| r.camaras[c].nombre.clone());
     let mut pendiente = r.pendiente(i) * 100.0;
+    let (clase, mut medida) = (r.clase, r.tubos[i].medida);
+    if elegir_medida(ui, t, "tubo elegido", clase, &mut medida) {
+        r.poner_medida(i, medida);
+        cambio = true;
+    }
     let u = &mut r.tubos[i];
-    cambio |= elegir_medida(ui, t, "tubo elegido", &mut u.medida);
     dato(ui, t, "Largo", &format!("{} m", num(largo, 2)));
+    if clase.a_presion() {
+        for (n, z) in [(&desde, u.cotas[0]), (&hasta, u.cotas[1])] {
+            dato(ui, t, &format!("Fondo en {n}"), &format!("{} m", num(z, 2)));
+        }
+        if let Some([a, b]) = q.tapadas {
+            dato(ui, t, "Tapada", &format!("{} a {} m", num(a, 2), num(b, 2)));
+        }
+        dato(ui, t, "Zanja", &format!("{} m³", num(q.zanja, 1)));
+        parrafo(
+            ui,
+            "La altura se cambia en cada nudo: ahí se juntan los tubos por su eje.",
+            t.texto_3,
+        );
+        return cambio;
+    }
     let cota = f64::MIN..=f64::MAX;
     cambio |= campo(
         ui,
@@ -326,14 +396,56 @@ fn tubo(ui: &mut Ui, t: &Tema, r: &mut Red, i: usize, q: &Tramo) -> bool {
     cambio
 }
 
+/// Lo que tiene un nudo y no tiene una cámara.
+fn nudo(ui: &mut Ui, t: &Tema, r: &mut Red, c: usize) -> bool {
+    let mut cambio = false;
+    if let Some(mut z) = r.eje(c)
+        && campo(ui, t, "Eje", &mut z, " m", f64::MIN..=f64::MAX, 0.01)
+    {
+        r.poner_eje(c, z);
+        cambio = true;
+    }
+    ui.horizontal(|ui| {
+        etiqueta(ui, t, "Accesorio");
+        let a = &mut r.camaras[c].accesorio;
+        let todos = [
+            (None, "Ninguno"),
+            (Some(Accesorio::Valvula), "Válvula"),
+            (Some(Accesorio::Hidrante), "Hidrante"),
+            (Some(Accesorio::Conexion), "Conexión"),
+        ];
+        let elegido = todos.iter().find(|(q, _)| q == a).map_or("", |(_, n)| n);
+        egui::ComboBox::from_id_salt("accesorio")
+            .width(130.0)
+            .selected_text(elegido)
+            .show_ui(ui, |ui| {
+                for (q, n) in todos {
+                    cambio |= ui.selectable_value(a, q, n).changed();
+                }
+            });
+    });
+    match r.piezas(c) {
+        Err(falta) => parrafo(ui, mayuscula(&escribir(&falta)), t.corte),
+        Ok(piezas) if piezas.is_empty() => {}
+        Ok(piezas) => parrafo(ui, format!("Lleva: {}", piezas.join(" + ")), t.texto_2),
+    }
+    cambio
+}
+
 fn camara(ui: &mut Ui, t: &Tema, p: &Proyecto, r: &mut Red, c: usize, profundidad: Option<f64>) -> bool {
-    let fondo = r.fondo(c);
+    let (fondo, presion) = (r.fondo(c), r.clase.a_presion());
     let q = &mut r.camaras[c];
     let mut cambio = nombre(ui, t, &mut q.nombre);
     dato(ui, t, "Norte", &num(p.origen[1] + q.lugar[1], 3));
     dato(ui, t, "Este", &num(p.origen[0] + q.lugar[0], 3));
     let tapa = fondo.zip(profundidad).map(|(a, b)| a + b);
     let mut al_ras = q.tapa.is_none();
+    if presion {
+        if let Some(z) = tapa {
+            dato(ui, t, "Terreno", &format!("{} m", num(z, 2)));
+        }
+        return cambio;
+    }
     if (ui.checkbox(&mut al_ras, "Tapa al ras del terreno"))
         .on_hover_text("Sigue al terreno terminado cuando cambia una plataforma o un camino")
         .changed()
@@ -360,11 +472,13 @@ fn camara(ui: &mut Ui, t: &Tema, p: &Proyecto, r: &mut Red, c: usize, profundida
     cambio
 }
 
-fn limites(ui: &mut Ui, t: &Tema, c: &mut Criterios) -> bool {
+fn limites(ui: &mut Ui, t: &Tema, clase: Clase, c: &mut Criterios) -> bool {
     let mut cambio = false;
     let nota = "Son valores de uso corriente para empezar. No salen de una norma paraguaya: poné los que pida el prestador o el municipio.";
     parrafo(ui, nota, t.texto_3);
     let [lenta, rapida] = &mut c.velocidades;
+    let presion = clase.a_presion();
+    // Lo que vale para esa clase: en las dos, en las de gravedad o en las de presión.
     for (nombre, v, unidad, escala, paso, tope) in [
         ("Pendiente mín.", &mut c.pendiente_minima, " %", 100.0, 0.05, 100.0),
         ("Pendiente máx.", &mut c.pendiente_maxima, " %", 100.0, 0.05, 100.0),
@@ -377,12 +491,21 @@ fn limites(ui: &mut Ui, t: &Tema, c: &mut Criterios) -> bool {
         ("Velocidad máx.", rapida, " m/s", 1.0, 0.05, 20.0),
         ("Luz entre tubos", &mut c.separacion, " m", 1.0, 0.05, 10.0),
         ("A cada lado", &mut c.sobreancho, " m", 1.0, 0.05, 10.0),
+        ("Juego de unión", &mut c.juego, "°", 1.0, 0.1, 5.0),
     ] {
+        let comun = nombre.starts_with("Tapada") || nombre == "Luz entre tubos" || nombre == "A cada lado";
+        if !comun && (nombre == "Juego de unión") != presion {
+            continue;
+        }
         let mut visto = *v * escala;
         if campo(ui, t, nombre, &mut visto, unidad, 0.0..=tope, paso) {
             *v = visto / escala;
             cambio = true;
         }
+    }
+    if presion {
+        parrafo(ui, "«A cada lado» es lo que la zanja se pasa del tubo.", t.texto_3);
+        return cambio;
     }
     ui.horizontal(|ui| {
         ui.spacing_mut().interact_size = vec2(110.0, 26.0);
@@ -434,24 +557,36 @@ pub fn dibujar(v: &Vista, p: &Proyecto, xy: &impl Fn([f64; 2]) -> Pos2, ocupado:
             let color = if de_este { t.acento } else { color };
             g.line_segment([a, b], Stroke::new(if de_este { ancho + 1.6 } else { ancho }, color));
             let largo = a.distance(b);
-            if largo > 34.0 {
+            if largo > 34.0 && !red.clase.a_presion() {
                 let d = (b - a) / largo;
                 let (m, n) = (a.lerp(b, 0.5), d.rot90());
                 let punta = 5.0 + ancho * 0.5;
                 let v = vec![m + d * punta, m - d * punta + n * punta, m - d * punta - n * punta];
                 g.add(Shape::convex_polygon(v, color, Stroke::NONE));
             }
-            rotulo(v, [a, b], &u.medida.nombre(), red.pendiente(i), color, ocupado);
+            let mut texto = u.medida.nombre();
+            if !red.clase.a_presion() {
+                texto += &format!(" · {} %", num(red.pendiente(i) * 100.0, 2));
+            }
+            rotulo(v, [a, b], texto, color, ocupado);
         }
         for (c, q) in red.camaras.iter().enumerate() {
             let m = lugar(c);
             if !v.r.contains(m) {
                 continue;
             }
-            let radio = ((0.6 * v.escala) as f32).clamp(3.5, 11.0);
+            let presion = red.clase.a_presion();
+            // Un nudo no es una cámara: va chico, y lleno si tiene algo que se opera.
+            let mayor = if presion { 5.0 } else { 11.0 };
+            let radio = ((0.6 * v.escala) as f32).clamp(3.5, mayor);
             let de_esta = elegido == Some(Elegido::Camara(c));
             let color = if de_esta { t.acento } else { color };
-            g.circle(m, radio, t.panel, Stroke::new(if de_esta { 3.0 } else { 1.8 }, color));
+            let borde = Stroke::new(if de_esta { 3.0 } else { 1.8 }, color);
+            let tubo = red.tubos.iter().find(|u| u.desde == c || u.hasta == c);
+            let rumbo = tubo.map_or(vec2(1.0, 0.0), |u| {
+                (xy(red.camaras[u.hasta].lugar) - xy(red.camaras[u.desde].lugar)).normalized()
+            });
+            accesorio(g, m, radio, rumbo, q.accesorio.filter(|_| presion), borde, t.panel);
             let gal = g.layout_no_wrap(q.nombre.clone(), semi(11.0), color);
             let caja = |d: Vec2| {
                 let lejos = vec2(gal.size().x / 2.0 + radio + 1.0, gal.size().y / 2.0 + radio);
@@ -476,10 +611,31 @@ pub fn dibujar(v: &Vista, p: &Proyecto, xy: &impl Fn([f64; 2]) -> Pos2, ocupado:
     }
 }
 
-/// Medida y pendiente a lo largo del tubo, si entran.
-fn rotulo(v: &Vista, [a, b]: [Pos2; 2], medida: &str, pendiente: f64, color: Color32, ocupado: &mut Vec<Rect>) {
+/// Un nudo: redondo, relleno si es una conexión, con un punto si es un hidrante, y dos triángulos si es una válvula.
+fn accesorio(g: &Painter, m: Pos2, radio: f32, rumbo: Vec2, a: Option<Accesorio>, borde: Stroke, fondo: Color32) {
+    match a {
+        Some(Accesorio::Valvula) => {
+            let (d, n) = (rumbo * (radio + 3.5), rumbo.rot90() * (radio + 0.5));
+            for d in [d, -d] {
+                g.add(Shape::convex_polygon(vec![m, m + d + n, m + d - n], borde.color, borde));
+            }
+        }
+        Some(Accesorio::Hidrante) => {
+            g.circle(m, radio + 2.0, fondo, borde);
+            g.circle_filled(m, radio - 1.0, borde.color);
+        }
+        Some(Accesorio::Conexion) => {
+            g.circle(m, radio, borde.color, borde);
+        }
+        None => {
+            g.circle(m, radio, fondo, borde);
+        }
+    }
+}
+
+/// Lo que se lee a lo largo del tubo, si entra.
+fn rotulo(v: &Vista, [a, b]: [Pos2; 2], texto: String, color: Color32, ocupado: &mut Vec<Rect>) {
     let g = v.g;
-    let texto = format!("{medida} · {} %", num(pendiente * 100.0, 2));
     let gal = g.layout_no_wrap(texto, letra(11.0), color);
     if gal.size().x + 40.0 > a.distance(b) {
         return;

@@ -219,3 +219,121 @@ fn los_ramales_bajan_hasta_la_camara() {
         r.revisar(&zanja)
     );
 }
+
+/// Cierre de la 5.4: cada nudo lleva la pieza que corresponde, y un ángulo que no existe se rechaza.
+#[test]
+fn a_presion_solo_se_arma_con_piezas_que_existen() {
+    let m = |d: u32| *Material::PvcPresion.medidas().iter().find(|m| m.nominal == d).unwrap();
+    let mut r = Red::nueva("Agua".to_owned(), Clase::Agua);
+    let (s, c) = 45f64.to_radians().sin_cos();
+    // Recto, codo de 45°, y una derivación a 90° del primer tubo.
+    r.trazar(
+        &[[0.0, 0.0], [100.0, 0.0], [100.0 + 50.0 * c, 50.0 * s]],
+        m(110),
+        0.5,
+        &plano,
+    )
+    .unwrap();
+    r.trazar(&[[40.0, 0.0], [40.0, 60.0]], m(63), 0.5, &plano).unwrap();
+    let pieza = |r: &Red, n: usize| r.piezas(n).unwrap().join(" + ");
+    assert_eq!(pieza(&r, 0), "Tapón PVC PN 10 110");
+    assert_eq!(pieza(&r, 1), "Codo 45° PVC PN 10 110");
+    assert_eq!(pieza(&r, 3), "Te PVC PN 10 110 × 63");
+    assert!(r.camaras.iter().all(|c| c.nombre.starts_with('N')));
+    // Con la tapada justa y el eje de todos en el mismo lugar.
+    let v = r.revisar(&plano);
+    assert!(
+        v.tramos
+            .iter()
+            .all(|t| t.faltas.is_empty() && t.tapadas.unwrap()[0] < 0.84),
+        "{v:?}"
+    );
+    // Un giro de 30° no tiene codo; una derivación a 60° no tiene te. La red queda como estaba.
+    let antes = r.clone();
+    let (s, c) = 30f64.to_radians().sin_cos();
+    let e = r.trazar(
+        &[[0.0, 100.0], [50.0, 100.0], [50.0 + 40.0 * c, 100.0 + 40.0 * s]],
+        m(110),
+        0.5,
+        &plano,
+    );
+    assert!(e.unwrap_err().contains("30° y no hay codo"));
+    assert!(r.trazar(&[[70.0, 0.0], [90.0, -34.6]], m(63), 0.5, &plano).is_err());
+    assert_eq!(r, antes);
+    // Se puede cerrar una malla, y cambiar de diámetro pide reductor.
+    let mut malla = Red::nueva("M".to_owned(), Clase::Incendio);
+    malla
+        .trazar(
+            &[[0.0, 0.0], [80.0, 0.0], [80.0, 50.0], [0.0, 50.0], [0.0, 0.0]],
+            m(110),
+            0.5,
+            &plano,
+        )
+        .unwrap();
+    assert_eq!(
+        (malla.camaras.len(), malla.tubos.len(), malla.recorrido(2).len()),
+        (4, 4, 4)
+    );
+    malla.poner_medida(1, m(63));
+    assert_eq!(pieza(&malla, 1), "Codo 90° PVC PN 10 110 + Reductor PVC PN 10 110 × 63");
+    assert!(malla.revisar(&plano).tramos.iter().all(|t| t.faltas.is_empty()));
+    // Al correr un nudo, el codo deja de existir y se avisa en un solo tubo.
+    malla.camaras[2].lugar = [70.0, 50.0];
+    let faltas = |r: &Red| {
+        r.revisar(&plano)
+            .tramos
+            .iter()
+            .flat_map(|t| t.faltas.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(faltas(&malla).len(), 2);
+    assert!(matches!(faltas(&malla)[0], Falta::SinCodo(g) if g > 70.0 && g < 110.0));
+}
+
+#[test]
+fn el_trazo_se_acomoda_a_los_codos() {
+    let r = red_de_agua();
+    let cerca = |a: Lugar, b: Lugar| (a[0] - b[0]).hypot(a[1] - b[1]) < 1e-9;
+    // Viniendo hacia el este, 40° se lleva a 45°, sobre la perpendicular al nuevo rumbo.
+    let q = r.enderezar(Some([0.0, 0.0]), [10.0, 0.0], [20.0, 8.4]);
+    assert!((q[0] - 10.0 - q[1]).abs() < 1e-9 && q[1] > 9.0, "{q:?}");
+    // Desde el medio de un tubo solo se sale a 90°.
+    assert!(cerca(r.enderezar(None, [50.0, 0.0], [57.0, 30.0]), [50.0, 30.0]));
+    // En un lugar suelto, para donde se quiera.
+    assert!(cerca(r.enderezar(None, [50.0, 40.0], [57.0, 33.0]), [57.0, 33.0]));
+    // Y termina justo sobre el tubo al que se acerca.
+    assert!(cerca(
+        r.hasta_un_tubo([30.0, 40.0], [30.0, 0.6], 1.0).unwrap(),
+        [30.0, 0.0]
+    ));
+    assert!(r.hasta_un_tubo([30.0, 40.0], [30.0, 5.0], 1.0).is_none());
+}
+
+fn red_de_agua() -> Red {
+    let mut r = Red::nueva("Agua".to_owned(), Clase::Agua);
+    r.trazar(&[[0.0, 0.0], [100.0, 0.0]], Material::Pead.medidas()[3], 0.5, &plano)
+        .unwrap();
+    r
+}
+
+/// Sobre un bajo del terreno, los dos nudos bajan y la tapada se cumple en todo el largo.
+#[test]
+fn a_presion_sigue_al_terreno() {
+    let bajo = |p: Lugar| Some(100.0 - 1.5 * (-((p[0] - 60.0) / 15.0).powi(2)).exp());
+    let mut r = Red::nueva("Agua".to_owned(), Clase::Agua);
+    r.criterios.tapada_maxima = 3.0;
+    r.trazar(
+        &[[0.0, 0.0], [100.0, 0.0], [160.0, 0.0]],
+        Material::Pead.medidas()[3],
+        0.5,
+        &bajo,
+    )
+    .unwrap();
+    // Uno más, desde un nudo que ya está: no mueve lo anterior.
+    let antes = r.tubos.clone();
+    r.trazar(&[[100.0, 0.0], [100.0, 40.0]], Material::Pead.medidas()[3], 0.5, &bajo)
+        .unwrap();
+    assert_eq!(r.tubos[..2], antes);
+    let v = r.revisar(&bajo);
+    assert!(v.tramos.iter().all(|t| t.faltas.is_empty()), "{v:?}");
+}

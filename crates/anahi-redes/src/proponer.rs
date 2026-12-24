@@ -25,6 +25,10 @@ const PESOS: [f64; 4] = [0.0, 0.35, 0.7, 1.0];
 impl Red {
     /// Pone las cotas de esos tubos, del más alto al más bajo por donde va el agua. Los demás no se tocan.
     pub fn proponer(&mut self, tubos: &[usize], terreno: Terreno) -> Result<(), String> {
+        if self.clase.a_presion() {
+            self.enterrar(tubos, terreno);
+            return Ok(());
+        }
         let c = self.criterios;
         let orden: Vec<usize> = (self.orden()?.into_iter()).filter(|i| tubos.contains(i)).collect();
         // El fondo no puede pasar de acá para que quede la tapada.
@@ -55,6 +59,81 @@ impl Red {
             *self = r;
         }
         Ok(())
+    }
+
+    /// Pone los nudos a presión lo más arriba que deja la tapada. Los que tienen algún tubo ajeno no se mueven.
+    fn enterrar(&mut self, tubos: &[usize], terreno: Terreno) {
+        let c = self.criterios;
+        // Hasta dónde puede subir el eje de cada tubo.
+        let techos: Vec<(usize, Vec<(f64, f64)>)> = (tubos.iter())
+            .map(|i| {
+                let baja = c.tapada_minima + self.tubos[*i].medida.exterior() / 2.0;
+                let v = perfil(self, *i, terreno).into_iter().map(|(s, z)| (s, z - baja));
+                (*i, v.collect())
+            })
+            .collect();
+        let libre: Vec<bool> = (0..self.camaras.len())
+            .map(|n| self.llegan(n).chain(self.salen(n)).all(|i| tubos.contains(&i)))
+            .collect();
+        let mut eje: Vec<f64> = (0..self.camaras.len())
+            .map(|n| {
+                if libre[n] {
+                    f64::MAX
+                } else {
+                    self.eje(n).unwrap_or(f64::MAX)
+                }
+            })
+            .collect();
+        for (i, techo) in &techos {
+            let t = &self.tubos[*i];
+            for (n, punta) in [(t.desde, techo.first()), (t.hasta, techo.last())] {
+                if let Some((_, z)) = punta.filter(|_| libre[n]) {
+                    eje[n] = eje[n].min(*z);
+                }
+            }
+        }
+        // Fuera del terreno, como el más bajo de los que sí se saben.
+        let suelto = eje.iter().copied().fold(f64::MAX, f64::min);
+        let suelto = if suelto == f64::MAX { 0.0 } else { suelto };
+        eje.iter_mut().filter(|z| **z == f64::MAX).for_each(|z| *z = suelto);
+        // Bajar un nudo nunca le saca tapada a otro tubo: con una pasada alcanza.
+        for (i, techo) in &techos {
+            let (a, b, largo) = (self.tubos[*i].desde, self.tubos[*i].hasta, self.largo(*i));
+            let asoma = |eje: &[f64]| {
+                let z = |s: f64| eje[a] + (eje[b] - eje[a]) * s / largo;
+                techo.iter().map(|(s, t)| z(*s) - t).fold(0.0, f64::max)
+            };
+            let falta = asoma(&eje);
+            match (libre[a], libre[b]) {
+                (false, false) => {}
+                (true, true) => {
+                    eje[a] -= falta;
+                    eje[b] -= falta;
+                }
+                (mueve_a, _) => {
+                    // Con una punta fija, la otra baja lo que haga falta, hasta donde se puede.
+                    let (n, fija) = if mueve_a { (a, eje[b]) } else { (b, eje[a]) };
+                    let desde_la_fija = |s: f64| if mueve_a { largo - s } else { s };
+                    let hace_falta = (techo.iter().map(|(s, t)| (desde_la_fija(*s), *t)))
+                        .filter(|(s, _)| *s > 1.0)
+                        .map(|(s, t)| fija + (t - fija) * largo / s);
+                    let piso = eje[n] - c.tapada_maxima;
+                    eje[n] = hace_falta.fold(eje[n], f64::min).max(piso);
+                }
+            }
+        }
+        for (n, z) in eje.into_iter().enumerate().filter(|(n, _)| libre[*n]) {
+            self.poner_eje(n, (z * 100.0 + 1e-6).floor() / 100.0);
+        }
+        // Un tubo nuevo entre nudos que no se mueven toma su cota.
+        for n in (0..self.camaras.len()).filter(|n| !libre[*n]) {
+            let viejo =
+                (self.llegan(n).map(|i| (i, 1)).chain(self.salen(n).map(|i| (i, 0)))).find(|(i, _)| !tubos.contains(i));
+            if let Some((i, punta)) = viejo {
+                let z = self.tubos[i].cotas[punta] + self.tubos[i].medida.interior / 2.0;
+                self.poner_eje(n, z);
+            }
+        }
     }
 
     /// Altura media de un tubo por lo que ocupa su zanja: cuanto más, menos se excava.

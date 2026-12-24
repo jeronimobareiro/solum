@@ -34,6 +34,60 @@ fn columnas<const N: usize>(c: [&str; N]) -> Vec<String> {
     c.map(str::to_owned).into()
 }
 
+fn nota_de_red(r: &anahi_redes::Red) -> String {
+    let c = &r.criterios;
+    let comun = format!(
+        "Las cotas son las del fondo del tubo por adentro. La zanja va con paredes verticales, a {} m de cada lado del \
+         tubo y hasta el terreno terminado; no está sumada al movimiento de tierras. Límites elegidos para esta red: \
+         tapada de {} a {} m",
+        num(c.sobreancho, 2),
+        num(c.tapada_minima, 2),
+        num(c.tapada_maxima, 2),
+    );
+    if r.clase.a_presion() {
+        return format!("{comun} y hasta {}° de juego en cada unión.", num(c.juego, 1));
+    }
+    format!(
+        "{comun}, pendiente de {} a {} %, hasta {} m entre cámaras y caída de hasta {} m.",
+        num(c.pendiente_minima * 100.0, 2),
+        num(c.pendiente_maxima * 100.0, 2),
+        num(c.entre_camaras, 0),
+        num(c.caida_maxima, 2),
+    )
+}
+
+/// Los nudos de una red a presión y la lista de accesorios.
+fn de_presion(q: &crate::redes::Resumen) -> [Bloque; 2] {
+    let numero = |v: Option<f64>| v.map_or_else(|| "".into(), |v| Celda::Numero(v, 2));
+    let nudos = Tabla {
+        titulo: format!("{}: nudos", q.nombre),
+        columnas: columnas(["Nudo", "Lleva", "Norte (m)", "Este (m)", "Terreno (m)", "Fondo (m)"]),
+        filas: (q.camaras.iter())
+            .map(|c| {
+                vec![
+                    c.nombre.as_str().into(),
+                    c.piezas.join(" + ").as_str().into(),
+                    Celda::Numero(c.norte, 3),
+                    Celda::Numero(c.este, 3),
+                    numero(c.tapa),
+                    numero(c.fondo),
+                ]
+            })
+            .collect(),
+        total: None,
+        nota: "Los tubos se juntan por su eje. No se calculan caudales ni presiones.".to_owned(),
+    };
+    let accesorios = Tabla {
+        titulo: format!("{}: accesorios", q.nombre),
+        columnas: columnas(["Accesorio", "Cantidad"]),
+        filas: (q.accesorios.iter())
+            .map(|(n, k)| vec![n.as_str().into(), Celda::Numero(*k as f64, 0)])
+            .collect(),
+        ..Tabla::default()
+    };
+    [Bloque::Tabla(nudos), Bloque::Tabla(accesorios)]
+}
+
 impl Proyecto {
     /// Arma la memoria completa. Para el PDF, [`anahi_memoria::escribir`].
     pub fn memoria(&mut self, fecha: Fecha) -> Memoria {
@@ -463,16 +517,16 @@ impl Proyecto {
             return None;
         }
         let trazos = (self.redes.iter())
-            .flat_map(|q| {
-                q.tubos
-                    .iter()
-                    .map(move |t| [t.desde, t.hasta].map(|c| q.camaras[c].lugar))
+            .flat_map(|q| q.tubos.iter().map(move |t| (q, t)))
+            .map(|(q, t)| {
+                let puntas = [t.desde, t.hasta].map(|c| q.camaras[c].lugar);
+                self.trazo(crate::laminas::de_red(q.clase), puntas, false)
             })
-            .map(|v| self.trazo(Clase::Tubo, v.to_vec(), false))
             .collect();
-        let rotulos = (r.redes.iter().flat_map(|q| &q.camaras))
-            .map(|c| Rotulo {
-                clase: Clase::Tubo,
+        let rotulos = (r.redes.iter().zip(self.redes.iter()))
+            .flat_map(|(q, red)| q.camaras.iter().map(move |c| (red.clase, c)))
+            .map(|(clase, c)| Rotulo {
+                clase: crate::laminas::de_red(clase),
                 en: [c.este, c.norte],
                 texto: c.nombre.as_str().into(),
                 giro: 0.0,
@@ -486,7 +540,6 @@ impl Proyecto {
         })];
         let numero = |v: Option<f64>, d: usize| v.map_or_else(|| "".into(), |v| Celda::Numero(v, d));
         for (q, red) in r.redes.iter().zip(self.redes.iter()) {
-            let c = &red.criterios;
             bloques.push(Bloque::Tabla(Tabla {
                 titulo: format!("{}: tubos", q.nombre),
                 columnas: columnas([
@@ -523,19 +576,7 @@ impl Proyecto {
                     "".into(),
                     Celda::Numero(q.zanja, 1),
                 ]),
-                nota: format!(
-                    "Las cotas son las del fondo del tubo por adentro. La zanja va con paredes verticales, a {} m de cada \
-                     lado del tubo y hasta el terreno terminado; no está sumada al movimiento de tierras. Límites \
-                     elegidos para esta red: pendiente de {} a {} %, tapada de {} a {} m, hasta {} m entre cámaras y \
-                     caída de hasta {} m.",
-                    num(c.sobreancho, 2),
-                    num(c.pendiente_minima * 100.0, 2),
-                    num(c.pendiente_maxima * 100.0, 2),
-                    num(c.tapada_minima, 2),
-                    num(c.tapada_maxima, 2),
-                    num(c.entre_camaras, 0),
-                    num(c.caida_maxima, 2),
-                ),
+                nota: nota_de_red(red),
             }));
             if q.tubos.iter().any(|t| t.llenado.is_some()) {
                 bloques.push(Bloque::Tabla(Tabla {
@@ -554,9 +595,13 @@ impl Proyecto {
                     total: None,
                     nota: format!(
                         "Escurrimiento uniforme por la fórmula de Manning, con n = {}. Los caudales los cargó quien proyecta.",
-                        num(c.rugosidad, 3)
+                        num(red.criterios.rugosidad, 3)
                     ),
                 }));
+            }
+            if red.clase.a_presion() {
+                bloques.extend(de_presion(q));
+                continue;
             }
             bloques.push(Bloque::Tabla(Tabla {
                 titulo: format!("{}: cámaras", q.nombre),
