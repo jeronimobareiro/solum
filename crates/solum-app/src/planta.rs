@@ -16,6 +16,7 @@ use anahi_geom::Suelo;
 use crate::agua::Marcado;
 use crate::camino;
 use crate::estilo::{Tema, con_signo, corto, letra, media, num, semi};
+use crate::lotes;
 use crate::tematico::{self, Color};
 use crate::trazo::{Marca, Que, Trazo};
 use anahi_proyecto::{Proyecto, extremos};
@@ -72,6 +73,7 @@ pub struct Mostrar {
     pub plataforma: bool,
     /// Ejes de camino.
     pub ejes: bool,
+    pub lotes: bool,
     /// Dónde se corta cada sección.
     pub secciones: bool,
     pub mapa: bool,
@@ -84,6 +86,9 @@ pub enum Clic {
     Linea(usize),
     Plataforma(usize),
     Eje(usize),
+    Lote(usize),
+    /// Lado del lote elegido.
+    Lado(usize),
     Vacio,
 }
 
@@ -110,6 +115,8 @@ pub struct Encima<'a> {
     /// Línea elegida: muestra sus vértices y se puede editar.
     pub linea: Option<usize>,
     pub eje: Option<usize>,
+    /// Lote elegido y, si hay, su lado elegido.
+    pub lote: Option<(usize, Option<usize>)>,
     /// Distancia que se señala en el perfil o la sección que se mira, en el eje de la vista.
     pub en_eje: (usize, Option<f64>, Option<usize>),
     pub trazo: Option<&'a mut Trazo>,
@@ -138,6 +145,11 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, p: &Proyecto, cam: &mut Camara, ver: &Most
     let mut seccion = encima.seccion;
     // Lo que muestra vértices para agarrar: la línea o la plataforma elegida.
     let editable: Option<(Lugares, Option<usize>)> = match (encima.linea, encima.plataforma) {
+        _ if let Some((k, _)) = encima.lote => {
+            let v = p.lotes.red.poligono(k);
+            let n = v.len();
+            Some((v.into_iter().enumerate().collect(), Some(n)))
+        }
         _ if let Some(k) = encima.eje => Some((vertices_de_eje(p, k), None)),
         (Some(i), _) => Some((trazo_de(p, i), cierre(p, i))),
         (_, Some(k)) if ver.plataforma => {
@@ -246,6 +258,12 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, p: &Proyecto, cam: &mut Camara, ver: &Most
             );
         }
     }
+    let rotulos_de_lotes = if ver.lotes {
+        lotes::rotulos(&g, r, t, p, &xy, encima.lote)
+    } else {
+        Vec::new()
+    };
+    ocupado.extend(rotulos_de_lotes.iter().map(|(r, ..)| *r));
     if ver.triangulos {
         let tin = p.a_dibujar();
         for c in &tin.caras {
@@ -373,6 +391,18 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, p: &Proyecto, cam: &mut Camara, ver: &Most
             manijas(&g, r, t, cam, &lugares, *cierre, suelta.is_none());
         }
     }
+    if ver.lotes {
+        lotes::dibujar(&g, t, p, &xy, encima.lote, &rotulos_de_lotes);
+        if let (Some(_), Some((lugares, cierre))) = (encima.lote, &editable) {
+            let mut lugares = lugares.clone();
+            if suelta.is_some() {
+                estirar(&mut lugares, suelta);
+                let v: Vec<Pos2> = lugares.iter().map(|(_, q)| xy(*q)).collect();
+                g.add(Shape::closed_line(v, Stroke::new(2.0, t.acento)));
+            }
+            manijas(&g, r, t, cam, &lugares, *cierre, suelta.is_none());
+        }
+    }
     if ver.ejes {
         // Donde dos se cruzan manda el primero: va último, encima.
         for (k, trazado) in p.trazados.iter().enumerate().rev() {
@@ -458,7 +488,14 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, p: &Proyecto, cam: &mut Camara, ver: &Most
             let linea = |t: &anahi_proyecto::ejes::Trazado| t.linea.iter().map(|q| xy(*q)).collect::<Vec<_>>();
             (p.trazados.iter()).position(|t| linea(t).windows(2).any(|w| a_segmento(m, w[0], w[1]) < 6.0))
         };
-        ev.clic = Some(match cerca {
+        let lote = || p.lotes.red.en(cam.a_mundo(r, m)).filter(|_| ver.lotes);
+        // Con un lote elegido se está trabajando con los lotes: van antes que los puntos de sus esquinas.
+        let del_lote = encima.lote.and_then(|(k, _)| {
+            let lados = p.lotes.red.lados(k);
+            let lado = lados.iter().position(|l| a_segmento(m, xy(l.desde), xy(l.hasta)) < 6.0);
+            lado.map(Clic::Lado).or_else(|| lote().map(Clic::Lote))
+        });
+        ev.clic = del_lote.or(Some(match cerca {
             Some((i, _)) => Clic::Punto(i),
             None if ver.ejes
                 && let Some(k) = eje() =>
@@ -467,8 +504,8 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, p: &Proyecto, cam: &mut Camara, ver: &Most
             }
             None if let Some(i) = linea() => Clic::Linea(i),
             None if let Some(k) = sobre_plataforma(cam.a_mundo(r, m)).filter(|_| ver.plataforma) => Clic::Plataforma(k),
-            None => Clic::Vacio,
-        });
+            None => lote().map_or(Clic::Vacio, Clic::Lote),
+        }));
     }
     ev
 }
@@ -552,6 +589,7 @@ fn iman(p: &Proyecto, cam: &Camara, r: Rect, ver: &Mostrar, m: Pos2) -> Marca {
     puntos
         .map(|(i, q)| ([q.x, q.y], Some(i)))
         .chain(vertices.map(|(_, q)| ([q.x, q.y], None)))
+        .chain(p.lotes.red.vertices.iter().filter(|_| ver.lotes).map(|q| (*q, None)))
         .map(|c| (d(c.0), c))
         .filter(|(d, _)| *d < 10.0)
         .min_by(|a, b| a.0.total_cmp(&b.0))
@@ -598,6 +636,8 @@ fn dibujar(
                 listo |= resp.double_clicked();
             } else if vale(marca) {
                 z.marcas.push(marca);
+                // Una división es una recta: con el segundo lugar ya está.
+                listo |= z.que == Que::Division && z.completo();
             }
         }
     }

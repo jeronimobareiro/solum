@@ -9,6 +9,10 @@ pub enum Que {
     Plataforma,
     /// Eje de un camino.
     Eje,
+    /// Borde de un terreno para dividir en lotes.
+    Lote,
+    /// Línea de dos puntos que divide un lote.
+    Division,
     /// Zona para filtrar puntos: no queda en el proyecto.
     Zona,
     /// Zona del terreno que se suaviza.
@@ -40,7 +44,7 @@ impl Trazo {
     }
 
     pub fn cerrado(&self) -> bool {
-        !matches!(self.que, Que::Linea(Clase::Breakline) | Que::Eje)
+        !matches!(self.que, Que::Linea(Clase::Breakline) | Que::Eje | Que::Division)
     }
 
     pub fn completo(&self) -> bool {
@@ -64,6 +68,8 @@ impl Trazo {
             Que::Linea(Clase::Hueco) => "Marcá la zona sin terreno, como un edificio",
             Que::Plataforma => "Marcá los vértices de la plataforma",
             Que::Eje => "Marcá el comienzo, cada cambio de dirección y el final",
+            Que::Lote => "Marcá los vértices del terreno",
+            Que::Division => "Marcá dos lugares: el lote se corta por esa recta",
             Que::Zona => "Marcá la zona de los puntos que buscás",
             Que::Suavizar => "Marcá la zona que querés suavizar",
             Que::Punto => "Tocá dónde va el punto nuevo",

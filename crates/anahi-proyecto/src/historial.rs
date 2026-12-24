@@ -145,6 +145,9 @@ pub fn describir(a: &Estado, b: &Estado) -> String {
     if a.ejes != b.ejes {
         return crate::ejes::describir(&a.ejes, &b.ejes);
     }
+    if a.lotes != b.lotes {
+        return crate::lotes::describir(&a.lotes, &b.lotes);
+    }
     if a.sistema != b.sistema {
         return format!("Coordenadas en {}", b.sistema);
     }
@@ -230,6 +233,7 @@ mod pruebas {
             plataformas: Vec::new(),
             factores: Default::default(),
             ejes: Vec::new(),
+            lotes: Default::default(),
             comparado: None,
             sistema: String::new(),
             caratula: Default::default(),

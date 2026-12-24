@@ -13,6 +13,7 @@ cargo test
 - `crates/anahi-geom`: geometría de Anahi, el núcleo de Solum.
 - `crates/anahi-codigos`, `anahi-cogo`: líneas por código de campo y cálculos con coordenadas.
 - `crates/anahi-dxf`, `anahi-nube`, `anahi-grilla`, `anahi-crudos`: dibujos DXF, nubes LAS, LAZ y E57, grillas GeoTIFF y ASCII, modelos de geoide, y mediciones de estación total.
+- `crates/anahi-parcelas`: lotes que comparten sus linderos.
 - `crates/anahi-coord`: coordenadas UTM y factor de cuadrícula.
 - `crates/anahi-memoria`: la memoria de cálculo y las láminas en PDF.
 - `crates/anahi-proyecto`: un proyecto abierto, con sus resultados y su historial.

@@ -9,7 +9,7 @@ use anahi_memoria::{
 };
 
 use crate::numeros::{corto, num};
-use crate::salidas::{Acarreo, Camino, Masas, Movimiento, Resultados};
+use crate::salidas::{Acarreo, Camino, Lote, Masas, Movimiento, Resultados};
 use crate::sistema::utm;
 use crate::{Curva, Proyecto};
 
@@ -47,6 +47,7 @@ impl Proyecto {
             capitulos.push(self.de_volumenes(&r));
         }
         capitulos.extend(self.de_caminos(&r));
+        capitulos.extend(self.de_lotes(&r));
         if let Some(c) = self.de_comparacion(&r) {
             capitulos.push(c);
         }
@@ -89,6 +90,8 @@ impl Proyecto {
         Memoria {
             titulo: if tierra {
                 "Memoria de movimiento de tierras"
+            } else if !r.lotes.is_empty() {
+                "Memoria del loteo"
             } else {
                 "Memoria del terreno"
             }
@@ -355,6 +358,89 @@ impl Proyecto {
         Some(Capitulo {
             titulo: "Caminos".to_owned(),
             bloques,
+        })
+    }
+
+    fn de_lotes(&self, r: &Resultados) -> Option<Capitulo> {
+        if r.lotes.is_empty() {
+            return None;
+        }
+        let trazos = (0..r.lotes.len())
+            .map(|k| self.trazo(Clase::Lote, self.lotes.red.poligono(k), true))
+            .collect();
+        let rotulos = (r.lotes.iter().enumerate())
+            .map(|(k, l)| {
+                let c = anahi_parcelas::centro(&self.lotes.red.poligono(k));
+                Rotulo {
+                    clase: Clase::Lote,
+                    en: [self.origen[0] + c[0], self.origen[1] + c[1]],
+                    texto: l.nombre.as_str().into(),
+                    giro: 0.0,
+                }
+            })
+            .collect();
+        let suma = |f: fn(&Lote) -> f64| r.lotes.iter().map(f).sum::<f64>();
+        let medidas = if r.cuadricula.is_some() {
+            "Las distancias y superficies son las del plano de la cuadrícula, no las medidas sobre el terreno."
+        } else {
+            ""
+        };
+        Some(Capitulo {
+            titulo: "Lotes".to_owned(),
+            bloques: vec![
+                Bloque::Planta(Planta {
+                    titulo: "Lotes en planta".to_owned(),
+                    mapa: None,
+                    trazos,
+                    rotulos,
+                }),
+                Bloque::Tabla(Tabla {
+                    titulo: "Superficies".to_owned(),
+                    columnas: columnas(["Lote", "Superficie (m²)", "Perímetro (m)"]),
+                    filas: (r.lotes.iter())
+                        .map(|l| {
+                            vec![
+                                l.nombre.as_str().into(),
+                                Celda::Numero(l.area, 2),
+                                Celda::Numero(l.perimetro, 2),
+                            ]
+                        })
+                        .collect(),
+                    total: Some(vec!["Total".into(), Celda::Numero(suma(|l| l.area), 2), "".into()]),
+                    nota: medidas.to_owned(),
+                }),
+                Bloque::Tabla(Tabla {
+                    titulo: "Linderos".to_owned(),
+                    columnas: columnas([
+                        "Lote",
+                        "Lado",
+                        "Norte (m)",
+                        "Este (m)",
+                        "Rumbo",
+                        "Distancia (m)",
+                        "Linda con",
+                    ]),
+                    filas: (r.lotes.iter())
+                        .flat_map(|l| {
+                            l.linderos.iter().enumerate().map(|(i, s)| {
+                                vec![
+                                    l.nombre.as_str().into(),
+                                    Celda::Numero(i as f64 + 1.0, 0),
+                                    Celda::Numero(s.desde[0], 3),
+                                    Celda::Numero(s.desde[1], 3),
+                                    s.rumbo.as_str().into(),
+                                    Celda::Numero(s.distancia, 3),
+                                    s.linda_con.as_deref().unwrap_or("Afuera").into(),
+                                ]
+                            })
+                        })
+                        .collect(),
+                    total: None,
+                    nota: "Las coordenadas son las del vértice donde empieza cada lado. Los lados van en sentido \
+                           contrario al reloj."
+                        .to_owned(),
+                }),
+            ],
         })
     }
 

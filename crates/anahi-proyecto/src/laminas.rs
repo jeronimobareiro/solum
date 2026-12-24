@@ -363,6 +363,10 @@ impl Proyecto {
         for l in &self.explanacion.bordes {
             poner(h, Clase::Banqueta, &mut l.iter().copied());
         }
+        for b in self.lotes.red.bordes() {
+            let mut puntas = b.map(|i| self.lotes.red.vertices[i]).into_iter();
+            poner(h, Clase::Lote, &mut puntas);
+        }
         for t in &self.trazados {
             for (cara, a, b) in t.lineas() {
                 let clase = match cara {
@@ -387,6 +391,22 @@ impl Proyecto {
             for (i, s) in [o.nombre.clone(), num(o.forma.cota, 2)].into_iter().enumerate() {
                 let l = h.texto([en[0], en[1] + 3.2 * i as f64], 0.5, s);
                 (l.tam, l.negrita, l.halo, l.pluma) = (2.4, i == 0, true, Pluma::De(Clase::Plataforma));
+            }
+        }
+        for (k, nombre) in self.lotes.nombres.iter().enumerate() {
+            let borde = self.lotes.red.poligono(k);
+            let en = v.papel(anahi_parcelas::centro(&borde));
+            let superficie = format!("{} m²", num(self.lotes.red.area(k), 2));
+            // Lo que no entra en el lote no se escribe.
+            let ancho = |i: usize| {
+                let (a, b) = (borde.iter()).fold((f64::MAX, f64::MIN), |(a, b), q| (a.min(q[i]), b.max(q[i])));
+                (b - a) * v.k
+            };
+            for (i, s) in [nombre.clone(), superficie].into_iter().enumerate() {
+                if s.chars().count() as f64 * 1.0 < ancho(0) && ancho(1) > 5.0 {
+                    let l = h.texto([en[0], en[1] + 2.6 * i as f64], 0.5, s);
+                    (l.tam, l.negrita, l.halo, l.pluma) = (1.9, i == 0, true, Pluma::De(Clase::Lote));
+                }
             }
         }
         clases
@@ -431,7 +451,12 @@ impl Proyecto {
             self.esquina[0] + self.extension[0],
             self.esquina[1] + self.extension[1],
         ];
-        for q in self.trazados.iter().flat_map(|t| &t.linea) {
+        for q in self
+            .trazados
+            .iter()
+            .flat_map(|t| &t.linea)
+            .chain(&self.lotes.red.vertices)
+        {
             c = [c[0].min(q[0]), c[1].min(q[1]), c[2].max(q[0]), c[3].max(q[1])];
         }
         let lado = [(c[2] - c[0]).max(0.1), (c[3] - c[1]).max(0.1)];

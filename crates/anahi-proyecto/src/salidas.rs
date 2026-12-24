@@ -11,6 +11,7 @@ use anahi_geom::{Punto, Volumen};
 use serde::Serialize;
 
 use crate::Proyecto;
+use crate::lotes::Lindero;
 use crate::numeros::num;
 use crate::sistema::Cuadricula;
 
@@ -33,7 +34,16 @@ pub struct Resultados {
     pub comparacion: Option<Comparacion>,
     pub caminos: Vec<Camino>,
     pub obra: Option<Obra>,
+    pub lotes: Vec<Lote>,
     pub avisos: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Lote {
+    pub nombre: String,
+    pub area: f64,
+    pub perimetro: f64,
+    pub linderos: Vec<Lindero>,
 }
 
 /// Plataformas y caminos juntos.
@@ -408,6 +418,14 @@ impl Proyecto {
             caminos: (self.ejes.iter().zip(&self.trazados))
                 .map(|(e, t)| t.resultados(e, self.origen, self.factores.compactacion))
                 .collect(),
+            lotes: (self.lotes.nombres.iter().enumerate())
+                .map(|(k, nombre)| Lote {
+                    nombre: nombre.clone(),
+                    area: self.lotes.red.area(k),
+                    perimetro: self.lotes.red.perimetro(k),
+                    linderos: self.lotes.linderos(k, self.origen),
+                })
+                .collect(),
             avisos: self.avisos(None),
         }
     }
@@ -535,6 +553,19 @@ impl Proyecto {
                     codigo: p.codigo.clone(),
                 })
                 .collect(),
+            lotes: (self.lotes.nombres.iter().enumerate())
+                .map(|(k, nombre)| {
+                    let v = self.lotes.red.poligono(k);
+                    // Un plano de lotes es plano: a la cota cero, donde el terreno no lo tapa.
+                    let plano = |[x, y]: [f64; 2]| en(x, y, 0.0);
+                    obra::Lote {
+                        centro: plano(anahi_parcelas::centro(&v)),
+                        borde: v.into_iter().map(plano).collect(),
+                        nombre: nombre.clone(),
+                        superficie: format!("{} m2", num(self.lotes.red.area(k), 2)),
+                    }
+                })
+                .collect(),
             altura_texto: self.altura_de_texto(),
         }
         .dibujo()?
@@ -617,6 +648,30 @@ impl Proyecto {
         s
     }
 
+    /// Un renglón por lindero, con la superficie de su lote.
+    pub fn csv_lotes(&self) -> String {
+        let celda = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
+        let mut s = "Lote,Superficie,Perímetro,Lado,Norte,Este,Rumbo,Acimut,Distancia,Linda con\n".to_owned();
+        for (k, nombre) in self.lotes.nombres.iter().enumerate() {
+            let (area, perimetro) = (self.lotes.red.area(k), self.lotes.red.perimetro(k));
+            for (i, l) in self.lotes.linderos(k, self.origen).iter().enumerate() {
+                let _ = writeln!(
+                    s,
+                    "{},{area},{perimetro},{},{},{},{},{},{},{}",
+                    celda(nombre),
+                    i + 1,
+                    l.desde[0],
+                    l.desde[1],
+                    celda(&l.rumbo),
+                    l.acimut,
+                    l.distancia,
+                    celda(l.linda_con.as_deref().unwrap_or_default())
+                );
+            }
+        }
+        s
+    }
+
     /// Triángulos de la superficie final, en coordenadas locales.
     pub fn malla_final(&self) -> (Vec<Punto>, Vec<[usize; 3]>) {
         let mut vertices: Vec<Punto> = Vec::new();
@@ -665,7 +720,15 @@ impl Proyecto {
             caras,
         };
         // Pasa por un archivo, como si viniera de otro programa: así el proyecto guarda de dónde salió.
-        let texto = landxml::escribir(&nombre, &self.sistema, std::iter::empty(), &[superficie], &[], fecha);
+        let texto = landxml::escribir(
+            &nombre,
+            &self.sistema,
+            std::iter::empty(),
+            &[superficie],
+            &[],
+            &[],
+            fecha,
+        );
         let l = landxml::leer(&texto)?;
         let fuente = slm::Fuente {
             archivo: format!("{nombre}.xml"),
@@ -740,12 +803,25 @@ impl Proyecto {
         let ejes: Vec<landxml::Eje> = (self.ejes.iter().zip(&self.trazados))
             .map(|(e, t)| t.landxml(e, self.origen))
             .collect();
+        let parcelas: Vec<landxml::Parcela> = (self.lotes.nombres.iter().enumerate())
+            .map(|(k, nombre)| {
+                let v = self.lotes.red.poligono(k);
+                let absoluto = |[x, y]: [f64; 2]| [self.origen[1] + y, self.origen[0] + x];
+                landxml::Parcela {
+                    nombre,
+                    area: self.lotes.red.area(k),
+                    centro: absoluto(anahi_parcelas::centro(&v)),
+                    vertices: v.into_iter().map(absoluto).collect(),
+                }
+            })
+            .collect();
         landxml::escribir(
             &self.nombre,
             &self.sistema,
             puntos.map(|(p, _)| p),
             &superficies,
             &ejes,
+            &parcelas,
             fecha,
         )
     }

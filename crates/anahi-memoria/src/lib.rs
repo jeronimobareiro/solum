@@ -170,6 +170,8 @@ pub enum Clase {
     Eje,
     /// Borde de calzada, banquina o cuneta.
     BordeDeCamino,
+    /// Lindero de un lote.
+    Lote,
     Seccion,
     /// Cada vértice es un punto del levantamiento.
     Punto,

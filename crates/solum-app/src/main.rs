@@ -19,6 +19,7 @@ mod importar_dxf;
 mod importar_grilla;
 mod importar_medicion;
 mod importar_nube;
+mod lotes;
 mod masas;
 mod perfil;
 mod planta;
@@ -60,7 +61,7 @@ fn opciones() -> Opciones {
             "--tema" => o.oscuro = v == "oscuro",
             "--vista" => o.en_3d = v == "3d",
             "--etapa" => {
-                o.etapa = ["terreno", "explanacion", "caminos", "volumenes", "memoria"]
+                o.etapa = ["terreno", "explanacion", "caminos", "lotes", "volumenes", "memoria"]
                     .iter()
                     .position(|e| *e == v)
                     .unwrap_or(0)

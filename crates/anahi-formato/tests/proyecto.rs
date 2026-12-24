@@ -91,6 +91,7 @@ fn documento() -> Documento {
             compactacion: 1.1,
         },
         ejes: Vec::new(),
+        lotes: Default::default(),
         comparado: None,
         ajeno: Ajeno::default(),
     }

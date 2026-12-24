@@ -26,17 +26,19 @@ pub enum Salidas {
     LandXml,
     Puntos,
     Volumenes,
+    Lotes,
     Json,
 }
 
 impl Salidas {
-    pub const TODAS: [Self; 7] = [
+    pub const TODAS: [Self; 8] = [
         Self::Memoria,
         Self::Laminas,
         Self::Dxf,
         Self::LandXml,
         Self::Puntos,
         Self::Volumenes,
+        Self::Lotes,
         Self::Json,
     ];
 
@@ -57,13 +59,13 @@ impl Salidas {
             ],
             Self::Dxf => [
                 "Plano en DXF…",
-                "Curvas, triángulos, plataformas, taludes, líneas y puntos, en capas separadas",
+                "Curvas, triángulos, plataformas, taludes, ejes, lotes, líneas y puntos, en capas separadas",
                 "dxf",
                 "",
             ],
             Self::LandXml => [
                 "LandXML…",
-                "Puntos, superficies, capas y ejes con su rasante y sus secciones, para otros programas",
+                "Puntos, superficies, capas, lotes y ejes con su rasante y sus secciones, para otros programas",
                 "xml",
                 "",
             ],
@@ -73,6 +75,12 @@ impl Salidas {
                 "La tabla de volúmenes, sin redondear",
                 "csv",
                 " volúmenes",
+            ],
+            Self::Lotes => [
+                "Lotes en CSV…",
+                "Superficie, rumbos y distancias de cada lote, sin redondear",
+                "csv",
+                " lotes",
             ],
             Self::Json => [
                 "Resultados en JSON…",
@@ -110,6 +118,8 @@ impl Salidas {
             }
             Self::Puntos => csv(p.csv_puntos()),
             Self::Volumenes => csv(p.csv_volumenes()),
+            Self::Lotes if p.lotes.vacio() => return Err("El proyecto no tiene lotes.".to_owned()),
+            Self::Lotes => csv(p.csv_lotes()),
             Self::Json => serde_json::to_vec_pretty(&p.resultados()).map_err(|e| e.to_string())?,
         })
     }
@@ -215,6 +225,7 @@ mod pruebas {
             plataformas: Vec::new(),
             factores: Default::default(),
             ejes: Vec::new(),
+            lotes: Default::default(),
             comparado: None,
             sistema: String::new(),
             caratula: Default::default(),

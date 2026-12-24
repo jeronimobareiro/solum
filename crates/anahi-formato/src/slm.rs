@@ -22,13 +22,14 @@ const FORMATO: &str = "solum.proyecto";
 const MIMETYPE: &str = "application/x-solum-proyecto";
 const ESQUEMA: u32 = 1;
 /// Módulos que esta versión entiende y hasta qué versión de cada uno.
-const PROPIOS: [(&str, u32); 6] = [
+const PROPIOS: [(&str, u32); 7] = [
     ("proyecto", 1),
     ("fuentes", 4),
     ("terreno", 3),
     ("explanacion", 3),
     ("comparacion", 4),
     ("ejes", 1),
+    ("lotes", 1),
 ];
 /// Tope de lo que se descomprime: un archivo hostil de pocos KB puede declarar terabytes.
 const TOPE: u64 = 1 << 30;
@@ -616,6 +617,20 @@ pub enum Papel {
     A0,
 }
 
+/// Lotes que comparten sus vértices, en norte y este: mover uno mueve a todos los que lo usan.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Lotes {
+    pub vertices: Vec<[f64; 2]>,
+    pub lotes: Vec<Lote>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Lote {
+    pub nombre: String,
+    /// Lugares en la lista de vértices, en sentido contrario al reloj y sin repetir el primero.
+    pub vertices: Vec<usize>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Documento {
     /// Sistema de coordenadas, como lo eligió la persona.
@@ -630,6 +645,7 @@ pub struct Documento {
     pub plataformas: Vec<Plataforma>,
     pub factores: Factores,
     pub ejes: Vec<Eje>,
+    pub lotes: Lotes,
     pub comparado: Option<Comparado>,
     pub ajeno: Ajeno,
 }
@@ -862,8 +878,10 @@ pub fn escribir(d: &Documento) -> Result<Vec<u8>, String> {
         serde_json::to_value(Modulo {
             version,
             miembros: miembros.iter().map(|m| (*m).to_owned()).collect(),
-            // Sin la comparación o sin los ejes, el proyecto se entiende igual.
-            requerido: !miembros.contains(&"comparacion.json") && !miembros.contains(&"ejes.json"),
+            // Sin la comparación, los ejes o los lotes, el proyecto se entiende igual.
+            requerido: !["comparacion.json", "ejes.json", "lotes.json"]
+                .iter()
+                .any(|m| miembros.contains(m)),
         })
         .map_err(|e| error(&e))
     };
@@ -911,6 +929,9 @@ pub fn escribir(d: &Documento) -> Result<Vec<u8>, String> {
     if !d.ejes.is_empty() {
         modulos.insert("ejes".to_owned(), modulo(1, &["ejes.json"])?);
     }
+    if !d.lotes.lotes.is_empty() {
+        modulos.insert("lotes".to_owned(), modulo(1, &["lotes.json"])?);
+    }
     let manifiesto = Manifiesto {
         formato: FORMATO.to_owned(),
         schema_version: ESQUEMA,
@@ -940,6 +961,9 @@ pub fn escribir(d: &Documento) -> Result<Vec<u8>, String> {
     if !d.ejes.is_empty() {
         let ejes = DatosEjes { ejes: d.ejes.clone() };
         miembros.push(("ejes.json".to_owned(), json(serde_json::to_vec_pretty(&ejes))?));
+    }
+    if !d.lotes.lotes.is_empty() {
+        miembros.push(("lotes.json".to_owned(), json(serde_json::to_vec_pretty(&d.lotes))?));
     }
     if let Some((datos, suyos)) = comparado {
         miembros.push(("comparacion.json".to_owned(), datos));
@@ -1042,13 +1066,14 @@ pub fn leer(datos: &[u8]) -> Result<Documento, String> {
     }
     let mut ajeno = Ajeno::default();
     let mut version_explanacion = 1;
-    let (mut hay_comparado, mut hay_ejes) = (false, false);
+    let (mut hay_comparado, mut hay_ejes, mut hay_lotes) = (false, false, false);
     for (nombre, v) in manifiesto.modulos {
         let modulo: Modulo =
             serde_json::from_value(v.clone()).map_err(|e| format!("El módulo «{nombre}» está dañado: {e}"))?;
         if let Some((_, hasta)) = PROPIOS.iter().find(|(n, _)| *n == nombre) {
             hay_comparado |= nombre == "comparacion";
             hay_ejes |= nombre == "ejes";
+            hay_lotes |= nombre == "lotes";
             if nombre == "explanacion" {
                 version_explanacion = modulo.version;
             }
@@ -1181,6 +1206,11 @@ pub fn leer(datos: &[u8]) -> Result<Documento, String> {
     if !ejes.iter().all(Eje::vale) {
         return Err("El proyecto trae un eje con una medida que no es válida.".to_owned());
     }
+    let lotes: Lotes = if hay_lotes {
+        sacar_json(&mut m, "lotes.json")?
+    } else {
+        Lotes::default()
+    };
     ajeno.miembros = m.into_iter().collect();
     Ok(Documento {
         sistema: proyecto.sistema,
@@ -1193,6 +1223,7 @@ pub fn leer(datos: &[u8]) -> Result<Documento, String> {
         plataformas: explanacion.plataformas,
         factores: explanacion.factores,
         ejes,
+        lotes,
         comparado,
         ajeno,
     })

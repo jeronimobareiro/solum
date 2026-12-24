@@ -1,0 +1,10 @@
+[package]
+name = "anahi-parcelas"
+description = "Lotes que comparten sus linderos: dividir, correr, unir y medir"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+

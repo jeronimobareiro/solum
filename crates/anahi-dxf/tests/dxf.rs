@@ -23,6 +23,7 @@ fn ejemplo() -> Obra {
     Obra {
         banquetas: Vec::new(),
         ejes: Vec::new(),
+        lotes: Vec::new(),
         bordes: Vec::new(),
         progresivas: Vec::new(),
         curvas: vec![

@@ -21,6 +21,7 @@ solum: los cálculos de Solum sin abrir la ventana
   solum obra.slm --laminas lam.pdf  láminas a escala, para imprimir
   solum obra.slm --puntos sal.csv   puntos en uso
   solum obra.slm --volumenes s.csv  volúmenes por plataforma
+  solum obra.slm --lotes lotes.csv  superficie, rumbos y distancias de cada lote
 
 Se pueden pedir varias salidas a la vez. El proyecto nunca se modifica.
 Termina con 0 si todo salió bien, 1 si algo falló y 2 si la orden está mal escrita.
@@ -36,6 +37,7 @@ struct Orden {
     laminas: Option<PathBuf>,
     puntos: Option<PathBuf>,
     volumenes: Option<PathBuf>,
+    lotes: Option<PathBuf>,
 }
 
 fn leer_orden(args: impl Iterator<Item = std::ffi::OsString>) -> Result<Orden, String> {
@@ -56,6 +58,7 @@ fn leer_orden(args: impl Iterator<Item = std::ffi::OsString>) -> Result<Orden, S
             "--laminas" => o.laminas = Some(ruta()?),
             "--puntos" => o.puntos = Some(ruta()?),
             "--volumenes" => o.volumenes = Some(ruta()?),
+            "--lotes" => o.lotes = Some(ruta()?),
             otra if otra.starts_with("--") => return Err(format!("No conozco la opción {otra}.")),
             _ if !o.proyecto.as_os_str().is_empty() => return Err("Se abre un proyecto por vez.".to_owned()),
             _ => o.proyecto = PathBuf::from(&a),
@@ -84,6 +87,7 @@ fn hacer(o: &Orden) -> Result<String, String> {
     escribir(&o.dxf, &|| p.dxf())?;
     escribir(&o.puntos, &|| Ok(p.csv_puntos().into_bytes()))?;
     escribir(&o.volumenes, &|| Ok(p.csv_volumenes().into_bytes()))?;
+    escribir(&o.lotes, &|| Ok(p.csv_lotes().into_bytes()))?;
     escribir(&o.laminas, &|| {
         anahi_memoria::lamina::escribir(&p.laminas(fecha::local())?, &letras()?)
     })?;
@@ -176,6 +180,14 @@ fn resumen(r: &Resultados) -> String {
             num(c.relleno, 1),
             num(c.area_comun, 1)
         );
+    }
+    if !r.lotes.is_empty() {
+        s += &format!("\n{:<20}{:>14}{:>14}\n", "Lote", "Superficie m²", "Perímetro m");
+        for l in &r.lotes {
+            s += &format!("{:<20}{:>14}{:>14}\n", l.nombre, num(l.area, 2), num(l.perimetro, 2));
+        }
+        let total: f64 = r.lotes.iter().map(|l| l.area).sum();
+        s += &format!("{:<20}{:>14}\n", "Total", num(total, 2));
     }
     for a in &r.avisos {
         s += &format!("\nAviso: {a}\n");

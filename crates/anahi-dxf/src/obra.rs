@@ -22,10 +22,13 @@ pub const PUNTOS_CODIGO: &str = "SOLUM-PUNTOS-CODIGO";
 pub const EJES: &str = "SOLUM-EJES";
 pub const EJES_BORDES: &str = "SOLUM-EJES-BORDES";
 pub const PROGRESIVAS: &str = "SOLUM-PROGRESIVAS";
+pub const LOTES: &str = "SOLUM-LOTES";
+pub const LOTES_NOMBRE: &str = "SOLUM-LOTES-NOMBRE";
 
 // Los de la ventana de Solum en tema claro, que se distinguen también sobre fondo negro.
 const MAESTRA: [u8; 3] = [0xB4, 0x53, 0x2F];
 const GRIS: [u8; 3] = [0x8C; 3];
+const LOTE: [u8; 3] = [0x8E, 0x6B, 0xBF];
 
 /// Curva de nivel: todos los tramos que tiene una misma cota.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -39,6 +42,15 @@ pub struct Punto {
     pub lugar: Coordenada,
     pub nombre: String,
     pub codigo: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Lote {
+    pub borde: Vec<Coordenada>,
+    /// Dónde van el nombre y la superficie.
+    pub centro: Coordenada,
+    pub nombre: String,
+    pub superficie: String,
 }
 
 /// Todo lo que se puede exportar. Lo que queda vacío no crea su capa.
@@ -62,6 +74,8 @@ pub struct Obra {
     pub contornos: Vec<Vec<Coordenada>>,
     pub huecos: Vec<Vec<Coordenada>>,
     pub puntos: Vec<Punto>,
+    /// Cada uno entero: el lindero entre dos vecinos sale dos veces.
+    pub lotes: Vec<Lote>,
     /// Altura de los textos, en metros. Cero o menos exporta sin textos.
     pub altura_texto: f64,
 }
@@ -128,6 +142,21 @@ impl Obra {
         for (lugar, texto) in self.progresivas.iter().filter(|_| con_textos) {
             let capa = d.capa(PROGRESIVAS, MAESTRA)?;
             d.texto(capa, *lugar, self.altura_texto, texto);
+        }
+        for l in &self.lotes {
+            let capa = d.capa(LOTES, LOTE)?;
+            d.polilinea(capa, sin_repetir(&l.borde).to_vec(), true);
+            for (renglon, texto) in [(0.5, &l.nombre), (-0.8, &l.superficie)] {
+                if con_textos && !texto.trim().is_empty() {
+                    let h = self.altura_texto;
+                    // El texto empieza en su lugar: se corre para que quede más o menos centrado.
+                    let ancho = 0.4 * h * texto.chars().count() as f64;
+                    let c = l.centro;
+                    let lugar = Coordenada::nueva(c.norte + renglon * h, c.este - ancho, c.cota);
+                    let capa = d.capa(LOTES_NOMBRE, LOTE)?;
+                    d.texto(capa, lugar, h, texto);
+                }
+            }
         }
         for p in &self.puntos {
             let capa = d.capa(PUNTOS, GRIS)?;

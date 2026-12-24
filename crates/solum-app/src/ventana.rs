@@ -26,6 +26,7 @@ use crate::controles::{dato, etapa, etiqueta, fila, grupo, grupo_sobre, icono, p
 use crate::estilo::{self, Tema, con_signo, corto, media, num, semi};
 use crate::iconos;
 use crate::importar::{self, Importar, Salida};
+use crate::lotes;
 use crate::masas;
 use crate::perfil;
 use crate::planta::{self, Camara, Clic, Encima, Mostrar};
@@ -36,20 +37,32 @@ use crate::tematico::{self, Color};
 use crate::trazo::{Que, Trazo};
 use crate::vista3d::{self, Malla, Orbita};
 use anahi_geom::{Banqueta, Caida, Franja, Plataforma};
+use anahi_proyecto::lotes::Lotes;
 use anahi_proyecto::sistema;
 use anahi_proyecto::{EQUIDISTANCIAS, Estado, Obra, Proyecto, lado_propuesto, rectangulo, vertices_de};
 
-const ETAPAS: [&str; 5] = ["Terreno", "Explanación", "Caminos", "Volúmenes", "Memoria"];
+const ETAPAS: [&str; 6] = ["Terreno", "Explanación", "Caminos", "Lotes", "Volúmenes", "Memoria"];
 const CAMINOS: usize = 2;
+const LOTEAR: usize = 3;
+const VOLUMENES: usize = 4;
 const TRAER_EJES: &str =
     "Los ejes y las rasantes que exporta otro programa. Tienen que estar en el mismo sistema de coordenadas.";
-/// Las tres últimas, solo con un eje.
-const TABLAS: [&str; 6] = ["Puntos", "Sección A–A′", "Volúmenes", "Perfil", "Secciones", "Masas"];
+/// Las tres de los caminos, solo con un eje; la última, solo con lotes.
+const TABLAS: [&str; 7] = [
+    "Puntos",
+    "Sección A–A′",
+    "Volúmenes",
+    "Perfil",
+    "Secciones",
+    "Masas",
+    "Lotes",
+];
 const PERFIL: usize = 3;
 const SECCIONES: usize = 4;
 const MASAS: usize = 5;
+const LOTES: usize = 6;
 /// Tabla con que abre cada etapa.
-const DE_ENTRADA: [usize; 5] = [0, 1, PERFIL, 2, 2];
+const DE_ENTRADA: [usize; 6] = [0, 1, PERFIL, LOTES, 2, 2];
 
 /// Lo elegido en el árbol o en la planta; decide qué muestra Propiedades.
 #[derive(Clone, Copy, PartialEq)]
@@ -63,6 +76,7 @@ enum Eleccion {
     Linea(usize),
     Plataforma(usize),
     Eje(usize),
+    Lote(usize),
     Diferencias,
     Comparacion,
     Memoria,
@@ -84,8 +98,9 @@ fn capas(etapa: usize, con_ejes: bool) -> Mostrar {
         contornos: true,
         plataforma: etapa > 0,
         ejes: etapa != 0 || con_ejes,
+        lotes: true,
         secciones: etapa == CAMINOS,
-        mapa: etapa > CAMINOS,
+        mapa: etapa > LOTEAR,
         comparacion: false,
     }
 }
@@ -95,9 +110,10 @@ fn eleccion(etapa: usize) -> Eleccion {
         Eleccion::Superficie,
         Eleccion::Plataforma(0),
         Eleccion::Eje(0),
+        Eleccion::Lote(0),
         Eleccion::Diferencias,
         Eleccion::Memoria,
-    ][etapa.min(4)]
+    ][etapa.min(5)]
 }
 
 /// De qué se dibujó la malla: versión del terreno, de los ejes, y si van el diseño y los caminos.
@@ -150,6 +166,7 @@ pub struct Ventana {
     /// Leyenda del color del terreno, con la versión de los datos.
     leyenda: Option<((u64, Color), Arc<Leyenda>)>,
     calculos: Calculos,
+    lotes: lotes::Panel,
     /// Lo que dibuja el panel de cálculos.
     trazos: Vec<Vec<[f64; 2]>>,
 }
@@ -175,7 +192,7 @@ impl Ventana {
             aviso: None,
             oscuro: o.oscuro,
             etapa: o.etapa,
-            tabla: DE_ENTRADA[o.etapa.min(4)],
+            tabla: DE_ENTRADA[o.etapa.min(5)],
             eje: 0,
             seccion_de_eje: None,
             vista_perfil: None,
@@ -208,6 +225,7 @@ impl Ventana {
             agua: Marcado::default(),
             leyenda: None,
             calculos: Calculos::nuevo(),
+            lotes: lotes::Panel::default(),
             trazos: Vec::new(),
             medicion: o.medir.map(|n| Medicion {
                 cuadros: n,
@@ -292,7 +310,7 @@ impl Ventana {
                         ..self.p.estado()
                     }) {
                         self.en_3d = false;
-                        self.ir_a(2);
+                        self.ir_a(VOLUMENES);
                         self.ver_comparacion();
                     }
                 }
@@ -446,6 +464,9 @@ impl Ventana {
         if matches!(self.eleccion, Eleccion::Eje(k) if k >= self.p.ejes.len()) {
             self.eleccion = Eleccion::Eje(0);
         }
+        if matches!(self.eleccion, Eleccion::Lote(k) if k >= self.p.lotes.nombres.len()) {
+            self.eleccion = Eleccion::Lote(0);
+        }
         true
     }
 
@@ -466,6 +487,25 @@ impl Ventana {
     /// Lo mismo que [`Self::cambiar_plataformas`], con los ejes.
     fn cambiar_ejes(&mut self, v: Vec<slm::Eje>) {
         self.rechazo = self.p.poner_ejes(v).err();
+    }
+
+    /// Lo mismo que [`Self::cambiar_plataformas`], con los lotes. Queda elegido el que se dice.
+    fn cambiar_lotes(&mut self, l: Lotes, elegido: usize) {
+        let habia = self.p.lotes.nombres.len();
+        self.rechazo = self.p.poner_lotes(l).err();
+        if self.rechazo.is_none() {
+            self.ver.lotes = true;
+            if self.eleccion != Eleccion::Lote(elegido) || self.p.lotes.nombres.len() != habia {
+                self.lotes.lado = None;
+            }
+            self.eleccion = Eleccion::Lote(elegido);
+        }
+    }
+
+    fn borrar_lote(&mut self, k: usize) {
+        let mut l = Lotes::clone(&self.p.lotes);
+        l.borrar(k);
+        self.cambiar_lotes(l, 0);
     }
 
     fn borrar_eje(&mut self, k: usize) {
@@ -509,6 +549,7 @@ impl Ventana {
             }
             Que::Plataforma => self.ver.plataforma = true,
             Que::Eje => self.ver.ejes = true,
+            Que::Lote | Que::Division => self.ver.lotes = true,
             Que::Lado => self.ver.triangulos = true,
             Que::Punto => self.ver.puntos = true,
             Que::Zona | Que::Suavizar | Que::Gota | Que::Cuenca => {}
@@ -549,6 +590,40 @@ impl Ventana {
                         self.trazo = Some(z);
                     }
                 }
+                return;
+            }
+            Que::Lote => {
+                let borde: Vec<_> = z.marcas.iter().map(|(q, _)| *q).collect();
+                let mut l = Lotes::clone(&self.p.lotes);
+                match l.agregar(&borde) {
+                    Ok(k) => {
+                        if self.etapa != LOTEAR {
+                            self.ir_a(LOTEAR);
+                        }
+                        self.cambiar_lotes(l, k);
+                        self.tabla = LOTES;
+                    }
+                    Err(e) => {
+                        self.aviso = Some(("No se pudo agregar el terreno", e));
+                        self.trazo = Some(z);
+                    }
+                }
+                return;
+            }
+            Que::Division => {
+                if let [(a, _), (b, _)] = z.marcas[..] {
+                    let mut l = Lotes::clone(&self.p.lotes);
+                    let elegido = match self.eleccion {
+                        Eleccion::Lote(k) => k,
+                        _ => 0,
+                    };
+                    match l.cortar_en(a, b) {
+                        // El nuevo puede quedar antes que el elegido.
+                        Ok(nuevo) => self.cambiar_lotes(l, elegido + usize::from(elegido >= nuevo)),
+                        Err(e) => self.rechazo = Some(e),
+                    }
+                }
+                self.trazo = Some(Trazo::nuevo(z.que));
                 return;
             }
             Que::Suavizar => {
@@ -726,7 +801,7 @@ impl Ventana {
 
     fn ir_a(&mut self, etapa: usize) {
         self.etapa = etapa;
-        self.tabla = DE_ENTRADA[etapa.min(4)];
+        self.tabla = DE_ENTRADA[etapa.min(5)];
         self.eleccion = eleccion(etapa);
         if etapa == CAMINOS {
             self.eleccion = Eleccion::Eje(self.eje);
@@ -792,7 +867,7 @@ impl eframe::App for Ventana {
         }
         if matches!(
             self.eleccion,
-            Eleccion::Linea(_) | Eleccion::Plataforma(_) | Eleccion::Eje(_)
+            Eleccion::Linea(_) | Eleccion::Plataforma(_) | Eleccion::Eje(_) | Eleccion::Lote(_)
         ) && libre
             && self.aviso.is_none()
             && self.archivo.pendiente.is_none()
@@ -802,6 +877,7 @@ impl eframe::App for Ventana {
                 Eleccion::Linea(i) => self.borrar_linea(i),
                 Eleccion::Plataforma(k) if k < self.p.plataformas.len() => self.borrar_plataforma(k),
                 Eleccion::Eje(k) if k < self.p.ejes.len() => self.borrar_eje(k),
+                Eleccion::Lote(k) if k < self.p.lotes.nombres.len() => self.borrar_lote(k),
                 _ => {}
             }
         }
@@ -829,7 +905,7 @@ impl eframe::App for Ventana {
                     .show(ui, |ui| self.arbol(ui));
             });
         // El perfil pide más alto que una tabla, y cada uno recuerda el suyo.
-        let (nombre, alto) = if self.tabla >= PERFIL {
+        let (nombre, alto) = if (PERFIL..LOTES).contains(&self.tabla) {
             ("perfil", 330.0)
         } else {
             ("tablas", 210.0)
@@ -991,6 +1067,7 @@ impl Ventana {
         let (p, v, e) = (&self.p, &mut self.ver, &mut self.eleccion);
         let (mut tabla, mut elegir) = (None, false);
         let (mut agregar, mut comparar, mut trazar, mut traer) = (false, false, false, false);
+        let mut delinear = false;
         let tenia_mapa = v.mapa;
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             Frame::new().inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
@@ -1089,6 +1166,28 @@ impl Ventana {
                 traer = true;
             }
             ui.add_space(6.0);
+            titulo_grupo(ui, t, "Lotes");
+            if p.lotes.vacio() {
+                delinear = fila(
+                    ui,
+                    t,
+                    "lotes",
+                    "Dividir un terreno",
+                    "",
+                    matches!(e, Eleccion::Lote(_)),
+                    None,
+                )
+                .clicked();
+            } else {
+                let cuantos = match p.lotes.nombres.len() {
+                    1 => "1 lote".to_owned(),
+                    c => format!("{} lotes", n(c)),
+                };
+                let elegidos = matches!(e, Eleccion::Lote(_));
+                let capa = Some((&mut v.lotes, planta));
+                delinear = fila(ui, t, "lotes", "Lotes", &cuantos, elegidos, capa).clicked();
+            }
+            ui.add_space(6.0);
             titulo_grupo(ui, t, "Otro levantamiento");
             if let Some(c) = &p.comparado {
                 let elegida = *e == Eleccion::Comparacion;
@@ -1117,6 +1216,15 @@ impl Ventana {
         if trazar {
             self.ir_a(CAMINOS);
             self.empezar(Que::Eje);
+        }
+        if delinear {
+            self.en_3d = false;
+            let k = match self.eleccion {
+                Eleccion::Lote(k) => k,
+                _ => 0,
+            };
+            self.ir_a(LOTEAR);
+            self.eleccion = Eleccion::Lote(k);
         }
         if traer {
             self.traer_ejes();
@@ -1204,6 +1312,7 @@ impl Ventana {
                 None => "Explanación".to_owned(),
             },
             Eleccion::Eje(k) => (self.p.ejes.get(k)).map_or_else(|| "Caminos".to_owned(), |e| e.nombre.clone()),
+            Eleccion::Lote(k) => (self.p.lotes.nombres.get(k)).map_or_else(|| "Lotes".to_owned(), Clone::clone),
             Eleccion::Diferencias => "Corte y relleno".to_owned(),
             Eleccion::Comparacion => "Movido entre levantamientos".to_owned(),
             Eleccion::Memoria => "Memoria".to_owned(),
@@ -1415,6 +1524,15 @@ impl Ventana {
                             ui.label(RichText::new(nota).color(t.texto_3));
                         }
                         Eleccion::Eje(k) => pedido = camino::editar(ui, t, p, k, rechazo.as_deref()).map(Pedido::Camino),
+                        Eleccion::Lote(k) => {
+                            let rechazo = rechazo.as_deref();
+                            pedido = if k < p.lotes.nombres.len() {
+                                lotes::editar(ui, t, p, k, &mut self.lotes, rechazo)
+                            } else {
+                                lotes::empezar(ui, t, p, rechazo)
+                            }
+                            .map(Pedido::Lote);
+                        }
                         Eleccion::Comparacion => pedido = comparacion(ui, t, p),
                         Eleccion::Memoria => pedido = memoria(ui, t, p),
                         Eleccion::Codigos => {
@@ -1499,6 +1617,9 @@ impl Ventana {
             Some(Pedido::Plataformas(v)) => self.cambiar_plataformas(v),
             Some(Pedido::Camino(camino::Pedido::Ejes(v))) => self.cambiar_ejes(v),
             Some(Pedido::Camino(camino::Pedido::Borrar(k))) => self.borrar_eje(k),
+            Some(Pedido::Lote(lotes::Pedido::Poner(l, k))) => self.cambiar_lotes(l, k),
+            Some(Pedido::Lote(lotes::Pedido::Rechazo(e))) => self.rechazo = Some(e),
+            Some(Pedido::Lote(lotes::Pedido::Dibujar(que))) => self.empezar(que),
             Some(Pedido::BorrarPlataforma(k)) => self.borrar_plataforma(k),
             Some(Pedido::Terminar) => {
                 let ctx = ui.ctx().clone();
@@ -1543,9 +1664,17 @@ impl Ventana {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 20.0;
                     let con_eje = self.etapa == CAMINOS || !self.p.ejes.is_empty();
-                    let cuantas = if con_eje { TABLAS.len() } else { PERFIL };
-                    for (i, n) in TABLAS.iter().enumerate().take(cuantas) {
-                        if pestana(ui, t, n, self.tabla == i).clicked() {
+                    let con_lotes = !self.p.lotes.vacio();
+                    if self.tabla == LOTES && !con_lotes {
+                        self.tabla = 0;
+                    }
+                    for (i, n) in TABLAS.iter().enumerate() {
+                        let va = match i {
+                            LOTES => con_lotes,
+                            PERFIL.. => con_eje,
+                            _ => true,
+                        };
+                        if va && pestana(ui, t, n, self.tabla == i).clicked() {
                             self.tabla = i;
                         }
                     }
@@ -1563,6 +1692,7 @@ impl Ventana {
                             PERFIL | SECCIONES | MASAS => {
                                 self.p.ejes.get(self.eje).map_or_else(String::new, |e| e.nombre.clone())
                             }
+                            LOTES => format!("{} m² en total", num(self.p.lotes.red.total(), 2)),
                             _ if self.p.plataformas.is_empty() => String::new(),
                             _ => "Volumen exacto entre superficies".to_owned(),
                         };
@@ -1578,6 +1708,7 @@ impl Ventana {
             PERFIL => self.perfil_de_eje(ui),
             SECCIONES => self.secciones_de_eje(ui),
             MASAS => self.masas_de_eje(ui),
+            LOTES => self.tabla_lotes(ui),
             0 => self.tabla_puntos(ui),
             1 => {
                 let [a, b] = self.seccion;
@@ -1750,6 +1881,59 @@ impl Ventana {
         }
     }
 
+    fn tabla_lotes(&mut self, ui: &mut Ui) {
+        let t = self.t();
+        let l = &self.p.lotes;
+        let n = l.nombres.len();
+        let elegido = match self.eleccion {
+            Eleccion::Lote(k) => Some(k),
+            _ => None,
+        };
+        let columnas = ["Lote", "Superficie (m²)", "Perímetro (m)", "Vértices"];
+        let clic = tabla(ui, t, &columnas, n + 1, elegido, None, |i| {
+            if i == n {
+                return vec!["Total".to_owned(), num(l.red.total(), 2), String::new(), String::new()];
+            }
+            vec![
+                l.nombres[i].clone(),
+                num(l.red.area(i), 2),
+                num(l.red.perimetro(i), 2),
+                num(l.red.lotes[i].len() as f64, 0),
+            ]
+        });
+        if let Some(k) = clic.filter(|k| *k < n) {
+            self.elegir_lote(k);
+        }
+    }
+
+    fn elegir_lote(&mut self, k: usize) {
+        if self.eleccion != Eleccion::Lote(k) {
+            self.eleccion = Eleccion::Lote(k);
+            (self.lotes.lado, self.rechazo) = (None, None);
+        }
+    }
+
+    /// Lo mismo que [`Self::editar_vertices`], para un lote y todos los que comparten ese vértice.
+    fn editar_lote(&mut self, k: usize, ev: &planta::Eventos) {
+        let Some(v) = self.p.lotes.red.lotes.get(k) else { return };
+        let mut l = Lotes::clone(&self.p.lotes);
+        let hecho = if let Some((a, (lugar, _))) = ev.vertice {
+            if a.nuevo {
+                l.red.quebrar([v[a.vertice - 1], v[a.vertice % v.len()]], lugar)
+            } else {
+                l.red.mover(v[a.vertice], lugar)
+            }
+        } else if let Some(i) = ev.borrar {
+            l.red.quitar(v[i])
+        } else {
+            return;
+        };
+        match hecho {
+            Ok(()) => self.cambiar_lotes(l, k),
+            Err(e) => self.rechazo = Some(e),
+        }
+    }
+
     fn lienzo(&mut self, ui: &mut Ui) {
         let t = self.t();
         let r = ui.max_rect();
@@ -1790,6 +1974,12 @@ impl Ventana {
                     Eleccion::Eje(k) if self.trazo.is_none() && k < self.p.ejes.len() => Some(k),
                     _ => None,
                 },
+                lote: match self.eleccion {
+                    Eleccion::Lote(k) if self.trazo.is_none() && k < self.p.lotes.nombres.len() => {
+                        Some((k, self.lotes.lado))
+                    }
+                    _ => None,
+                },
                 en_eje: (
                     self.eje,
                     self.marca_eje,
@@ -1823,6 +2013,8 @@ impl Ventana {
                 self.editar_esquinas(k, &ev);
             } else if let Eleccion::Eje(k) = self.eleccion {
                 self.editar_eje(k, &ev);
+            } else if let Eleccion::Lote(k) = self.eleccion {
+                self.editar_lote(k, &ev);
             }
             if ev.seccion_lista {
                 self.trazando = false;
@@ -1839,10 +2031,17 @@ impl Ventana {
                     self.tabla = 0;
                     self.ir_a_fila = Some(i);
                 }
+                Some(Clic::Lado(i)) => self.lotes.lado = Some(i),
                 Some(Clic::Linea(i)) => self.eleccion = Eleccion::Linea(i),
                 Some(Clic::Eje(k)) => self.eleccion = Eleccion::Eje(k),
                 // Trabajando con un camino, tocar al lado no lo suelta.
                 Some(_) if self.etapa == CAMINOS && !self.p.ejes.is_empty() => {}
+                Some(Clic::Lote(k)) if self.etapa == LOTEAR || matches!(self.eleccion, Eleccion::Lote(_)) => {
+                    self.elegir_lote(k);
+                }
+                // En las otras etapas los lotes acompañan y no estorban.
+                Some(Clic::Lote(_)) => self.eleccion = Eleccion::Superficie,
+                Some(Clic::Vacio) if self.etapa == LOTEAR => self.lotes.lado = None,
                 Some(Clic::Plataforma(k)) => self.eleccion = Eleccion::Plataforma(k),
                 Some(Clic::Vacio) => self.eleccion = Eleccion::Superficie,
                 None => {}
@@ -2051,6 +2250,17 @@ impl Ventana {
                             self.empezar(Que::Eje);
                         }
                     }
+                    if self.etapa == LOTEAR {
+                        for (clave, nombre, que) in [
+                            ("contorno", "Dibujar un terreno", Que::Lote),
+                            ("lotes", "Dividir un lote con una línea", Que::Division),
+                        ] {
+                            let activo = self.trazo.as_ref().is_some_and(|z| z.que == que);
+                            if icono(ui, t, clave, nombre, activo, 28.0).clicked() {
+                                self.empezar(que);
+                            }
+                        }
+                    }
                     if self.etapa == 0 {
                         for (clave, nombre, clase) in [
                             ("breakline", "Dibujar una breakline", Clase::Breakline),
@@ -2080,7 +2290,7 @@ impl Ventana {
             let g = ui.painter();
             let gal = g.layout_no_wrap(texto, media(12.0), t.texto);
             let c = Rect::from_min_size(
-                r.min + vec2([262.0, 202.0, 202.0, 170.0][self.etapa.min(3)], 17.0),
+                r.min + vec2([262.0, 202.0, 202.0, 232.0, 170.0][self.etapa.min(4)], 17.0),
                 gal.size() + vec2(20.0, 12.0),
             );
             g.rect(c, 6.0, t.panel, Stroke::new(1.0, t.acento), egui::StrokeKind::Inside);
@@ -2629,6 +2839,7 @@ enum Pedido {
     Comparar,
     Terminar,
     Camino(camino::Pedido),
+    Lote(lotes::Pedido),
     QuitarComparado,
     Filtrar,
     Limpiar,

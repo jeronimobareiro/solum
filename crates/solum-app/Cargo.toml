@@ -20,6 +20,7 @@ anahi-geom = { path = "../anahi-geom" }
 anahi-grilla = { path = "../anahi-grilla" }
 anahi-memoria = { path = "../anahi-memoria" }
 anahi-nube = { path = "../anahi-nube" }
+anahi-parcelas = { path = "../anahi-parcelas" }
 anahi-proyecto = { path = "../anahi-proyecto" }
 eframe = { version = "=0.38.1", default-features = false, features = ["wgpu", "default_fonts", "wayland", "x11"] }
 egui_extras = { version = "=0.38.1", features = ["svg"] }

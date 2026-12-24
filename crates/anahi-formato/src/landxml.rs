@@ -283,6 +283,47 @@ pub enum Forma {
     },
 }
 
+/// Parcela para escribir. Los lugares van en norte y este, sin repetir el primero.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Parcela<'a> {
+    pub nombre: &'a str,
+    pub area: f64,
+    pub centro: [f64; 2],
+    pub vertices: Vec<[f64; 2]>,
+}
+
+fn escribir_parcelas(s: &mut String, parcelas: &[Parcela]) {
+    s.push_str("<Parcels>\n");
+    let mut nombres = HashSet::new();
+    for p in parcelas {
+        // El esquema pide nombres únicos.
+        let mut nombre = p.nombre.to_owned();
+        let mut k = 2;
+        while nombre.is_empty() || !nombres.insert(nombre.clone()) {
+            nombre = format!("{}_{k}", p.nombre);
+            k += 1;
+        }
+        let [n, e] = p.centro;
+        // Escribir en un String no falla.
+        let _ = writeln!(
+            s,
+            "<Parcel name=\"{}\" area=\"{}\"><Center>{n} {e}</Center>\n<CoordGeom>",
+            escape(&nombre),
+            p.area
+        );
+        for (i, [n0, e0]) in p.vertices.iter().enumerate() {
+            let [n1, e1] = p.vertices[(i + 1) % p.vertices.len()];
+            let l = (n1 - n0).hypot(e1 - e0);
+            let _ = writeln!(
+                s,
+                "<Line length=\"{l}\"><Start>{n0} {e0}</Start><End>{n1} {e1}</End></Line>"
+            );
+        }
+        s.push_str("</CoordGeom></Parcel>\n");
+    }
+    s.push_str("</Parcels>\n");
+}
+
 fn escribir_eje(s: &mut String, e: &Eje) {
     // Escribir en un String no falla.
     let nombre = escape(e.nombre.as_str());
@@ -382,6 +423,7 @@ pub fn escribir<'a>(
     puntos: impl Iterator<Item = &'a PuntoLeido>,
     superficies: &[Superficie],
     ejes: &[Eje],
+    parcelas: &[Parcela],
     fecha: [&str; 2],
 ) -> String {
     let mut s = format!(
@@ -456,6 +498,9 @@ pub fn escribir<'a>(
         s.push_str("<Alignments>\n");
         ejes.iter().for_each(|e| escribir_eje(&mut s, e));
         s.push_str("</Alignments>\n");
+    }
+    if !parcelas.is_empty() {
+        escribir_parcelas(&mut s, parcelas);
     }
     s.push_str("</LandXML>\n");
     s
