@@ -151,7 +151,7 @@ pub struct Proyecto {
     pub cruces: Vec<Cruce>,
     pub tin: Tin,
     /// Contornos y huecos que solo limitan el dibujo.
-    solo_vista: (Vec<Vec<[f64; 2]>>, Vec<Vec<[f64; 2]>>),
+    solo_vista: [Vec<Poligono>; 2],
     vista: Option<Tin>,
     pub resumen: Estadisticas,
     /// Lado exterior máximo de un triángulo del borde.
@@ -201,6 +201,9 @@ impl Azar {
         (self.0 >> 40) as f64 / (1u64 << 24) as f64
     }
 }
+
+/// Vértices en coordenadas locales.
+type Poligono = Vec<[f64; 2]>;
 
 /// Separación en planta entre el pie y la parte de arriba de un muro: una superficie no puede ser vertical.
 const ESPESOR_MURO: f64 = 0.01;
@@ -544,7 +547,7 @@ impl Proyecto {
             t.dedup_by_key(|(_, p)| lugar(p));
         }
         let breaklines = quiebres(&lineas, &trazos);
-        let poligonos = |clase: Clase| -> Result<Vec<(bool, Vec<[f64; 2]>)>, String> {
+        let poligonos = |clase: Clase| -> Result<Vec<(bool, Poligono)>, String> {
             (0..lineas.len())
                 .filter(|i| lineas[*i].clase == clase)
                 .map(|i| {
@@ -565,7 +568,7 @@ impl Proyecto {
                 })
                 .collect()
         };
-        let separar = |v: Vec<(bool, Vec<[f64; 2]>)>| -> [Vec<_>; 2] {
+        let separar = |v: Vec<(bool, Poligono)>| -> [Vec<Poligono>; 2] {
             let (vista, recorte): (Vec<_>, Vec<_>) = v.into_iter().partition(|(solo_vista, _)| *solo_vista);
             [recorte, vista].map(|v| v.into_iter().map(|(_, p)| p).collect())
         };
@@ -637,7 +640,7 @@ impl Proyecto {
             trazos,
             cruces,
             tin,
-            solo_vista: (ver_contornos, ver_huecos),
+            solo_vista: [ver_contornos, ver_huecos],
             vista: None,
             resumen: Estadisticas::default(),
             lado_maximo: lado,
@@ -667,7 +670,7 @@ impl Proyecto {
 
     /// Rehace las curvas de nivel con la equidistancia elegida.
     pub fn trazar_curvas(&mut self) {
-        let (contornos, huecos) = &self.solo_vista;
+        let [contornos, huecos] = &self.solo_vista;
         self.vista = if contornos.is_empty() && huecos.is_empty() {
             None
         } else {
