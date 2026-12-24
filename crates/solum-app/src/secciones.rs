@@ -31,13 +31,13 @@ fn muestras(s: &Seccion, izquierda: f64) -> Vec<Muestra> {
     x.dedup_by(|a, b| *a - *b < 1e-9);
     (x.into_iter())
         .filter_map(|x| {
-            let terreno = en_corte(&s.cortes, x)?[0];
+            let [terreno, sin_camino] = en_corte(&s.cortes, x)?;
             let i = v.partition_point(|q| q[0] < x);
-            // Más allá de los pies queda el terreno.
+            // Más allá de los pies queda lo que había: el terreno o una plataforma.
             let fin = match (i.checked_sub(1).map(|i| v[i]), v.get(i)) {
                 (_, Some(q)) if q[0] - x < 1e-9 => q[1],
                 (Some(p), Some(q)) => p[1] + (x - p[0]) / (q[0] - p[0]) * (q[1] - p[1]),
-                _ => terreno,
+                _ => sin_camino,
             };
             Some(Muestra {
                 d: x + izquierda,

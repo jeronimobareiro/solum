@@ -301,6 +301,37 @@ impl Proyecto {
             .zip(&self.ejes)
             .flat_map(|(c, e)| camino(c, e))
             .collect();
+        if let Some(o) = &r.obra {
+            let fila = |nombre: &str, m: Movimiento, signo: f64| {
+                let mut v = vec![Celda::from(nombre)];
+                let numeros = [m.corte, m.relleno, m.corte_suelto, m.corte_para_relleno, m.neto];
+                v.extend(numeros.map(|n| Celda::Numero(signo * n, 1)));
+                v
+            };
+            let mut filas = Vec::new();
+            if !r.plataformas.is_empty() {
+                filas.push(fila("Plataformas", r.total, 1.0));
+                filas.push(fila("En común", o.comun, -1.0));
+            }
+            filas.extend(o.caminos.iter().map(|(nombre, m)| fila(nombre, *m, 1.0)));
+            bloques.push(Bloque::Subtitulo("Toda la obra".to_owned()));
+            bloques.push(Bloque::Tabla(Tabla {
+                titulo: "Corte y relleno, en m³".to_owned(),
+                columnas: columnas([
+                    "Parte",
+                    "Corte",
+                    "Relleno",
+                    "Corte suelto",
+                    "Corte para relleno",
+                    "Sobra o falta",
+                ]),
+                filas,
+                total: Some(fila("Total", o.total, 1.0)),
+                nota: "Donde un camino cruza una plataforma manda el camino, y lo que la plataforma movería ahí se \
+                       descuenta. Si dos caminos se cruzan, la tierra del cruce está contada en los dos."
+                    .to_owned(),
+            }));
+        }
         bloques.push(Bloque::Planta(Planta {
             titulo: "Ejes en planta".to_owned(),
             mapa: None,
@@ -710,7 +741,7 @@ fn camino(c: &Camino, e: &slm::Eje) -> Vec<Bloque> {
                 .collect(),
             total: Some(fila("Total", ["".into(), "".into()], [c.corte, c.relleno])),
             nota: if c.con_seccion_tipo {
-                "Entre el terreno natural y el camino, sin contar las plataformas. Donde van capas, el corte llega \
+                "Entre el terreno natural y el camino, también donde cruza una plataforma. Donde van capas, el corte llega \
                  hasta debajo de ellas. Volumen prismoidal desde la sección anterior, corregido por la curva del eje."
             } else {
                 "Entre el terreno natural y las plataformas, solo en el ancho de las secciones. Volumen prismoidal \
@@ -969,7 +1000,7 @@ mod pruebas {
         assert!((c.alineacion.iter().map(|t| t.largo).sum::<f64>() - c.largo).abs() < 1e-9);
         let m = p.memoria(crate::fecha::local());
         let i = m.capitulos.iter().position(|c| c.titulo == "Caminos").unwrap();
-        assert_eq!(m.capitulos[i].bloques.len(), 7);
+        assert_eq!(m.capitulos[i].bloques.len(), 9);
         let pdf = escribir(&m, &letras()).unwrap();
         assert!(pdf.starts_with(b"%PDF"));
         if let Ok(donde) = std::env::var("SOLUM_MEMORIA") {

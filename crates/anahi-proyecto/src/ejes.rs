@@ -109,6 +109,31 @@ pub fn medida(r: Regla, v: f64) -> String {
     }
 }
 
+/// Toda la tierra de la obra, sin contar dos veces donde un camino cruza una plataforma: ahí manda el camino.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Conjunto {
+    /// Lo que cada plataforma movería donde al final va un camino.
+    pub comun: anahi_geom::Volumen,
+    /// Uno por eje, en el mismo orden. `None` si todavía no tiene rasante o sección tipo.
+    pub caminos: Vec<Option<anahi_geom::Volumen>>,
+    pub total: anahi_geom::Volumen,
+}
+
+/// Volumen de cada pieza entre el terreno y la superficie final: es plana, así que alcanza con su centro.
+fn de_las_piezas<'a>(piezas: impl Iterator<Item = &'a [[f64; 4]]>) -> anahi_geom::Volumen {
+    let mut v = anahi_geom::Volumen::default();
+    for p in piezas {
+        for w in p.windows(2).skip(1) {
+            let (a, b, c) = (p[0], w[0], w[1]);
+            let area = ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])).abs() / 2.0;
+            let dz = [a, b, c].iter().map(|q| q[3] - q[2]).sum::<f64>() / 3.0;
+            v.corte += area * (-dz).max(0.0);
+            v.relleno += area * dz.max(0.0);
+        }
+    }
+    v
+}
+
 /// Lo que no depende del terreno.
 struct Base {
     eje: Eje,
@@ -376,7 +401,20 @@ fn trazar(c: &Cortador, e: &slm::Eje, b: Base) -> Trazado {
         s.retain(|s| *s >= 0.0 && *s <= eje.largo());
         s.sort_by(f64::total_cmp);
         s.dedup_by(|a, b| *a - *b < 0.05);
-        s.into_iter().map(|s| (s, cortar(c, &eje, s, ancho).0)).collect()
+        let mut v: Vec<(f64, Vec<Corte>)> = (s.into_iter()).map(|s| (s, cortar(c, &eje, s, ancho).0)).collect();
+        // Donde el camino entra o sale de una plataforma el talud cambia de golpe: ahí van más juntas.
+        let toca = |c: &[Corte]| c.iter().flatten().any(|q| (q[2] - q[1]).abs() > 1e-6);
+        let mas: Vec<f64> = (v.windows(2))
+            .filter(|w| toca(&w[0].1) || toca(&w[1].1))
+            .flat_map(|w| {
+                let (a, largo) = (w[0].0, w[1].0 - w[0].0);
+                let n = (largo / (paso / 10.0)).ceil().max(1.0);
+                (1..n as usize).map(move |k| a + largo * k as f64 / n)
+            })
+            .collect();
+        v.extend(mas.into_iter().map(|s| (s, cortar(c, &eje, s, ancho).0)));
+        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        v
     } else {
         Vec::new()
     };
@@ -542,7 +580,7 @@ impl Trazado {
             if a.cierra[lado] {
                 let terreno = (self.en_orden().into_iter()).find(|(q, _)| q == s);
                 let mut lejos: Vec<[f64; 2]> = (terreno.iter().flat_map(|(_, c)| c.iter().flatten()))
-                    .map(|q| [signo * q[0], q[1]])
+                    .map(|q| [signo * q[0], q[2]])
                     .filter(|q| q[0] > pie)
                     .collect();
                 lejos.sort_by(|a, b| a[0].total_cmp(&b[0]));
@@ -652,9 +690,14 @@ impl Trazado {
             let z = [s, s - 0.011, s + 0.011].into_iter().find_map(|s| rasante.en(s))?[0];
             // El pedazo de terreno que pasa por el eje.
             let q = (cortes.iter()).find(|c| c[0][0] <= 1e-6 && c[c.len() - 1][0] >= -1e-6)?;
-            let q: Vec<[f64; 2]> = q.iter().map(|p| [p[0], p[1]]).collect();
+            // El talud busca la superficie con las plataformas, pero la tierra se cuenta desde el terreno natural.
+            let [natural, apoyo] = [1, 2].map(|i| q.iter().map(|p| [p[0], p[i]]).collect::<Vec<_>>());
             let giro = self.peralte.as_ref().and_then(|p| p.en(s));
-            Some(armar(&camino.tipo, z, giro, &q))
+            let mut a = armar(&camino.tipo, z, giro, &apoyo);
+            if natural != apoyo {
+                a.areas = areas(&natural, &a.movimiento(&camino.tipo));
+            }
+            Some(a)
         };
         let armadas: Vec<Option<Armada>> = (self.secciones.iter()).map(|s| en(s.distancia, &s.cortes)).collect();
         let mut total = Volumen::default();
@@ -970,6 +1013,7 @@ pub fn en_corte(cortes: &[Corte], s: f64) -> Option<[f64; 2]> {
 impl Proyecto {
     pub(crate) fn recorrer_ejes(&mut self) {
         self.trazados.clear();
+        self.conjunto = None;
         if self.ejes.is_empty() {
             return;
         }
@@ -978,6 +1022,43 @@ impl Proyecto {
         self.trazados = (self.ejes.iter())
             .filter_map(|e| base(e, self.origen).ok().map(|b| trazar(&c, e, b)))
             .collect();
+        self.sumar_caminos();
+    }
+
+    fn sumar_caminos(&mut self) {
+        self.conjunto = None;
+        let caminos: Vec<Option<anahi_geom::Volumen>> = (self.trazados.iter())
+            .map(|t| {
+                let c = t.camino.as_ref().filter(|c| !c.tramos.is_empty())?;
+                let [corte, relleno] = c.total.prismoidal;
+                Some(anahi_geom::Volumen { corte, relleno })
+            })
+            .collect();
+        if caminos.iter().all(Option::is_none) {
+            return;
+        }
+        let de = self.volumen();
+        let mut comun = anahi_geom::Volumen::default();
+        if !self.plataformas.is_empty() {
+            let huella: Vec<_> = self.trazados.iter().flat_map(|t| t.malla().1).collect();
+            let piezas = || (self.explanacion.piezas.iter()).map(|p| p.vertices.as_slice());
+            let afuera = anahi_geom::restar(piezas(), &huella);
+            let afuera = de_las_piezas(afuera.iter().map(|(_, p)| p.as_slice()));
+            // Contra la misma suma, y no contra el total: así un camino que no toca nada descuenta cero justo.
+            let todo = de_las_piezas(piezas());
+            comun.corte = (todo.corte - afuera.corte).max(0.0);
+            comun.relleno = (todo.relleno - afuera.relleno).max(0.0);
+        }
+        let suma =
+            |f: fn(&anahi_geom::Volumen) -> f64| f(&de) - f(&comun) + caminos.iter().flatten().map(f).sum::<f64>();
+        self.conjunto = Some(Conjunto {
+            total: anahi_geom::Volumen {
+                corte: suma(|v| v.corte),
+                relleno: suma(|v| v.relleno),
+            },
+            comun,
+            caminos,
+        });
     }
 
     /// Cambia los ejes sin tocar lo demás. Si no se puede, deja los que estaban.
@@ -1012,6 +1093,7 @@ impl Proyecto {
                 t.construir(e);
                 t.controlar(e);
             }
+            self.sumar_caminos();
         } else {
             self.recorrer_ejes();
         }
@@ -1377,12 +1459,12 @@ mod pruebas {
         assert!(c.total.prismoidal.iter().all(|v| *v > 1.0));
         // La calzada es simétrica: la base ocupa largo por ancho por espesor, también en la curva.
         assert!((c.capas[0] - t.eje.largo() * 6.0 * 0.2).abs() < 1e-6);
-        // Los pies están sobre el terreno.
+        // Los pies están sobre la superficie que había: el terreno o la plataforma.
         for (s, a) in &c.tramos {
             let l = t.eje.en(*s).unwrap();
             for (n, signo) in [(a.lados[0].last().unwrap(), -1.0), (a.lados[1].last().unwrap(), 1.0)] {
                 let [x, y] = l.al_costado(signo * n.distancia);
-                assert!((p.tin.cota(x, y).unwrap() - n.cota).abs() < 1e-6);
+                assert!((p.cotas_de(x, y, false).unwrap().1 - n.cota).abs() < 1e-6);
             }
         }
         // El volumen de la malla contra el terreno, con otro método, da lo mismo.
@@ -1456,6 +1538,63 @@ mod pruebas {
         let c = t.faltas().find(|c| c.regla == Regla::Visibilidad).unwrap();
         // De quien maneja al borde, 1,75 m; cuneta de 0,8 m; y el talud hasta la altura de la visual.
         assert!(c.vale > 2.5 && c.vale < 3.2 && c.limite > c.vale, "{c:?}");
+    }
+
+    #[test]
+    fn el_camino_se_empalma_con_la_plataforma() {
+        let mut p = con_eje(&[[-60.0, -4.0], [60.0, 3.0]]);
+        let mut e = p.ejes.clone();
+        e[0].tipo = Some(calle());
+        e[0].tipo.as_mut().unwrap().capas.clear();
+        e[0].rasante = p.rasante_propuesta(0).unwrap();
+        // La rasante termina un poco arriba, para que cruce la plataforma con talud.
+        for q in &mut e[0].rasante {
+            q.cota += 0.8;
+        }
+        p.poner_ejes(e).unwrap();
+        let c = p.conjunto.clone().unwrap();
+        assert!(c.comun.corte + c.comun.relleno > 1.0, "{c:?}");
+        // Cada pie toca la superficie que hay ahí: la plataforma, o el terreno donde no la hay.
+        let t = &p.trazados[0];
+        for (s, a) in &t.camino.as_ref().unwrap().tramos {
+            let l = t.eje.en(*s).unwrap();
+            for (n, signo) in [(a.lados[0].last().unwrap(), -1.0), (a.lados[1].last().unwrap(), 1.0)] {
+                let [x, y] = l.al_costado(signo * n.distancia);
+                let (natural, fin) = p.cotas_de(x, y, false).unwrap();
+                assert!((fin - n.cota).abs() < 1e-6, "{s} {natural} {fin} {}", n.cota);
+            }
+        }
+        // El total contra una grilla que solo mira la superficie de más arriba en cada lugar.
+        let (caras, _) = t.malla();
+        let mut suma = [0.0f64; 2];
+        let paso = 0.5;
+        let c0 = p.centro();
+        let [x0, y0, x1, y1] = [c0[0] - 75.0, c0[1] - 75.0, c0[0] + 75.0, c0[1] + 75.0];
+        let mut y = y0;
+        while y < y1 {
+            let mut x = x0;
+            while x < x1 {
+                if let Some((natural, fin)) = p.cotas_de(x, y, false) {
+                    let en_el_camino = caras.iter().find_map(|(_, _, [a, b, c])| {
+                        let doble = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
+                        let u = ((x - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (y - a[1])) / doble;
+                        let w = ((b[0] - a[0]) * (y - a[1]) - (x - a[0]) * (b[1] - a[1])) / doble;
+                        (doble.abs() > 1e-9 && u >= 0.0 && w >= 0.0 && u + w <= 1.0)
+                            .then(|| a[2] + u * (b[2] - a[2]) + w * (c[2] - a[2]))
+                    });
+                    let dz = en_el_camino.unwrap_or(fin) - natural;
+                    suma[usize::from(dz > 0.0)] += dz.abs() * paso * paso;
+                }
+                x += paso;
+            }
+            y += paso;
+        }
+        for (grilla, v) in suma.into_iter().zip([c.total.corte, c.total.relleno]) {
+            assert!((grilla - v).abs() < 0.02 * (suma[0] + suma[1]), "{suma:?} {c:?}");
+        }
+        // Sin plataformas no hay nada en común.
+        p.poner_plataformas(Vec::new()).unwrap();
+        assert_eq!(p.conjunto.as_ref().unwrap().comun, anahi_geom::Volumen::default());
     }
 
     #[test]

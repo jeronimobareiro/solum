@@ -545,7 +545,7 @@ fn seccion_tipo(ui: &mut Ui, t: &Tema, e: &mut slm::Eje, trazado: &Trazado) -> b
             for (c, v) in s.capas.iter().zip(&c.capas) {
                 dato(ui, t, &c.nombre, &format!("{} m³", num(*v, 1)));
             }
-            let nota = "Contra el terreno natural, sin contar las plataformas. Donde van las capas se excava hasta debajo de ellas.";
+            let nota = "Contra el terreno natural. Donde cruza una plataforma manda el camino, y el total de la obra está en Volúmenes. Donde van las capas se excava hasta debajo de ellas.";
             ui.label(RichText::new(nota).color(t.texto_3));
         }
     }

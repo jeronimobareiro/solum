@@ -187,6 +187,8 @@ pub struct Proyecto {
     pub version: u64,
     /// Sube con cada cambio de los ejes, que no tocan la superficie.
     pub version_ejes: u64,
+    /// Plataformas y caminos juntos. `None` si no hay ningún camino armado.
+    pub conjunto: Option<ejes::Conjunto>,
 }
 
 fn relieve(x: f64, y: f64) -> f64 {
@@ -723,6 +725,7 @@ impl Proyecto {
             comparacion: None,
             version: 0,
             version_ejes: 0,
+            conjunto: None,
         })
     }
 

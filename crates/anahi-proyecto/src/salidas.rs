@@ -32,7 +32,17 @@ pub struct Resultados {
     pub control: Option<Control>,
     pub comparacion: Option<Comparacion>,
     pub caminos: Vec<Camino>,
+    pub obra: Option<Obra>,
     pub avisos: Vec<String>,
+}
+
+/// Plataformas y caminos juntos.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Obra {
+    /// Lo que las plataformas moverían donde va un camino: no entra en el total.
+    pub comun: Movimiento,
+    pub caminos: Vec<(String, Movimiento)>,
+    pub total: Movimiento,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -339,6 +349,13 @@ impl Proyecto {
                     corte: c.volumen.corte,
                     relleno: c.volumen.relleno,
                 }),
+            obra: self.conjunto.as_ref().map(|c| Obra {
+                comun: self.movimiento(c.comun),
+                caminos: (self.ejes.iter().zip(&c.caminos))
+                    .filter_map(|(e, v)| Some((e.nombre.clone(), self.movimiento((*v)?))))
+                    .collect(),
+                total: self.movimiento(c.total),
+            }),
             caminos: (self.ejes.iter().zip(&self.trazados))
                 .map(|(e, t)| t.resultados(e, self.origen))
                 .collect(),
@@ -512,9 +529,9 @@ impl Proyecto {
         s
     }
 
-    /// Volúmenes por plataforma y total, con las columnas de la tabla de la ventana.
+    /// Volúmenes por plataforma, por camino y total, con las columnas de la tabla de la ventana.
     pub fn csv_volumenes(&self) -> String {
-        let mut s = "Plataforma,Cota,Área,Corte,Relleno,Corte suelto,Corte para relleno,Sobra o falta\n".to_owned();
+        let mut s = "Parte,Cota,Área,Corte,Relleno,Corte suelto,Corte para relleno,Sobra o falta\n".to_owned();
         let mut fila = |nombre: &str, cota: String, area: f64, v: Volumen| {
             let m = self.movimiento(v);
             let _ = writeln!(
@@ -531,8 +548,23 @@ impl Proyecto {
         for (o, v) in self.plataformas.iter().zip(&self.explanacion.volumenes) {
             fila(&o.nombre, o.forma.cota.to_string(), o.forma.area(), *v);
         }
+        if let Some(c) = &self.conjunto {
+            if !self.plataformas.is_empty() {
+                let quita = Volumen {
+                    corte: -c.comun.corte,
+                    relleno: -c.comun.relleno,
+                };
+                fila("En común", String::new(), 0.0, quita);
+            }
+            for (e, v) in self.ejes.iter().zip(&c.caminos) {
+                if let Some(v) = v {
+                    fila(&e.nombre, String::new(), 0.0, *v);
+                }
+            }
+        }
         let area = self.plataformas.iter().map(|o| o.forma.area()).sum();
-        fila("Total", String::new(), area, self.volumen());
+        let total = self.conjunto.as_ref().map_or_else(|| self.volumen(), |c| c.total);
+        fila("Total", String::new(), area, total);
         s
     }
 

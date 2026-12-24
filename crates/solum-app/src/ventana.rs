@@ -1635,7 +1635,7 @@ impl Ventana {
     fn tabla_volumenes(&mut self, ui: &mut Ui) {
         let t = self.t();
         let columnas = [
-            "Plataforma",
+            "Parte",
             "Cota (m)",
             "Área (m²)",
             "Corte (m³)",
@@ -1663,25 +1663,42 @@ impl Ventana {
             Eleccion::Plataforma(k) => Some(k),
             _ => None,
         };
-        let filas = if n == 0 { 0 } else { n + 2 };
-        let clic = tabla(ui, t, &columnas, filas, elegida, None, |i| {
-            let (cabeza, v) = match p.plataformas.get(i) {
-                Some(o) => {
-                    let f = &o.forma;
-                    let v = p.explanacion.volumenes.get(i).copied().unwrap_or_default();
-                    ([o.nombre.clone(), num(f.cota, 2), num(f.area(), 1)], Some(v))
-                }
-                None if i == n => {
-                    let area: f64 = p.plataformas.iter().map(|o| o.forma.area()).sum();
-                    (["Total".to_owned(), String::new(), num(area, 1)], Some(p.volumen()))
-                }
-                None => {
-                    let paso = control.map_or_else(String::new, |c| format!("celda {} m", num(c.paso, 2)));
-                    (["Control".to_owned(), paso, String::new()], control.map(|c| c.volumen))
-                }
-            };
-            let v = v.map_or_else(|| ["…"; 5].map(str::to_owned), numeros);
-            cabeza.into_iter().chain(v).collect()
+        // Plataformas, lo que comparten con los caminos, los caminos, el total y el control.
+        let con_nombre = |nombre: &str| [nombre.to_owned(), String::new(), String::new()];
+        let mut filas: Vec<([String; 3], [String; 5])> = (p.plataformas.iter().enumerate())
+            .map(|(i, o)| {
+                let f = &o.forma;
+                let v = p.explanacion.volumenes.get(i).copied().unwrap_or_default();
+                ([o.nombre.clone(), num(f.cota, 2), num(f.area(), 1)], numeros(v))
+            })
+            .collect();
+        if let Some(c) = &p.conjunto {
+            if n > 0 {
+                let quita = numeros(anahi_geom::Volumen {
+                    corte: -c.comun.corte,
+                    relleno: -c.comun.relleno,
+                });
+                filas.push((con_nombre("En común"), quita));
+            }
+            let caminos = p.ejes.iter().zip(&c.caminos);
+            filas.extend(caminos.filter_map(|(e, v)| Some((con_nombre(&e.nombre), numeros((*v)?)))));
+        }
+        if !filas.is_empty() {
+            let area: f64 = p.plataformas.iter().map(|o| o.forma.area()).sum();
+            let area = if n > 0 { num(area, 1) } else { String::new() };
+            let total = p.conjunto.as_ref().map_or_else(|| p.volumen(), |c| c.total);
+            filas.push((["Total".to_owned(), String::new(), area], numeros(total)));
+        }
+        if n > 0 {
+            let paso = control.map_or_else(String::new, |c| format!("celda {} m", num(c.paso, 2)));
+            // La grilla controla las plataformas solas, sin los caminos.
+            let de = if p.conjunto.is_some() { "plataformas" } else { "" };
+            let v = control.map_or_else(|| ["…"; 5].map(str::to_owned), |c| numeros(c.volumen));
+            filas.push((["Control".to_owned(), paso, de.to_owned()], v));
+        }
+        let clic = tabla(ui, t, &columnas, filas.len(), elegida, None, |i| {
+            let (cabeza, v) = &filas[i];
+            cabeza.iter().chain(v).cloned().collect()
         });
         if let Some(k) = clic {
             self.eleccion = if k < n {
@@ -2156,7 +2173,7 @@ fn memoria(ui: &mut Ui, t: &Tema, p: &mut Proyecto) -> Option<Pedido> {
 fn volumenes(ui: &mut Ui, t: &Tema, p: &Proyecto, de: Option<usize>) {
     let v = match de {
         Some(k) => p.explanacion.volumenes.get(k).copied().unwrap_or_default(),
-        None => p.volumen(),
+        None => p.conjunto.as_ref().map_or_else(|| p.volumen(), |c| c.total),
     };
     let m3 = |v: f64| format!("{} m³", num(v, 1));
     let f = p.factores;
