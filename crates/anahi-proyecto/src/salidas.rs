@@ -57,6 +57,7 @@ pub struct Camino {
     pub peraltes: Vec<PeralteDeCurva>,
     /// Progresiva, y pendiente hacia afuera de la calzada izquierda y derecha: entre dos, varía parejo.
     pub giro: Vec<(String, [f64; 2])>,
+    pub sobreanchos: Vec<SobreanchoDeCurva>,
     pub secciones: Vec<Seccion>,
     pub corte: f64,
     pub relleno: f64,
@@ -74,6 +75,18 @@ pub struct PeralteDeCurva {
     /// Donde está completo.
     pub desde: String,
     pub hasta: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct SobreanchoDeCurva {
+    /// Contado desde 1.
+    pub vertice: usize,
+    pub radio: f64,
+    /// El lado de adentro, que es el que se ensancha.
+    pub derecha: bool,
+    pub ancho: f64,
+    /// Dónde empieza, dónde está completo, hasta dónde, y dónde termina.
+    pub lugares: [String; 4],
 }
 
 /// Una medida del eje contra su límite, ya escritas con su unidad.

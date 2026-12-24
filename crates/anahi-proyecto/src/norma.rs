@@ -93,6 +93,51 @@ fn clotoide(c: Categoria, v: u32) -> Option<f64> {
     })
 }
 
+/// Radio, y sobreancho para calzadas de 7,2, 6,6 y 6,0 m: de 50 km/h en más, cada 10. Tabla 3.1_24, dos carriles.
+/// Donde la fila se corta, el manual no da valor para esa velocidad.
+#[rustfmt::skip]
+const SOBREANCHOS: [(f64, [&[f64]; 3]); 23] = [
+    (3000.0, [&[0.0, 0.0, 0.0, 0.0, 0.0, 0.0], &[0.2, 0.3, 0.3, 0.3, 0.3, 0.3], &[0.5, 0.6, 0.6, 0.6, 0.6, 0.6]]),
+    (2500.0, [&[0.0, 0.0, 0.0, 0.0, 0.0, 0.1], &[0.3, 0.3, 0.3, 0.3, 0.3, 0.4], &[0.6, 0.6, 0.6, 0.6, 0.6, 0.7]]),
+    (2000.0, [&[0.0, 0.0, 0.0, 0.1, 0.1, 0.1], &[0.3, 0.3, 0.3, 0.4, 0.4, 0.4], &[0.6, 0.6, 0.6, 0.7, 0.7, 0.7]]),
+    (1500.0, [&[0.0, 0.1, 0.1, 0.1, 0.1, 0.2], &[0.3, 0.4, 0.4, 0.4, 0.4, 0.5], &[0.6, 0.7, 0.7, 0.7, 0.7, 0.8]]),
+    (1000.0, [&[0.1, 0.2, 0.2, 0.2, 0.3, 0.3], &[0.4, 0.5, 0.5, 0.5, 0.6, 0.6], &[0.7, 0.8, 0.8, 0.8, 0.9, 0.9]]),
+    (900.0, [&[0.2, 0.2, 0.2, 0.3, 0.3, 0.3], &[0.5, 0.5, 0.5, 0.6, 0.6, 0.6], &[0.8, 0.8, 0.8, 0.9, 0.9, 0.9]]),
+    (800.0, [&[0.2, 0.2, 0.3, 0.3, 0.3, 0.4], &[0.5, 0.5, 0.6, 0.6, 0.6, 0.7], &[0.8, 0.8, 0.9, 0.9, 0.9, 1.0]]),
+    (700.0, [&[0.3, 0.3, 0.3, 0.4, 0.4, 0.4], &[0.6, 0.6, 0.6, 0.7, 0.7, 0.7], &[0.9, 0.9, 0.9, 1.0, 1.0, 1.0]]),
+    (600.0, [&[0.3, 0.4, 0.4, 0.4, 0.5, 0.5], &[0.6, 0.7, 0.7, 0.7, 0.8, 0.8], &[0.9, 1.0, 1.0, 1.0, 1.1, 1.1]]),
+    (500.0, [&[0.4, 0.4, 0.5, 0.5, 0.6, 0.6], &[0.7, 0.7, 0.8, 0.8, 0.9, 0.9], &[1.0, 1.0, 1.1, 1.1, 1.2, 1.2]]),
+    (400.0, [&[0.5, 0.6, 0.6, 0.7, 0.7, 0.8], &[0.8, 0.9, 0.9, 1.0, 1.0, 1.1], &[1.1, 1.2, 1.2, 1.3, 1.3, 1.4]]),
+    (300.0, [&[0.7, 0.8, 0.8, 0.9, 1.0, 1.0], &[1.0, 1.1, 1.1, 1.2, 1.3, 1.3], &[1.3, 1.4, 1.4, 1.5, 1.6, 1.6]]),
+    (250.0, [&[0.9, 1.0, 1.0, 1.1, 1.1], &[1.2, 1.3, 1.3, 1.4, 1.4], &[1.5, 1.6, 1.6, 1.7, 1.7]]),
+    (200.0, [&[1.1, 1.2, 1.3, 1.3], &[1.4, 1.5, 1.6, 1.6], &[1.7, 1.8, 1.9, 1.9]]),
+    (150.0, [&[1.5, 1.6, 1.7, 1.8], &[1.8, 1.9, 2.0, 2.1], &[2.1, 2.2, 2.3, 2.4]]),
+    (140.0, [&[1.6, 1.7], &[1.9, 2.0], &[2.2, 2.3]]),
+    (130.0, [&[1.8, 1.8], &[2.1, 2.1], &[2.4, 2.4]]),
+    (120.0, [&[1.9, 2.0], &[2.2, 2.3], &[2.5, 2.6]]),
+    (110.0, [&[2.1, 2.2], &[2.4, 2.5], &[2.7, 2.8]]),
+    (100.0, [&[2.3, 2.4], &[2.6, 2.7], &[2.9, 3.0]]),
+    (90.0, [&[2.5], &[2.8], &[3.1]]),
+    (80.0, [&[2.8], &[3.1], &[3.4]]),
+    (70.0, [&[3.2], &[3.5], &[3.8]]),
+];
+
+/// Hasta qué radio llega la tabla.
+pub const RADIO_CON_SOBREANCHO: f64 = 70.0;
+
+/// Sobreancho de una curva. Con más radio que el de la tabla, ninguno. Entre dos valores de la tabla va el mayor, y por debajo de 0,60 m no hace falta, p. 97.
+pub fn sobreancho(calzada: f64, velocidad: f64, radio: f64) -> Option<f64> {
+    if radio > SOBREANCHOS[0].0 {
+        return None;
+    }
+    let columna = [7.2, 6.6].iter().position(|a| calzada >= a - 1e-9).unwrap_or(2);
+    let ultima = &SOBREANCHOS[SOBREANCHOS.len() - 1];
+    let fila = SOBREANCHOS.iter().find(|f| radio >= f.0 - 1e-9).unwrap_or(ultima).1[columna];
+    let i = ((velocidad - 50.0) / 10.0).ceil().max(0.0) as usize;
+    let v = fila[i.min(fila.len() - 1)];
+    (v >= 0.6).then_some(v)
+}
+
 /// Radio y peralte en %, tabla 3.1_9.
 const CAMINOS: [[f64; 2]; 18] = [
     [350.0, 7.0],
@@ -306,6 +351,44 @@ mod pruebas {
             let d = f / 1.8 + f * f / (254.0 * friccion(v).unwrap());
             assert!((frenado(v).unwrap() - d).abs() < 1.5, "{v}: {d}");
         }
+    }
+
+    /// Las tres calzadas de la tabla difieren en 0,3 m por escalón, y el sobreancho crece con la curva y la velocidad.
+    #[test]
+    fn la_tabla_de_sobreanchos_no_tiene_errores_de_copia() {
+        for (r, [a, b, c]) in SOBREANCHOS {
+            for i in 0..a.len() {
+                assert!(a[i] == 0.0 || (b[i] - a[i] - 0.3).abs() < 1e-9, "{r} {i}");
+                assert!((c[i] - b[i] - 0.3).abs() < 1e-9, "{r} {i}");
+            }
+            assert!(
+                [a, b, c]
+                    .iter()
+                    .all(|v| v.windows(2).all(|w| (0.0..0.11).contains(&(w[1] - w[0]))))
+            );
+        }
+        for w in SOBREANCHOS.windows(2) {
+            assert!(w[1].0 < w[0].0);
+            assert!((0..3).all(|k| w[1].1[k].iter().zip(w[0].1[k]).all(|(p, q)| p >= q)));
+        }
+        assert_eq!(sobreancho(6.0, 50.0, 100.0), Some(2.9));
+        // Entre dos filas, dos velocidades o dos calzadas, el mayor.
+        assert_eq!(sobreancho(6.5, 55.0, 109.0), Some(3.0));
+        assert_eq!(
+            (sobreancho(7.0, 60.0, 250.0), sobreancho(7.3, 60.0, 250.0)),
+            (Some(1.3), Some(1.0))
+        );
+        // Fuera de la tabla: lo último que da.
+        assert_eq!(
+            (sobreancho(6.0, 30.0, 40.0), sobreancho(6.0, 90.0, 100.0)),
+            (Some(3.8), Some(3.0))
+        );
+        // Menos de 0,60 m no hace falta.
+        assert_eq!(
+            (sobreancho(7.2, 60.0, 400.0), sobreancho(7.2, 60.0, 500.0)),
+            (Some(0.6), None)
+        );
+        assert_eq!(sobreancho(6.0, 60.0, 5000.0), None);
     }
 
     #[test]

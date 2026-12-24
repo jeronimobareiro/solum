@@ -83,39 +83,45 @@ fn entrada(g: &Giro, e: f64, arco: f64, clotoide: f64, bombeo: f64) -> Vec<(f64,
     v
 }
 
+/// Todas las curvas del eje, todavía sin peralte.
+pub(crate) fn curvas(eje: &Eje) -> Vec<CurvaPeraltada> {
+    let mut curvas: Vec<CurvaPeraltada> = Vec::new();
+    for t in eje.tramos().iter().filter(|t| t.curvatura != [0.0; 2]) {
+        let k = if t.curvatura[0] == 0.0 {
+            t.curvatura[1]
+        } else {
+            t.curvatura[0]
+        };
+        if curvas.last().is_none_or(|c| c.vertice != t.vertice) {
+            curvas.push(CurvaPeraltada {
+                vertice: t.vertice,
+                radio: 1.0 / k.abs(),
+                signo: k.signum(),
+                peralte: 0.0,
+                lugares: [t.desde; 4],
+                completo: [0.0; 2],
+            });
+        }
+        if let Some(c) = curvas.last_mut() {
+            let hasta = t.hasta();
+            // Cada tramo corre su final y los que siguen.
+            let desde = if t.curvatura[0] == 0.0 {
+                1
+            } else if t.curvatura[1] == 0.0 {
+                3
+            } else {
+                2
+            };
+            c.lugares[desde..].fill(hasta);
+        }
+    }
+    curvas
+}
+
 impl Peralte {
     /// `pedido` da el peralte de cada curva según su vértice y su radio; `None` la deja como la recta.
     pub fn nuevo(eje: &Eje, g: &Giro, pedido: impl Fn(usize, f64) -> Option<f64>) -> Self {
-        let mut curvas: Vec<CurvaPeraltada> = Vec::new();
-        for t in eje.tramos().iter().filter(|t| t.curvatura != [0.0; 2]) {
-            let k = if t.curvatura[0] == 0.0 {
-                t.curvatura[1]
-            } else {
-                t.curvatura[0]
-            };
-            if curvas.last().is_none_or(|c| c.vertice != t.vertice) {
-                curvas.push(CurvaPeraltada {
-                    vertice: t.vertice,
-                    radio: 1.0 / k.abs(),
-                    signo: k.signum(),
-                    peralte: 0.0,
-                    lugares: [t.desde; 4],
-                    completo: [0.0; 2],
-                });
-            }
-            if let Some(c) = curvas.last_mut() {
-                let hasta = t.hasta();
-                // Cada tramo corre su final y los que siguen.
-                let desde = if t.curvatura[0] == 0.0 {
-                    1
-                } else if t.curvatura[1] == 0.0 {
-                    3
-                } else {
-                    2
-                };
-                c.lugares[desde..].fill(hasta);
-            }
-        }
+        let mut curvas = curvas(eje);
         curvas.retain_mut(|c| {
             let e = pedido(c.vertice, c.radio).filter(|e| *e > 0.0);
             c.peralte = e.unwrap_or(0.0);

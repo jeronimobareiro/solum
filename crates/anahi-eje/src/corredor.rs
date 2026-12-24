@@ -186,6 +186,33 @@ pub fn armar(t: &Tipo, rasante: f64, peralte: Option<[f64; 2]>, terreno: &[[f64;
 }
 
 impl Tipo {
+    /// Las partes de cada lado que son calzada: lo que gira con ella y, si nada gira, lo primero que va siempre.
+    fn partes_de_calzada(&self, lado: usize) -> Vec<usize> {
+        let v = &self.lados[lado];
+        match v.iter().find(|p| p.gira).map(|p| p.pendiente) {
+            Some(q) => (0..v.len()).filter(|i| v[*i].gira && v[*i].pendiente == q).collect(),
+            None => v.iter().position(|p| !p.solo_corte).into_iter().collect(),
+        }
+    }
+
+    pub fn ancho_de_calzada(&self) -> f64 {
+        (0..2)
+            .flat_map(|i| self.partes_de_calzada(i).into_iter().map(move |k| (i, k)))
+            .map(|(i, k)| self.lados[i][k].ancho)
+            .sum()
+    }
+
+    /// La misma sección con la calzada más ancha a la izquierda y a la derecha.
+    pub fn ensanchada(&self, mas: [f64; 2]) -> Self {
+        let mut t = self.clone();
+        for (i, mas) in mas.into_iter().enumerate() {
+            if let Some(k) = self.partes_de_calzada(i).last() {
+                t.lados[i][*k].ancho += mas;
+            }
+        }
+        t
+    }
+
     /// Pendiente en recta de lo que gira, a cada lado, y ancho de la calzada desde el eje. `None` si nada gira.
     pub fn calzada(&self) -> Option<([f64; 2], f64)> {
         let recta = |v: &[Parte]| v.iter().find(|p| p.gira).map(|p| p.pendiente);

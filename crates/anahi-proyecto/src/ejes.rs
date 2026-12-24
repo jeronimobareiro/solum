@@ -3,7 +3,7 @@
 
 use anahi_eje::{
     Areas, Armada, Cara, Clase, Control, Ecuacion, Eje, Giro, Limites, Nudo, Parte, Peralte, Progresivas, Quiebre,
-    Rasante, Regla, Tipo, Vertice, Volumen, areas, armar, controlar, despeje, texto, volumen,
+    Rasante, Regla, Sobreancho, Tipo, Vertice, Volumen, areas, armar, controlar, despeje, texto, volumen,
 };
 use anahi_formato::{landxml, slm};
 use anahi_geom::{Cortador, Corte};
@@ -62,6 +62,7 @@ pub struct Trazado {
     pub avisos: Vec<String>,
     /// El giro de la calzada, si el eje lo pide y la sección tipo tiene qué girar.
     pub peralte: Option<Peralte>,
+    pub sobreancho: Option<Sobreancho>,
     /// Contra los límites de diseño, cumplan o no.
     pub controles: Vec<Control>,
     pub camino: Option<Camino>,
@@ -433,6 +434,7 @@ fn trazar(c: &Cortador, e: &slm::Eje, b: Base) -> Trazado {
         total,
         avisos,
         peralte: None,
+        sobreancho: None,
         controles: Vec::new(),
         camino: None,
         medios,
@@ -505,7 +507,7 @@ impl Trazado {
         });
     }
 
-    /// Gira la calzada en cada curva según el peralte del eje.
+    /// Gira y ensancha la calzada en cada curva según el peralte y el sobreancho del eje.
     fn peraltar(&mut self, e: &slm::Eje) {
         self.peralte = e.peralte.as_ref().zip(e.tipo.as_ref()).and_then(|(p, t)| {
             let (recta, ancho) = tipo(t).calzada()?;
@@ -521,6 +523,14 @@ impl Trazado {
                 None => norma::peralte(p.red, radio).map(|q| q.max(bombeo)),
             };
             Some(Peralte::nuevo(&self.eje, &giro, pedido)).filter(|p| !p.curvas.is_empty())
+        });
+        self.sobreancho = e.sobreancho.as_ref().zip(e.tipo.as_ref()).and_then(|(s, t)| {
+            let calzada = tipo(t).ancho_de_calzada();
+            let pedido = |i: usize, radio: f64| match e.vertices.get(i).and_then(|v| v.sobreancho) {
+                Some(a) => Some(a),
+                None => norma::sobreancho(calzada, s.velocidad, radio),
+            };
+            Some(Sobreancho::nuevo(&self.eje, s.largo, pedido)).filter(|s| !s.curvas.is_empty())
         });
     }
 
@@ -653,6 +663,7 @@ impl Trazado {
             .filter(|_| e.tipo.is_some())
             .flat_map(|q| [-0.5, 0.0, 0.5].map(|k| q.distancia + k * q.largo))
             .chain((self.peralte.iter()).flat_map(|p| p.puntos().iter().map(|q| q.0)))
+            .chain((self.sobreancho.iter()).flat_map(|s| s.curvas.iter().flat_map(|c| c.lugares)))
             .filter(|s| *s >= 0.0 && *s <= self.eje.largo())
             .map(|s| (s, cortar(c, &self.eje, s, self.ancho).0))
             .collect();
@@ -693,9 +704,11 @@ impl Trazado {
             // El talud busca la superficie con las plataformas, pero la tierra se cuenta desde el terreno natural.
             let [natural, apoyo] = [1, 2].map(|i| q.iter().map(|p| [p[0], p[i]]).collect::<Vec<_>>());
             let giro = self.peralte.as_ref().and_then(|p| p.en(s));
-            let mut a = armar(&camino.tipo, z, giro, &apoyo);
+            let ancha = (self.sobreancho.as_ref()).map(|q| camino.tipo.ensanchada(q.en(s)));
+            let tipo = ancha.as_ref().unwrap_or(&camino.tipo);
+            let mut a = armar(tipo, z, giro, &apoyo);
             if natural != apoyo {
-                a.areas = areas(&natural, &a.movimiento(&camino.tipo));
+                a.areas = areas(&natural, &a.movimiento(tipo));
             }
             Some(a)
         };
@@ -723,6 +736,17 @@ impl Trazado {
             self.secciones[i].volumen_camino = v;
         }
         camino.total = total;
+        let apretada = (self.sobreancho.iter().flat_map(|s| &s.curvas)).find(|c| {
+            c.radio < norma::RADIO_CON_SOBREANCHO && e.vertices.get(c.vertice).is_some_and(|v| v.sobreancho.is_none())
+        });
+        if let Some(c) = apretada {
+            camino.avisos.push(format!(
+                "La tabla de sobreanchos empieza en un radio de {} m: en el vértice {}, con {} m, puede hacer falta más.",
+                num(norma::RADIO_CON_SOBREANCHO, 0),
+                c.vertice + 1,
+                num(c.radio, 0)
+            ));
+        }
         let abiertas: Vec<f64> = (self.secciones.iter().zip(&armadas))
             .filter(|(_, a)| a.as_ref().is_some_and(|a| a.cierra != [true, true]))
             .map(|(s, _)| s.distancia)
@@ -890,6 +914,15 @@ impl Trazado {
             giro: (self.peralte.iter().flat_map(Peralte::puntos))
                 .filter(|q| q.0 >= 0.0 && q.0 <= self.eje.largo())
                 .map(|(s, p)| (self.escrita(*s, 2), *p))
+                .collect(),
+            sobreanchos: (self.sobreancho.iter().flat_map(|s| &s.curvas))
+                .map(|c| salidas::SobreanchoDeCurva {
+                    vertice: c.vertice + 1,
+                    radio: c.radio,
+                    derecha: c.signo > 0.0,
+                    ancho: c.ancho,
+                    lugares: c.lugares.map(|s| self.escrita(s.clamp(0.0, self.eje.largo()), 2)),
+                })
                 .collect(),
             controles: (self.controles.iter())
                 .map(|c| salidas::ControlDeDiseno {
@@ -1073,9 +1106,8 @@ impl Proyecto {
             // Alcanza con saber si hay: las medidas se apoyan sobre lo ya cortado.
             tipo: e.tipo.as_ref().map(|_| slm::SeccionTipo::default()),
             peralte: None,
-            vertices: (e.vertices.iter())
-                .map(|v| slm::VerticeDeEje { peralte: None, ..*v })
-                .collect(),
+            sobreancho: None,
+            vertices: (e.vertices.iter()).map(sin_medidas).collect(),
             ..e.clone()
         };
         let igual = anteriores.len() == self.ejes.len()
@@ -1118,6 +1150,7 @@ impl Proyecto {
                     este: ((self.origen[0] + q[0]) * 1000.0).round() / 1000.0,
                     radio: 0.0,
                     peralte: None,
+                    sobreancho: None,
                     clotoides: [0.0; 2],
                 };
                 if i > 0 && i + 1 < lugares.len() {
@@ -1148,6 +1181,7 @@ impl Proyecto {
             tipo: None,
             diseno: None,
             peralte: None,
+            sobreancho: None,
         });
         self.poner_ejes(v)?;
         Ok(self.ejes.len() - 1)
@@ -1198,6 +1232,15 @@ fn radio_inicial([a, b, c]: [[f64; 2]; 3], corto: f64) -> f64 {
     ((maximo / paso).floor() * paso).min(1000.0)
 }
 
+/// Solo lo que hace a la planta.
+fn sin_medidas(v: &slm::VerticeDeEje) -> slm::VerticeDeEje {
+    slm::VerticeDeEje {
+        peralte: None,
+        sobreancho: None,
+        ..*v
+    }
+}
+
 pub(crate) fn describir(a: &[slm::Eje], b: &[slm::Eje]) -> String {
     let falta = |x: &[slm::Eje], y: &[slm::Eje]| {
         let o = x.iter().find(|o| !y.contains(o));
@@ -1215,7 +1258,7 @@ pub(crate) fn describir(a: &[slm::Eje], b: &[slm::Eje]) -> String {
     let n = &y.nombre;
     if x.nombre != y.nombre {
         format!("Llamar {n} a {}", x.nombre)
-    } else if x.vertices != y.vertices {
+    } else if !(x.vertices.iter().map(sin_medidas)).eq(y.vertices.iter().map(sin_medidas)) {
         format!("Cambiar el trazado de {n}")
     } else if x.rasante != y.rasante {
         format!("Cambiar la rasante de {n}")
@@ -1228,6 +1271,8 @@ pub(crate) fn describir(a: &[slm::Eje], b: &[slm::Eje]) -> String {
             .ne(y.vertices.iter().map(|v| v.peralte))
     {
         format!("Cambiar el peralte de {n}")
+    } else if x.sobreancho != y.sobreancho || x.vertices != y.vertices {
+        format!("Cambiar el sobreancho de {n}")
     } else if x.diseno != y.diseno {
         format!("Cambiar los límites de diseño de {n}")
     } else if x.tipo != y.tipo {
@@ -1595,6 +1640,59 @@ mod pruebas {
         // Sin plataformas no hay nada en común.
         p.poner_plataformas(Vec::new()).unwrap();
         assert_eq!(p.conjunto.as_ref().unwrap().comun, anahi_geom::Volumen::default());
+    }
+
+    #[test]
+    fn el_sobreancho_ensancha_el_camino() {
+        let mut p = con_eje(&[[-60.0, -20.0], [0.0, 10.0], [60.0, -5.0]]);
+        let mut e = p.ejes.clone();
+        e[0].tipo = Some(calle());
+        e[0].vertices[1].radio = 70.0;
+        p.poner_ejes(e.clone()).unwrap();
+        e[0].rasante = p.rasante_propuesta(0).unwrap();
+        p.poner_ejes(e.clone()).unwrap();
+        let antes = p.trazados[0].camino.as_ref().unwrap().capas[0];
+        e[0].sobreancho = Some(slm::Sobreancho {
+            velocidad: 50.0,
+            largo: 20.0,
+        });
+        p.poner_ejes(e.clone()).unwrap();
+        let t = &p.trazados[0];
+        let c = t.sobreancho.as_ref().unwrap().curvas[0];
+        assert!((c.ancho - 3.8).abs() < 1e-9 && c.signo > 0.0);
+        // La base crece lo que mide el ensanche, con su centro del lado de adentro, que recorre menos.
+        let [a, b, d, f] = c.lugares;
+        let espesor = 0.2;
+        let arco = (d - b) * c.ancho * (1.0 - (3.0 + c.ancho / 2.0) / c.radio);
+        let puntas = (b - a + f - d) / 2.0 * c.ancho;
+        let camino = t.camino.as_ref().unwrap();
+        let crece = camino.capas[0] - antes;
+        assert!(
+            (crece / (espesor * (arco + puntas)) - 1.0).abs() < 0.05,
+            "{crece} {}",
+            espesor * (arco + puntas)
+        );
+        let v = camino.total.prismoidal;
+        let neto = neto_por_malla(&p, &t.malla().0);
+        assert!((neto - (v[0] - v[1])).abs() < 0.03 * (v[0] + v[1]), "{neto} {v:?}");
+        // Escrito a mano manda sobre la tabla, y da lo mismo que calcular todo de nuevo.
+        let anterior = p.ejes.clone();
+        e[0].vertices[1].sobreancho = Some(1.0);
+        assert!(describir(&anterior, &e).starts_with("Cambiar el sobreancho"));
+        p.poner_ejes(e.clone()).unwrap();
+        let rapido = p.trazados[0].camino.as_ref().unwrap().total;
+        assert!((p.trazados[0].sobreancho.as_ref().unwrap().curvas[0].ancho - 1.0).abs() < 1e-9);
+        p.poner_ejes(Vec::new()).unwrap();
+        p.poner_ejes(e.clone()).unwrap();
+        assert_eq!(p.trazados[0].camino.as_ref().unwrap().total, rapido);
+        let d = slm::leer(&slm::escribir(&p.documento()).unwrap()).unwrap();
+        assert_eq!(d.ejes, p.ejes);
+        // Un radio más chico que los de la tabla se avisa.
+        e[0].vertices[1].radio = 40.0;
+        e[0].vertices[1].sobreancho = None;
+        p.poner_ejes(e).unwrap();
+        let avisos = &p.trazados[0].camino.as_ref().unwrap().avisos;
+        assert!(avisos.iter().any(|a| a.contains("tabla de sobreanchos")), "{avisos:?}");
     }
 
     #[test]

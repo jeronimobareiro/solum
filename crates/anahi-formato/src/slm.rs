@@ -149,6 +149,17 @@ pub struct Eje {
     pub diseno: Option<Diseno>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peralte: Option<Peralte>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sobreancho: Option<Sobreancho>,
+}
+
+/// Cuánto se ensancha la calzada en las curvas, según la tabla.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Sobreancho {
+    /// En km/h.
+    pub velocidad: f64,
+    /// En cuánto se gana antes de cada arco. Si la clotoide es más corta, en la clotoide.
+    pub largo: f64,
 }
 
 /// Cómo se inclina la calzada en las curvas.
@@ -281,6 +292,9 @@ pub struct VerticeDeEje {
     /// Tangente. Si falta, el que da la tabla del peralte del eje.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peralte: Option<f64>,
+    /// Si falta, el que da la tabla para el radio, la velocidad y el ancho de la calzada.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sobreancho: Option<f64>,
 }
 
 /// En el lugar que se leía `atras`, la progresiva sigue desde `adelante`.
@@ -353,8 +367,12 @@ impl Eje {
         let peralte_vale = (self.peralte.iter())
             .all(|p| p.borde > 0.0 && p.borde.is_finite() && (0.0..=1.0).contains(&p.en_recta))
             && (self.vertices.iter().filter_map(|v| v.peralte)).all(|e| (0.0..=1.0).contains(&e));
+        let sobreancho_vale = (self.sobreancho.iter())
+            .all(|s| s.velocidad.is_finite() && s.velocidad >= 0.0 && s.largo.is_finite() && s.largo > 0.0)
+            && (self.vertices.iter().filter_map(|v| v.sobreancho)).all(|a| (0.0..=20.0).contains(&a));
         tipo_vale
             && diseno_vale
+            && sobreancho_vale
             && peralte_vale
             && numeros
                 .chain(self.ecuaciones.iter().flat_map(|e| [e.atras, e.adelante]))

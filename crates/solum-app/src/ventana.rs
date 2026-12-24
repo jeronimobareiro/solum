@@ -1875,6 +1875,7 @@ impl Ventana {
             let en = |c: f64| (c * 1000.0).round() / 1000.0;
             let nuevo = slm::VerticeDeEje {
                 peralte: None,
+                sobreancho: None,
                 norte: en(self.p.origen[1] + y),
                 este: en(self.p.origen[0] + x),
                 radio: 0.0,

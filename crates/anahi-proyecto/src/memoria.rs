@@ -698,6 +698,38 @@ fn camino(c: &Camino, e: &slm::Eje) -> Vec<Bloque> {
             nota: "Pendiente hacia afuera del eje: negativa baja. Entre dos progresivas varía parejo.".to_owned(),
         }));
     }
+    if !c.sobreanchos.is_empty() {
+        bloques.push(Bloque::Tabla(Tabla {
+            titulo: "Sobreancho".to_owned(),
+            columnas: columnas([
+                "Vértice",
+                "Radio (m)",
+                "Lado",
+                "Sobreancho (m)",
+                "Empieza",
+                "Completo desde",
+                "Hasta",
+                "Termina",
+            ]),
+            filas: (c.sobreanchos.iter())
+                .map(|s| {
+                    let mut v = vec![
+                        Celda::Numero(s.vertice as f64, 0),
+                        Celda::Numero(s.radio, 2),
+                        if s.derecha { "Derecha" } else { "Izquierda" }.into(),
+                        Celda::Numero(s.ancho, 2),
+                    ];
+                    v.extend(s.lugares.iter().map(|p| Celda::from(p.as_str())));
+                    v
+                })
+                .collect(),
+            total: None,
+            nota:
+                "Se suma a la calzada del lado de adentro de la curva, y varía parejo entre progresivas. El eje no se \
+                   corre."
+                    .to_owned(),
+        }));
+    }
     if let Some(t) = &e.tipo {
         let lados = [("Izquierda", &t.izquierda), ("Derecha", &t.derecha)];
         bloques.push(Bloque::Tabla(Tabla {

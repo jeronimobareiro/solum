@@ -91,6 +91,9 @@ pub fn editar(ui: &mut Ui, t: &Tema, p: &Proyecto, k: usize, rechazo: Option<&st
     if e.vertices.len() > 2 {
         grupo(ui, "Peralte");
         cambio |= peralte(ui, t, e, trazado);
+
+        grupo(ui, "Sobreancho");
+        cambio |= sobreancho(ui, t, e, trazado);
     }
 
     grupo(ui, "Secciones");
@@ -295,6 +298,72 @@ fn limite(
         cambio
     })
     .inner
+}
+
+fn sobreancho(ui: &mut Ui, t: &Tema, e: &mut slm::Eje, trazado: &Trazado) -> bool {
+    let nota = |ui: &mut Ui, s: &str| {
+        ui.label(RichText::new(s).color(t.texto_3));
+    };
+    if e.tipo.is_none() {
+        nota(ui, "Primero agregá la sección tipo: lo que se ensancha es su calzada.");
+        return false;
+    }
+    let velocidad = e.diseno.as_ref().map_or(60.0, |d| d.velocidad);
+    let Some(s) = &mut e.sobreancho else {
+        let ayuda = "Ensancha la calzada del lado de adentro de cada curva, con la tabla del Manual de Carreteras del Paraguay para dos carriles.";
+        if ui.button("Ensanchar las curvas").on_hover_text(ayuda).clicked() {
+            e.sobreancho = Some(slm::Sobreancho { velocidad, largo: 40.0 });
+            return true;
+        }
+        return false;
+    };
+    let mut cambio = campo(ui, t, "Velocidad", &mut s.velocidad, " km/h", 20.0..=140.0);
+    cambio |= campo(ui, t, "Se gana en", &mut s.largo, " m", 1.0..=200.0);
+    if let Some(q) = &trazado.sobreancho {
+        egui::Grid::new("sobreanchos")
+            .num_columns(4)
+            .spacing([6.0, 4.0])
+            .show(ui, |ui| {
+                titulos(ui, t, &["V", "Sobreancho", "Lado", ""]);
+                for c in &q.curvas {
+                    let Some(v) = e.vertices.get_mut(c.vertice) else {
+                        continue;
+                    };
+                    ui.label(format!("{}", c.vertice + 1));
+                    let mut ancho = c.ancho;
+                    let dos = |n: f64, _: std::ops::RangeInclusive<usize>| num(n, 2);
+                    let campo = numero(&mut ancho, 0.05)
+                        .range(0.0..=20.0)
+                        .suffix(" m")
+                        .custom_formatter(dos);
+                    if chico(ui, campo) {
+                        v.sobreancho = Some(ancho);
+                        cambio = true;
+                    }
+                    ui.label(if c.signo > 0.0 { "Derecha" } else { "Izquierda" });
+                    if v.sobreancho.is_some()
+                        && ui
+                            .button("Tabla")
+                            .on_hover_text("Volver al sobreancho de la tabla")
+                            .clicked()
+                    {
+                        v.sobreancho = None;
+                        cambio = true;
+                    }
+                    ui.end_row();
+                }
+            });
+    } else {
+        nota(
+            ui,
+            "Con ese ancho de calzada y esa velocidad, ninguna curva necesita sobreancho.",
+        );
+    }
+    if ui.button("Quitar el sobreancho").clicked() {
+        e.sobreancho = None;
+        cambio = true;
+    }
+    cambio
 }
 
 fn peralte(ui: &mut Ui, t: &Tema, e: &mut slm::Eje, trazado: &Trazado) -> bool {

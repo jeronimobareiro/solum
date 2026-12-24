@@ -374,6 +374,7 @@ fn los_ejes_van_en_un_modulo_que_otra_version_puede_ignorar() {
         radio,
         clotoides: [radio / 4.0, 0.0],
         peralte: Some(0.05),
+        sobreancho: Some(1.2),
     };
     d.ejes = vec![Eje {
         nombre: "Acceso".to_owned(),
@@ -394,6 +395,10 @@ fn los_ejes_van_en_un_modulo_que_otra_version_puede_ignorar() {
             red: anahi_formato::slm::Red::Caminos,
             borde: 0.006,
             en_recta: 0.7,
+        }),
+        sobreancho: Some(anahi_formato::slm::Sobreancho {
+            velocidad: 60.0,
+            largo: 40.0,
         }),
         tipo: None,
         diseno: Some(anahi_formato::slm::Diseno {
