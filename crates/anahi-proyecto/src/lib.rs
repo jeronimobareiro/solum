@@ -19,6 +19,7 @@ pub mod ejes;
 pub mod fecha;
 pub mod historial;
 pub mod importacion;
+pub mod laminas;
 pub mod memoria;
 pub mod norma;
 pub mod numeros;

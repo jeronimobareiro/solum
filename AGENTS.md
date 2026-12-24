@@ -31,7 +31,7 @@ Solum: topografía, superficies y movimiento de tierras. Todo en Rust. El núcle
 | `anahi-cogo` | Distancias, rumbos, intersecciones y cotas entre puntos |
 | `anahi-eje` | Ejes de camino: planta, progresivas, rasante, volumen por secciones y sección tipo |
 | `anahi-coord` | UTM en WGS 84 y SIRGAS 2000, conversión y factor de cuadrícula |
-| `anahi-memoria` | El PDF de la memoria |
+| `anahi-memoria` | Los PDF de la memoria y de las láminas |
 | `anahi-proyecto` | Un proyecto abierto: junta lo anterior, recalcula y lleva el historial |
 | `solum-app` | La ventana |
 | `solum-consola` | El mismo cálculo sin ventana: `solum obra.slm --json` |

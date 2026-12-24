@@ -8,6 +8,7 @@
 //! memoria y no capítulos sueltos, para que ningún informe salga sin decirlos.
 
 mod caratula;
+pub mod lamina;
 mod letra;
 mod lienzo;
 mod numero;
@@ -210,5 +211,10 @@ pub struct Imagen {
 /// El PDF de la memoria, en A4. Si falta algo o un número no es válido dice qué es y dónde está.
 pub fn escribir(m: &Memoria, letras: &Letras) -> Result<Vec<u8>, String> {
     revision::revisar(m)?;
-    pagina::armar(m, letras)?.pdf(m, letras)
+    let ficha = lienzo::Ficha {
+        titulo: format!("{} · {}", m.proyecto, m.titulo),
+        generador: m.generador.clone(),
+        fecha: m.fecha,
+    };
+    pagina::armar(m, letras)?.pdf(&ficha, letras)
 }

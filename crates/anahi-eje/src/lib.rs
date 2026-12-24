@@ -17,7 +17,7 @@ mod visibilidad;
 
 pub use controles::{Control, Limites, Regla, controlar};
 pub use corredor::{Armada, Cara, Nudo, Parte, Tipo, armar};
-pub use peralte::{CurvaPeraltada, Giro, Peralte, Transicion};
+pub use peralte::{CurvaPeraltada, Giro, Peralte, Transicion, curvas};
 pub use planta::{Clase, Eje, Error, Lugar, Tramo, Vertice};
 pub use progresivas::{Ecuacion, Progresivas, leer, texto};
 pub use rasante::{Curva, Quiebre, Rasante};

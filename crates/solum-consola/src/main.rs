@@ -18,6 +18,7 @@ solum: los cálculos de Solum sin abrir la ventana
   solum obra.slm --landxml sal.xml  puntos, terreno y superficie final
   solum obra.slm --dxf plano.dxf    curvas, triángulos, plataformas y taludes por capas
   solum obra.slm --memoria mem.pdf  memoria de cálculo
+  solum obra.slm --laminas lam.pdf  láminas a escala, para imprimir
   solum obra.slm --puntos sal.csv   puntos en uso
   solum obra.slm --volumenes s.csv  volúmenes por plataforma
 
@@ -32,6 +33,7 @@ struct Orden {
     landxml: Option<PathBuf>,
     dxf: Option<PathBuf>,
     memoria: Option<PathBuf>,
+    laminas: Option<PathBuf>,
     puntos: Option<PathBuf>,
     volumenes: Option<PathBuf>,
 }
@@ -51,6 +53,7 @@ fn leer_orden(args: impl Iterator<Item = std::ffi::OsString>) -> Result<Orden, S
             "--landxml" => o.landxml = Some(ruta()?),
             "--dxf" => o.dxf = Some(ruta()?),
             "--memoria" => o.memoria = Some(ruta()?),
+            "--laminas" => o.laminas = Some(ruta()?),
             "--puntos" => o.puntos = Some(ruta()?),
             "--volumenes" => o.volumenes = Some(ruta()?),
             otra if otra.starts_with("--") => return Err(format!("No conozco la opción {otra}.")),
@@ -81,6 +84,9 @@ fn hacer(o: &Orden) -> Result<String, String> {
     escribir(&o.dxf, &|| p.dxf())?;
     escribir(&o.puntos, &|| Ok(p.csv_puntos().into_bytes()))?;
     escribir(&o.volumenes, &|| Ok(p.csv_volumenes().into_bytes()))?;
+    escribir(&o.laminas, &|| {
+        anahi_memoria::lamina::escribir(&p.laminas(fecha::local())?, &letras()?)
+    })?;
     if let Some(ruta) = &o.memoria {
         guardar(
             ruta,

@@ -21,6 +21,7 @@ pub enum Accion {
 #[derive(Clone, Copy)]
 pub enum Salidas {
     Memoria,
+    Laminas,
     Dxf,
     LandXml,
     Puntos,
@@ -29,8 +30,9 @@ pub enum Salidas {
 }
 
 impl Salidas {
-    pub const TODAS: [Self; 6] = [
+    pub const TODAS: [Self; 7] = [
         Self::Memoria,
+        Self::Laminas,
         Self::Dxf,
         Self::LandXml,
         Self::Puntos,
@@ -46,6 +48,12 @@ impl Salidas {
                 "Bases del cálculo, volúmenes y planos a escala, para entregar",
                 "pdf",
                 " memoria",
+            ],
+            Self::Laminas => [
+                "Láminas en PDF…",
+                "Planta general, planta y perfil de los caminos y sus secciones, a escala y con rótulo",
+                "pdf",
+                " láminas",
             ],
             Self::Dxf => [
                 "Plano en DXF…",
@@ -90,6 +98,10 @@ impl Salidas {
             Self::Memoria => {
                 let letras = anahi_memoria::Letras::nuevas(NORMAL, SEMI)?;
                 anahi_memoria::escribir(&p.memoria(fecha::local()), &letras)?
+            }
+            Self::Laminas => {
+                let letras = anahi_memoria::Letras::nuevas(NORMAL, SEMI)?;
+                anahi_memoria::lamina::escribir(&p.laminas(fecha::local())?, &letras)?
             }
             Self::Dxf => p.dxf()?,
             Self::LandXml => {

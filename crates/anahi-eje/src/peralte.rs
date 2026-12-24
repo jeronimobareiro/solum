@@ -84,7 +84,7 @@ fn entrada(g: &Giro, e: f64, arco: f64, clotoide: f64, bombeo: f64) -> Vec<(f64,
 }
 
 /// Todas las curvas del eje, todavía sin peralte.
-pub(crate) fn curvas(eje: &Eje) -> Vec<CurvaPeraltada> {
+pub fn curvas(eje: &Eje) -> Vec<CurvaPeraltada> {
     let mut curvas: Vec<CurvaPeraltada> = Vec::new();
     for t in eje.tramos().iter().filter(|t| t.curvatura != [0.0; 2]) {
         let k = if t.curvatura[0] == 0.0 {

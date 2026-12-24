@@ -1447,6 +1447,7 @@ impl Ventana {
             }
             Some(Pedido::Punto(p)) => self.agregar_punto(p),
             Some(Pedido::Memoria) => self.exportar(Salidas::Memoria),
+            Some(Pedido::Laminas) => self.exportar(Salidas::Laminas),
             Some(Pedido::Mirar(lugar)) => {
                 self.en_3d = false;
                 self.ver.breaklines = true;
@@ -2160,14 +2161,83 @@ fn memoria(ui: &mut Ui, t: &Tema, p: &mut Proyecto) -> Option<Pedido> {
     }
     ui.checkbox(&mut c.con_puntos, "Agregar la lista de puntos");
     ui.add_space(6.0);
-    let pedido = ui
+    let mut pedido = ui
         .button("Guardar la memoria en PDF…")
         .clicked()
         .then_some(Pedido::Memoria);
     ui.add_space(4.0);
     let nota = "Trae avisos, bases del cálculo, terreno, plataformas, volúmenes con su control y planos a escala. Los números son los de esta pantalla.";
     ui.label(RichText::new(nota).color(t.texto_3));
+    ui.add_space(12.0);
+    ui.label(RichText::new("Láminas").font(semi(12.0)).color(t.texto_2));
+    ui.add_space(4.0);
+    laminas(ui, t, &mut p.caratula.laminas, !p.ejes.is_empty());
+    ui.add_space(6.0);
+    if ui.button("Guardar las láminas en PDF…").clicked() {
+        pedido = Some(Pedido::Laminas);
+    }
+    ui.add_space(4.0);
+    let nota = "Planta general y, de cada camino, planta con perfil y secciones. Al imprimir, elegí tamaño real o 100 %: así quedan a escala.";
+    ui.label(RichText::new(nota).color(t.texto_3));
     pedido
+}
+
+/// Papel y escalas de las láminas.
+fn laminas(ui: &mut Ui, t: &Tema, l: &mut slm::Laminas, con_ejes: bool) {
+    use anahi_proyecto::laminas::{ESCALAS, VERTICALES};
+    use slm::Papel;
+    ui.horizontal(|ui| {
+        etiqueta(ui, t, "Papel");
+        egui::ComboBox::from_id_salt("papel")
+            .width(130.0)
+            .selected_text(format!("{:?} apaisado", l.papel))
+            .show_ui(ui, |ui| {
+                for p in [Papel::A4, Papel::A3, Papel::A2, Papel::A1, Papel::A0] {
+                    ui.selectable_value(&mut l.papel, p, format!("{p:?} apaisado"));
+                }
+            });
+    });
+    if !con_ejes {
+        return;
+    }
+    let escala = |e: u32| {
+        if e == 0 {
+            "Automática".to_owned()
+        } else {
+            format!("1:{}", num(f64::from(e), 0))
+        }
+    };
+    for (nombre, v) in [("Caminos", &mut l.camino), ("Secciones", &mut l.secciones)] {
+        ui.horizontal(|ui| {
+            etiqueta(ui, t, nombre);
+            egui::ComboBox::from_id_salt(nombre)
+                .width(130.0)
+                .selected_text(escala(*v))
+                .show_ui(ui, |ui| {
+                    for e in std::iter::once(0).chain(ESCALAS) {
+                        ui.selectable_value(v, e, escala(e));
+                    }
+                });
+        });
+    }
+    let veces = |v: u32| {
+        if v == 0 {
+            "Hasta 10 veces".to_owned()
+        } else {
+            format!("Hasta {v} veces")
+        }
+    };
+    ui.horizontal(|ui| {
+        etiqueta(ui, t, "Alto del perfil");
+        egui::ComboBox::from_id_salt("vertical")
+            .width(130.0)
+            .selected_text(veces(l.vertical))
+            .show_ui(ui, |ui| {
+                for v in VERTICALES {
+                    ui.selectable_value(&mut l.vertical, v, veces(v));
+                }
+            });
+    });
 }
 
 /// Corte, relleno y qué sobra o falta, de una plataforma o de toda la obra.
@@ -2502,6 +2572,7 @@ enum Pedido {
     Filtrar,
     Limpiar,
     Memoria,
+    Laminas,
     UsarFiltrados(bool),
     Estado(Box<Estado>),
     Punto(PuntoLeido),

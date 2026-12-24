@@ -86,11 +86,6 @@ impl Proyecto {
                     .to_owned(),
             );
         }
-        let datos = [
-            ("Ubicación", &c.ubicacion),
-            ("Comitente", &c.comitente),
-            ("Profesional", &c.profesional),
-        ];
         Memoria {
             titulo: if tierra {
                 "Memoria de movimiento de tierras"
@@ -98,22 +93,10 @@ impl Proyecto {
                 "Memoria del terreno"
             }
             .to_owned(),
-            proyecto: if c.obra.trim().is_empty() {
-                r.proyecto.clone()
-            } else {
-                c.obra.clone()
-            },
-            datos: (datos.iter())
-                .filter(|(_, v)| !v.trim().is_empty())
-                .map(|(n, v)| ((*n).to_owned(), v.trim().to_owned()))
-                .collect(),
+            proyecto: self.obra(),
+            datos: self.datos_de_la_obra(),
             fecha,
-            sistema: match utm(&r.sistema) {
-                // Un proyecto viejo dice la zona y no el datum.
-                Some(_) if r.sistema.starts_with("UTM ") => format!("{} (datum sin indicar)", r.sistema),
-                Some(u) => format!("{} (EPSG:{})", u.nombre(), u.epsg()),
-                None => r.sistema.clone(),
-            },
+            sistema: self.sistema_escrito(),
             generador: format!("Solum {}", r.version_solum),
             responsabilidad: "Hecha con Solum, software libre en desarrollo. Los resultados tienen que ser revisados \
                               por un profesional habilitado, que es quien firma y responde por el cálculo."
@@ -130,6 +113,34 @@ impl Proyecto {
             excluidas: excluidos(&r),
             avisos,
             capitulos,
+        }
+    }
+
+    /// El nombre de la obra o, si no se escribió, el del proyecto.
+    pub(crate) fn obra(&self) -> String {
+        let obra = &self.caratula.obra;
+        if obra.trim().is_empty() { &self.nombre } else { obra }.clone()
+    }
+
+    pub(crate) fn datos_de_la_obra(&self) -> Vec<(String, String)> {
+        let c = &self.caratula;
+        let datos = [
+            ("Ubicación", &c.ubicacion),
+            ("Comitente", &c.comitente),
+            ("Profesional", &c.profesional),
+        ];
+        (datos.iter())
+            .filter(|(_, v)| !v.trim().is_empty())
+            .map(|(n, v)| ((*n).to_owned(), v.trim().to_owned()))
+            .collect()
+    }
+
+    pub(crate) fn sistema_escrito(&self) -> String {
+        match utm(&self.sistema) {
+            // Un proyecto viejo dice la zona y no el datum.
+            Some(_) if self.sistema.starts_with("UTM ") => format!("{} (datum sin indicar)", self.sistema),
+            Some(u) => format!("{} (EPSG:{})", u.nombre(), u.epsg()),
+            None => self.sistema.clone(),
         }
     }
 
@@ -427,7 +438,7 @@ impl Proyecto {
     }
 
     /// Un lugar adentro del polígono para su nombre: el centro, o el del triángulo más grande si es una L.
-    fn dentro_de(&self, v: &[[f64; 2]]) -> [f64; 2] {
+    pub(crate) fn dentro_de(&self, v: &[[f64; 2]]) -> [f64; 2] {
         let n = v.len() as f64;
         let c = [
             v.iter().map(|p| p[0]).sum::<f64>() / n,

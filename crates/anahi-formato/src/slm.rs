@@ -562,6 +562,29 @@ pub struct Caratula {
     pub comitente: String,
     pub profesional: String,
     pub con_puntos: bool,
+    pub laminas: Laminas,
+}
+
+/// Cómo se imprimen las láminas. Cero deja que la escala se elija sola.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Laminas {
+    pub papel: Papel,
+    /// Planta y perfil de un camino: 500 es 1:500.
+    pub camino: u32,
+    /// Cuántas veces se estira el perfil en vertical.
+    pub vertical: u32,
+    pub secciones: u32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Papel {
+    A4,
+    #[default]
+    A3,
+    A2,
+    A1,
+    A0,
 }
 
 #[derive(Clone, Debug, PartialEq)]

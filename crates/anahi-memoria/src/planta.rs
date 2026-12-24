@@ -22,7 +22,7 @@ const LETRA: Estilo = normal(7.5);
 const FILA: f32 = 15.0;
 
 impl Clase {
-    fn nombre(self) -> &'static str {
+    pub fn nombre(self) -> &'static str {
         match self {
             Self::Triangulo => "Triángulos",
             Self::Curva => "Curva de nivel",
@@ -43,7 +43,7 @@ impl Clase {
     }
 
     /// Los colores son los de la ventana, en su tema claro.
-    fn linea(self) -> Linea {
+    pub(crate) fn linea(self) -> Linea {
         let (c, grosor, guion) = match self {
             Self::Triangulo => (0xCDC4BC, 0.25, None),
             Self::Curva => (0xD99A80, 0.4, None),
@@ -243,7 +243,7 @@ pub fn dibujar(h: &mut Hoja<'_>, p: &Planta) -> Result<(), String> {
 }
 
 /// Saca los vértices que en el papel caen encima del anterior. Una curva de un levantamiento denso trae miles.
-fn aligerar(puntos: impl Iterator<Item = [f32; 2]>) -> Vec<[f32; 2]> {
+pub fn aligerar(puntos: impl Iterator<Item = [f32; 2]>) -> Vec<[f32; 2]> {
     let mut salida: Vec<[f32; 2]> = Vec::new();
     let mut salteado = None;
     for q in puntos {

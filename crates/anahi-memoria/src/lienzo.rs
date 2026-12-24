@@ -12,8 +12,8 @@ use krilla::page::PageSettings;
 use krilla::paint::{Fill, FillRule, LineCap, LineJoin, Stroke, StrokeDash};
 use krilla::surface::Surface;
 
+use crate::Fecha;
 use crate::letra::{Letras, Renglon};
-use crate::{Fecha, Memoria};
 
 pub const HOJA: [f32; 2] = [595.276, 841.89];
 
@@ -124,11 +124,29 @@ pub struct Enlace {
     pub destino: (usize, f32),
 }
 
-#[derive(Default)]
+/// Lo que el PDF dice de sí mismo.
+pub struct Ficha {
+    pub titulo: String,
+    pub generador: String,
+    pub fecha: Fecha,
+}
+
 pub struct Lienzo {
+    pub hoja: [f32; 2],
     pub paginas: Vec<Vec<Dibujo>>,
     pub marcas: Vec<Marca>,
     pub enlaces: Vec<Enlace>,
+}
+
+impl Default for Lienzo {
+    fn default() -> Self {
+        Self {
+            hoja: HOJA,
+            paginas: Vec::new(),
+            marcas: Vec::new(),
+            enlaces: Vec::new(),
+        }
+    }
 }
 
 fn relleno(c: Color) -> Fill {
@@ -251,11 +269,11 @@ fn momento(f: Fecha) -> DateTime {
 }
 
 impl Lienzo {
-    pub fn pdf(self, m: &Memoria, letras: &Letras) -> Result<Vec<u8>, String> {
-        let error = || "No se pudo escribir el PDF de la memoria.".to_owned();
+    pub fn pdf(self, f: &Ficha, letras: &Letras) -> Result<Vec<u8>, String> {
+        let error = || "No se pudo escribir el PDF.".to_owned();
         let mut doc = krilla::Document::new();
         for (i, pagina) in self.paginas.into_iter().enumerate() {
-            let hoja = PageSettings::from_wh(HOJA[0], HOJA[1]).ok_or_else(error)?;
+            let hoja = PageSettings::from_wh(self.hoja[0], self.hoja[1]).ok_or_else(error)?;
             let mut p = doc.start_page_with(hoja);
             let mut s = p.surface();
             for d in pagina {
@@ -290,10 +308,10 @@ impl Lienzo {
         doc.set_outline(indice);
         doc.set_metadata(
             Metadata::new()
-                .title(format!("{} · {}", m.proyecto, m.titulo))
+                .title(f.titulo.clone())
                 .language("es".to_owned())
-                .creator(m.generador.clone())
-                .creation_date(momento(m.fecha)),
+                .creator(f.generador.clone())
+                .creation_date(momento(f.fecha)),
         );
         doc.finish().map_err(|e| format!("{} {e}", error()))
     }

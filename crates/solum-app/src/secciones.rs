@@ -5,45 +5,19 @@ use eframe::egui::{Align, Layout, RichText, Ui, UiBuilder, vec2};
 
 use anahi_formato::slm;
 use anahi_proyecto::Muestra;
-use anahi_proyecto::ejes::{Seccion, Trazado, en_corte};
+use anahi_proyecto::ejes::{Seccion, Trazado};
 
 use crate::estilo::{Tema, num, semi};
 use crate::seccion::{self, Puntas};
 use crate::ventana::tabla;
 
-/// La sección para dibujar: contra el camino, si lo hay, o contra las plataformas.
+/// La sección para dibujar, con las distancias desde su borde izquierdo.
 fn muestras(s: &Seccion, izquierda: f64) -> Vec<Muestra> {
-    let camino = s.camino.as_ref().map(|c| c.superficie()).filter(|v| v.len() > 1);
-    let Some(v) = camino else {
-        let puntos = s.cortes.iter().flatten();
-        return puntos
-            .map(|q| Muestra {
-                d: q[0] + izquierda,
-                terreno: q[1],
-                fin: q[2],
-            })
-            .collect();
-    };
-    let mut x: Vec<f64> = (s.cortes.iter().flatten().map(|q| q[0]))
-        .chain(v.iter().map(|q| q[0]))
-        .collect();
-    x.sort_by(f64::total_cmp);
-    x.dedup_by(|a, b| *a - *b < 1e-9);
-    (x.into_iter())
-        .filter_map(|x| {
-            let [terreno, sin_camino] = en_corte(&s.cortes, x)?;
-            let i = v.partition_point(|q| q[0] < x);
-            // Más allá de los pies queda lo que había: el terreno o una plataforma.
-            let fin = match (i.checked_sub(1).map(|i| v[i]), v.get(i)) {
-                (_, Some(q)) if q[0] - x < 1e-9 => q[1],
-                (Some(p), Some(q)) => p[1] + (x - p[0]) / (q[0] - p[0]) * (q[1] - p[1]),
-                _ => sin_camino,
-            };
-            Some(Muestra {
-                d: x + izquierda,
-                terreno,
-                fin,
-            })
+    (s.muestras().into_iter())
+        .map(|[d, terreno, fin]| Muestra {
+            d: d + izquierda,
+            terreno,
+            fin,
         })
         .collect()
 }
