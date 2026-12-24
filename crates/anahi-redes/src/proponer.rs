@@ -40,10 +40,13 @@ impl Red {
         let mut mejor: Option<(f64, Self)> = None;
         for peso in PESOS {
             let mut r = self.clone();
-            let mut excava = 0.0;
             for (i, techo) in orden.iter().zip(&techos) {
-                excava -= r.acomodar(*i, techo, peso)?;
+                r.acomodar(*i, techo, peso)?;
             }
+            for (i, techo) in orden.iter().zip(&techos).rev() {
+                r.evitar_caida(*i, techo);
+            }
+            let excava = -orden.iter().map(|i| r.altura(*i)).sum::<f64>();
             if mejor.as_ref().is_none_or(|(e, _)| excava < e - 1e-6) {
                 mejor = Some((excava, r));
             }
@@ -54,8 +57,37 @@ impl Red {
         Ok(())
     }
 
-    /// Las cotas de un tubo. Devuelve su altura media por lo que ocupa la zanja.
-    fn acomodar(&mut self, i: usize, techo: &[(f64, f64)], peso: f64) -> Result<f64, String> {
+    /// Altura media de un tubo por lo que ocupa su zanja: cuanto más, menos se excava.
+    fn altura(&self, i: usize) -> f64 {
+        let t = &self.tubos[i];
+        let ancho = t.medida.exterior() + 2.0 * self.criterios.sobreancho;
+        f64::midpoint(t.cotas[0], t.cotas[1]) * self.largo(i) * ancho
+    }
+
+    /// Baja un tubo que llega demasiado alto a su cámara, si puede sin pasarse de pendiente ni de tapada.
+    fn evitar_caida(&mut self, i: usize, techo: &[(f64, f64)]) {
+        let c = self.criterios;
+        let largo = self.largo(i);
+        let sale = self.salen(self.tubos[i].hasta).map(|k| self.tubos[k].cotas[0]);
+        let Some(sale) = sale.min_by(f64::total_cmp) else {
+            return;
+        };
+        let [z0, z1] = self.tubos[i].cotas;
+        let llega = ((sale + c.caida_maxima) * 100.0 + 1e-6).floor() / 100.0;
+        if z1 <= llega {
+            return;
+        }
+        // Al centímetro, y sin pasarse de pendiente por el redondeo.
+        let empieza = z0.min(((llega + c.pendiente_maxima * largo) * 100.0 + 1e-6).floor() / 100.0);
+        let baja = (empieza - llega) / largo;
+        let hondo = techo.iter().map(|(s, t)| t - (empieza - baja * s)).fold(0.0, f64::max);
+        if hondo + c.tapada_minima <= c.tapada_maxima {
+            self.tubos[i].cotas = [empieza, llega];
+        }
+    }
+
+    /// Las cotas de un tubo, sin mirar cuánto cae en la cámara a la que llega.
+    fn acomodar(&mut self, i: usize, techo: &[(f64, f64)], peso: f64) -> Result<(), String> {
         let c = self.criterios;
         let (m, largo) = (self.tubos[i].medida, self.largo(i));
         // Ni el fondo ni el lomo pueden quedar más altos que los que llegan.
@@ -109,8 +141,7 @@ impl Red {
         z = abajo(z);
         let hace_falta = (techo.iter().filter(|(s, _)| *s > 0.0)).map(|(s, t)| (z - t) / s);
         let pendiente = hace_falta.fold(c.pendiente_minima, f64::max);
-        let cotas = [z, abajo(z - pendiente * largo)];
-        self.tubos[i].cotas = cotas;
-        Ok(f64::midpoint(cotas[0], cotas[1]) * largo * (m.exterior() + 2.0 * c.sobreancho))
+        self.tubos[i].cotas = [z, abajo(z - pendiente * largo)];
+        Ok(())
     }
 }

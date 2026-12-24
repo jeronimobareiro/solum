@@ -197,3 +197,25 @@ fn la_propuesta_mira_toda_la_red() {
     // Con el escalón en el segundo tubo, conviene bajar antes y no caer en la cámara.
     traza(&[[-60.0, 0.0], [-5.0, 0.0], [90.0, 0.0]]);
 }
+
+/// Los ramales llegan a una cámara que el colector dejó honda: bajan para no caer.
+#[test]
+fn los_ramales_bajan_hasta_la_camara() {
+    let zanja = |p: Lugar| Some(if p[0] > 10.0 && p[0] < 60.0 { 98.0 } else { 100.0 });
+    let mut r = Red::nueva("R".to_owned(), Clase::Cloacal);
+    r.trazar(&[[0.0, 0.0], [70.0, 0.0]], pvc(160), 0.5, &zanja).unwrap();
+    r.trazar(&[[0.0, 40.0], [0.0, 0.0]], pvc(160), 0.5, &zanja).unwrap();
+    // Trazado después del colector, ya mira su cota.
+    let caen = |r: &Red| r.revisar(&zanja).tramos.iter().any(|t| !t.faltas.is_empty());
+    assert!(!caen(&r), "{:?}", r.revisar(&zanja));
+    r.proponer(&[0, 1], &zanja).unwrap();
+    assert!(!caen(&r), "{:?}", r.revisar(&zanja));
+    // Si para eso hay que pasarse de tapada, la caída queda y se avisa.
+    r.criterios.tapada_maxima = 1.3;
+    r.proponer(&[1], &zanja).unwrap();
+    assert!(
+        matches!(r.revisar(&zanja).tramos[1].faltas[..], [Falta::Caida(_)]),
+        "{:?}",
+        r.revisar(&zanja)
+    );
+}
