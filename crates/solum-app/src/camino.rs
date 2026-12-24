@@ -97,6 +97,9 @@ pub fn editar(ui: &mut Ui, t: &Tema, p: &Proyecto, k: usize, rechazo: Option<&st
 
     grupo(ui, "Sección tipo");
     cambio |= seccion_tipo(ui, t, e, trazado);
+    if e.tipo.is_some() {
+        cambio |= guias(ui, t, p, k, e, trazado);
+    }
 
     if e.vertices.len() > 2 {
         grupo(ui, "Peralte");
@@ -356,6 +359,68 @@ fn limite(
         cambio
     })
     .inner
+}
+
+/// Qué línea dibujada sigue la calzada de cada lado.
+fn guias(ui: &mut Ui, t: &Tema, p: &Proyecto, k: usize, e: &mut slm::Eje, trazado: &Trazado) -> bool {
+    let mut cambio = false;
+    let abierto = egui::CollapsingHeader::new("Seguir una línea").default_open(!e.guias.vacias());
+    abierto.show(ui, |ui| {
+        parrafo(
+            ui,
+            "El borde de la calzada va por una línea dibujada, como un cordón o una vereda que ya están.",
+            t.texto_3,
+        );
+        let al_costado = p.lineas_al_costado(k);
+        let anchos = trazado.anchos_de_guia();
+        for (i, lado) in ["Izquierda", "Derecha"].into_iter().enumerate() {
+            let guia = if i == 0 {
+                &mut e.guias.izquierda
+            } else {
+                &mut e.guias.derecha
+            };
+            let nombre = |(j, d): &(usize, f64)| {
+                let clase = match p.lineas[*j].clase {
+                    slm::Clase::Breakline => "Breakline",
+                    slm::Clase::Contorno => "Contorno",
+                    slm::Clase::Hueco => "Hueco",
+                };
+                format!("{clase} a {} m", num(*d, 1))
+            };
+            let elegido = match anchos[i] {
+                _ if guia.is_empty() => "Ninguna".to_owned(),
+                Some([a, b]) => format!("De {} a {} m", num(a, 2), num(b, 2)),
+                None => "No está al costado".to_owned(),
+            };
+            ui.horizontal(|ui| {
+                etiqueta(ui, t, lado);
+                egui::ComboBox::from_id_salt(("guia", i))
+                    .width(130.0)
+                    .selected_text(elegido)
+                    .show_ui(ui, |ui| {
+                        if ui.selectable_label(guia.is_empty(), "Ninguna").clicked() && !guia.is_empty() {
+                            guia.clear();
+                            cambio = true;
+                        }
+                        for l in &al_costado[i] {
+                            let suya = p.como_guia(l.0);
+                            if ui.selectable_label(*guia == suya, nombre(l)).clicked() && *guia != suya {
+                                *guia = suya;
+                                cambio = true;
+                            }
+                        }
+                    });
+            });
+        }
+        if al_costado.iter().all(Vec::is_empty) {
+            parrafo(
+                ui,
+                "No hay líneas dibujadas al costado de este eje, dentro del ancho de las secciones.",
+                t.texto_3,
+            );
+        }
+    });
+    cambio
 }
 
 fn sobreancho(ui: &mut Ui, t: &Tema, e: &mut slm::Eje, trazado: &Trazado) -> bool {
@@ -996,6 +1061,10 @@ pub fn dibujar(
 ) {
     let linea = |v: &[[f64; 2]]| v.iter().map(|q| xy(*q)).collect::<Vec<Pos2>>();
     construido(g, t, trazado, xy);
+    for guia in &trazado.guias {
+        let v: Vec<Pos2> = guia.iter().map(|q| xy(*q)).collect();
+        g.extend(Shape::dashed_line(&v, Stroke::new(2.0, t.texto), 6.0, 5.0));
+    }
     for b in &trazado.bordes {
         g.add(Shape::line(linea(b), Stroke::new(1.3, t.texto_2)));
     }

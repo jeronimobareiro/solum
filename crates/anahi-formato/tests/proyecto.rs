@@ -368,7 +368,7 @@ fn una_grilla_vuelve_igual() {
 
 #[test]
 fn los_ejes_van_en_un_modulo_que_otra_version_puede_ignorar() {
-    use anahi_formato::slm::{Eje, Secciones, VerticeDeEje};
+    use anahi_formato::slm::{Eje, Guias, Secciones, VerticeDeEje};
     let mut d = documento();
     let vertice = |norte, este, radio| VerticeDeEje {
         norte,
@@ -379,6 +379,10 @@ fn los_ejes_van_en_un_modulo_que_otra_version_puede_ignorar() {
         sobreancho: Some(1.2),
     };
     d.ejes = vec![Eje {
+        guias: Guias {
+            izquierda: vec![[7_184_000.0, 435_000.0], [7_184_010.0, 435_020.0]],
+            derecha: Vec::new(),
+        },
         acarreo: Some(anahi_formato::slm::Acarreo {
             linea: Some(-12.5),
             libre: 300.0,

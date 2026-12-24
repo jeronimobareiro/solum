@@ -155,8 +155,26 @@ pub struct Eje {
     pub peralte: Option<Peralte>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sobreancho: Option<Sobreancho>,
+    #[serde(default, skip_serializing_if = "Guias::vacias")]
+    pub guias: Guias,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acarreo: Option<Acarreo>,
+}
+
+/// Líneas que sigue el borde de la calzada, en norte y este. Son una copia: borrar la línea de donde salieron
+/// no cambia el camino.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Guias {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub izquierda: Vec<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub derecha: Vec<[f64; 2]>,
+}
+
+impl Guias {
+    pub fn vacias(&self) -> bool {
+        self.izquierda.is_empty() && self.derecha.is_empty()
+    }
 }
 
 /// Cómo se reparte la tierra a lo largo del eje, en el diagrama de masas.
@@ -423,6 +441,13 @@ impl Eje {
                 .chain(self.ecuaciones.iter().flat_map(|e| [e.atras, e.adelante]))
                 .chain(self.rasante.iter().flat_map(|r| [r.distancia, r.cota, r.largo]))
                 .chain(bordes)
+                .chain(
+                    [&self.guias.izquierda, &self.guias.derecha]
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                        .copied(),
+                )
                 .chain([self.inicio, s.cada, s.izquierda, s.derecha])
                 .all(f64::is_finite)
     }

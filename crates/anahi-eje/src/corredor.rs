@@ -350,12 +350,21 @@ impl Tipo {
             .sum()
     }
 
-    /// La misma sección con la calzada más ancha a la izquierda y a la derecha.
+    /// Del eje al borde de afuera de la calzada, y cuánto de eso es la última parte, la que se ensancha.
+    pub fn borde_de_calzada(&self, lado: usize) -> Option<[f64; 2]> {
+        let k = *self.partes_de_calzada(lado).last()?;
+        let hasta = &self.lados[lado][..=k];
+        let ancho = hasta.iter().filter(|p| !p.solo_corte).map(|p| p.ancho).sum();
+        Some([ancho, hasta[k].ancho])
+    }
+
+    /// La misma sección con la calzada más ancha a la izquierda y a la derecha, o más angosta si es negativo.
     pub fn ensanchada(&self, mas: [f64; 2]) -> Self {
         let mut t = self.clone();
         for (i, mas) in mas.into_iter().enumerate() {
             if let Some(k) = self.partes_de_calzada(i).last() {
-                t.lados[i][*k].ancho += mas;
+                let a = &mut t.lados[i][*k].ancho;
+                *a = (*a + mas).max(0.0);
             }
         }
         t

@@ -72,6 +72,8 @@ pub struct Trazado {
     pub rasante: Option<Rasante>,
     pub linea: Vec<[f64; 2]>,
     pub bordes: Vec<Vec<[f64; 2]>>,
+    /// Lo que sigue el borde izquierdo y el derecho de la calzada. Vacía, si no sigue nada.
+    pub guias: [Vec<[f64; 2]>; 2],
     /// Distancia sobre el eje, terreno y superficie final.
     pub perfil: Vec<Corte>,
     /// El terreno por el borde izquierdo y por el derecho de las secciones.
@@ -312,6 +314,7 @@ pub(crate) struct Base {
     progresivas: Progresivas,
     rasante: Option<Rasante>,
     bordes: Vec<Vec<[f64; 2]>>,
+    guias: [Vec<[f64; 2]>; 2],
 }
 
 pub(crate) fn vertices(e: &slm::Eje, origen: [f64; 2]) -> Vec<Vertice> {
@@ -442,6 +445,8 @@ pub(crate) fn base(e: &slm::Eje, origen: [f64; 2]) -> Result<Base, String> {
         progresivas,
         rasante,
         bordes,
+        guias: [&e.guias.izquierda, &e.guias.derecha]
+            .map(|v| v.iter().map(|[n, x]| [x - origen[0], n - origen[1]]).collect()),
     })
 }
 
@@ -480,6 +485,7 @@ pub(crate) fn eje_nuevo(nombre: String, vertices: Vec<slm::VerticeDeEje>) -> slm
         diseno: None,
         peralte: None,
         sobreancho: None,
+        guias: slm::Guias::default(),
         acarreo: None,
     }
 }
@@ -533,6 +539,7 @@ fn trazar(c: &Cortador, e: &slm::Eje, b: Base) -> Trazado {
         progresivas,
         rasante,
         bordes,
+        guias,
     } = b;
     let marcas = eje.marcas(FLECHA);
     let corrida = |d: f64| -> Vec<(f64, [f64; 2])> {
@@ -637,6 +644,7 @@ fn trazar(c: &Cortador, e: &slm::Eje, b: Base) -> Trazado {
         progresivas,
         rasante,
         bordes,
+        guias,
         secciones,
         total,
         avisos,
@@ -654,6 +662,13 @@ fn trazar(c: &Cortador, e: &slm::Eje, b: Base) -> Trazado {
     t.construir(e);
     t.controlar(e);
     t
+}
+
+/// Distancia del eje a lo que sigue la calzada de cada lado, en una sección.
+fn guia_en(eje: &Eje, ancho: &slm::Secciones, guias: &[Vec<[f64; 2]>; 2], s: f64) -> [Option<f64>; 2] {
+    let Some(l) = eje.en(s) else { return [None; 2] };
+    let hasta = [ancho.izquierda, ancho.derecha];
+    [(0, -1.0), (1, 1.0)].map(|(i, signo)| l.alcanzar(signo, &guias[i]).filter(|d| *d < hasta[i]))
 }
 
 fn tipo(t: &slm::SeccionTipo) -> Tipo {
@@ -881,9 +896,66 @@ impl Trazado {
             .flat_map(|q| [-0.5, 0.0, 0.5].map(|k| q.distancia + k * q.largo))
             .chain((self.peralte.iter()).flat_map(|p| p.puntos().iter().map(|q| q.0)))
             .chain((self.sobreancho.iter()).flat_map(|s| s.curvas.iter().flat_map(|c| c.lugares)))
+            .chain(self.donde_quiebran_las_guias())
             .filter(|s| *s >= 0.0 && *s <= self.eje.largo())
             .map(|s| (s, cortar(c, &self.eje, s, self.ancho).0))
             .collect();
+    }
+
+    /// Cada vértice de lo que sigue la calzada, y un poco antes y después de sus puntas, donde el ancho salta.
+    fn donde_quiebran_las_guias(&self) -> Vec<f64> {
+        let en = |q: Option<&[f64; 2]>| self.eje.proyectar(*q?).map(|(s, _)| s);
+        let mut v = Vec::new();
+        for g in &self.guias {
+            v.extend(g.iter().filter_map(|q| en(Some(q))));
+            v.extend(
+                [en(g.first()), en(g.last())]
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|s| [s - 0.06, s + 0.06]),
+            );
+        }
+        v
+    }
+
+    fn avisos_de_guias(&self, tipo: &Tipo) -> Vec<String> {
+        let mut v = Vec::new();
+        for (i, lado) in ["izquierda", "derecha"].into_iter().enumerate() {
+            let Some([borde, ultima]) = tipo.borde_de_calzada(i).filter(|_| !self.guias[i].is_empty()) else {
+                continue;
+            };
+            let n = self.secciones.len();
+            let hay: Vec<f64> = (self.secciones.iter())
+                .filter_map(|s| self.guia_en(s.distancia)[i])
+                .collect();
+            if hay.len() < n {
+                v.push(format!(
+                    "En {} de {n} secciones la línea de la {lado} no está al costado del eje: ahí la calzada queda con su ancho.",
+                    n - hay.len()
+                ));
+            }
+            if hay.iter().any(|d| *d < borde - ultima) {
+                v.push(format!(
+                    "La línea de la {lado} pasa más cerca del eje que donde empieza la última parte de la calzada: ahí el \
+                     borde no la alcanza."
+                ));
+            }
+        }
+        v
+    }
+
+    /// El ancho menor y el mayor, del eje a lo que sigue la calzada de cada lado, en las secciones.
+    pub fn anchos_de_guia(&self) -> [Option<[f64; 2]>; 2] {
+        let v: Vec<_> = self.secciones.iter().map(|s| self.guia_en(s.distancia)).collect();
+        [0, 1].map(|i| {
+            v.iter().filter_map(|d| d[i]).fold(None, |r: Option<[f64; 2]>, d| {
+                Some(r.map_or([d, d], |[a, b]| [a.min(d), b.max(d)]))
+            })
+        })
+    }
+
+    fn guia_en(&self, s: f64) -> [Option<f64>; 2] {
+        guia_en(&self.eje, &self.ancho, &self.guias, s)
     }
 
     /// Todas las secciones para dibujar, en orden.
@@ -921,7 +993,13 @@ impl Trazado {
             // El talud busca la superficie con las plataformas, pero la tierra se cuenta desde el terreno natural.
             let [natural, apoyo] = [1, 2].map(|i| q.iter().map(|p| [p[0], p[i]]).collect::<Vec<_>>());
             let giro = self.peralte.as_ref().and_then(|p| p.en(s));
-            let ancha = (self.sobreancho.as_ref()).map(|q| camino.tipo.ensanchada(q.en(s)));
+            let mut mas = self.sobreancho.as_ref().map(|q| q.en(s));
+            for (i, d) in guia_en(&self.eje, &self.ancho, &self.guias, s).into_iter().enumerate() {
+                if let Some((d, [borde, _])) = d.zip(camino.tipo.borde_de_calzada(i)) {
+                    mas.get_or_insert_default()[i] = d - borde;
+                }
+            }
+            let ancha = mas.map(|m| camino.tipo.ensanchada(m));
             let tipo = ancha.as_ref().unwrap_or(&camino.tipo);
             let mut a = armar(tipo, z, giro, &apoyo);
             if natural != apoyo {
@@ -953,6 +1031,7 @@ impl Trazado {
             self.secciones[i].volumen_camino = v;
         }
         camino.total = total;
+        camino.avisos.extend(self.avisos_de_guias(&camino.tipo));
         let apretada = (self.sobreancho.iter().flat_map(|s| &s.curvas)).find(|c| {
             c.radio < norma::RADIO_CON_SOBREANCHO && e.vertices.get(c.vertice).is_some_and(|v| v.sobreancho.is_none())
         });
@@ -1621,6 +1700,46 @@ impl Proyecto {
         Ok(self.ejes.len() - 1)
     }
 
+    /// Las líneas dibujadas que acompañan al eje a la izquierda y a la derecha: su lugar en la lista y la distancia
+    /// media, de la más cercana a la más lejana. Solo cuentan las que se ven desde la mitad de las secciones.
+    pub fn lineas_al_costado(&self, k: usize) -> [Vec<(usize, f64)>; 2] {
+        let Some(t) = self.trazados.get(k) else {
+            return Default::default();
+        };
+        let hasta = [t.ancho.izquierda, t.ancho.derecha];
+        let lugares: Vec<_> = t.secciones.iter().filter_map(|s| t.eje.en(s.distancia)).collect();
+        [(0, -1.0), (1, 1.0)].map(|(i, signo)| {
+            let mut v: Vec<(usize, f64)> = (0..self.trazos.len())
+                .filter_map(|j| {
+                    let linea = self.guia_de_linea(j);
+                    let d: Vec<f64> = (lugares.iter())
+                        .filter_map(|l| l.alcanzar(signo, &linea).filter(|d| *d < hasta[i]))
+                        .collect();
+                    (2 * d.len() >= lugares.len().max(1)).then(|| (j, d.iter().sum::<f64>() / d.len() as f64))
+                })
+                .collect();
+            v.sort_by(|a, b| a.1.total_cmp(&b.1));
+            v
+        })
+    }
+
+    /// Los vértices de una línea dibujada, en coordenadas locales. Un contorno vuelve a su comienzo.
+    fn guia_de_linea(&self, j: usize) -> Vec<[f64; 2]> {
+        let mut v: Vec<[f64; 2]> = self.trazos[j].iter().map(|(_, p)| [p.x, p.y]).collect();
+        if self.lineas[j].clase != slm::Clase::Breakline {
+            v.extend(v.first().copied());
+        }
+        v
+    }
+
+    /// La línea `j`, en norte y este, para que la siga una calzada.
+    pub fn como_guia(&self, j: usize) -> Vec<[f64; 2]> {
+        let v = self.guia_de_linea(j);
+        (v.into_iter())
+            .map(|[x, y]| [self.origen[1] + y, self.origen[0] + x])
+            .collect()
+    }
+
     /// Rasante de arranque: sigue al terreno con pocos quiebres, uno cada tantos metros.
     pub fn rasante_propuesta(&self, k: usize) -> Option<Vec<slm::VerticeDeRasante>> {
         let t = self.trazados.get(k)?;
@@ -1739,6 +1858,8 @@ pub(crate) fn describir(a: &[slm::Eje], b: &[slm::Eje]) -> String {
         format!("Cambiar el peralte de {n}")
     } else if x.sobreancho != y.sobreancho || x.vertices != y.vertices {
         format!("Cambiar el sobreancho de {n}")
+    } else if x.guias != y.guias {
+        format!("Cambiar la línea que sigue {n}")
     } else if x.diseno != y.diseno {
         format!("Cambiar los límites de diseño de {n}")
     } else if x.tipo != y.tipo {
@@ -2265,6 +2386,62 @@ mod pruebas {
         // Sin plataformas no hay nada en común.
         p.poner_plataformas(Vec::new()).unwrap();
         assert_eq!(p.conjunto.as_ref().unwrap().comun, anahi_geom::Volumen::default());
+    }
+
+    #[test]
+    fn la_calzada_sigue_una_linea() {
+        let mut p = con_eje(&[[-60.0, -20.0], [0.0, 10.0], [60.0, -5.0]]);
+        let mut e = p.ejes.clone();
+        e[0].tipo = Some(calle());
+        p.poner_ejes(e.clone()).unwrap();
+        e[0].rasante = p.rasante_propuesta(0).unwrap();
+        p.poner_ejes(e.clone()).unwrap();
+        let antes = p.trazados[0].camino.as_ref().unwrap().total;
+        // Una línea a la izquierda que se abre de 4 a 6 m, y otra a la derecha que termina a mitad de camino.
+        let l = p.trazados[0].eje.largo();
+        let linea = |a: f64, b: f64, hasta: f64| -> Vec<[f64; 2]> {
+            (0..=400)
+                .map(|k| {
+                    let k = f64::from(k) / 400.0;
+                    let q = p.trazados[0].eje.en(k * hasta).unwrap().al_costado(a + k * (b - a));
+                    [p.origen[1] + q[1], p.origen[0] + q[0]]
+                })
+                .collect()
+        };
+        e[0].guias = slm::Guias {
+            izquierda: linea(-4.0, -6.0, l),
+            derecha: linea(2.0, 2.0, l * 0.5),
+        };
+        assert!(describir(&p.ejes, &e).starts_with("Cambiar la línea"));
+        p.poner_ejes(e.clone()).unwrap();
+        let t = &p.trazados[0];
+        let camino = t.camino.as_ref().unwrap();
+        for (s, a) in &camino.tramos {
+            let borde = |i: usize| {
+                let mut calzada = a.lados[i].iter().filter(|n| n.cara == Cara::Parte(0));
+                calzada.next_back().unwrap().distancia
+            };
+            // El borde pasa por la línea en cada sección.
+            assert!((borde(0) - (4.0 + 2.0 * s / l)).abs() < 0.02, "{s} {}", borde(0));
+            let esperado = if *s < l * 0.5 { 2.0 } else { 3.0 };
+            assert!((borde(1) - esperado).abs() < 0.02, "{s} {}", borde(1));
+        }
+        assert_ne!(camino.total, antes);
+        assert!(
+            camino.avisos.iter().any(|a| a.contains("de la derecha no está")),
+            "{:?}",
+            camino.avisos
+        );
+        assert!(
+            !camino.avisos.iter().any(|a| a.contains("izquierda")),
+            "{:?}",
+            camino.avisos
+        );
+        let q = Proyecto::desde(slm::leer(&slm::escribir(&p.documento()).unwrap()).unwrap(), "x").unwrap();
+        assert_eq!(
+            (&q.ejes, q.trazados[0].camino.as_ref().unwrap().total),
+            (&p.ejes, camino.total)
+        );
     }
 
     #[test]

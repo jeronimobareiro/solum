@@ -46,6 +46,27 @@ pub struct Lugar {
 }
 
 impl Lugar {
+    /// A qué distancia del eje, hacia ese lado (1 a la derecha, −1 a la izquierda), está la línea.
+    pub fn alcanzar(&self, signo: f64, linea: &[[f64; 2]]) -> Option<f64> {
+        let [ox, oy] = self.punto;
+        let [px, py] = self.al_costado(signo);
+        let (nx, ny) = (px - ox, py - oy);
+        (linea.windows(2))
+            .filter_map(|w| {
+                let ([ax, ay], [bx, by]) = ([w[0][0] - ox, w[0][1] - oy], [w[1][0] - ox, w[1][1] - oy]);
+                // Lo que avanza cada punta a lo largo del eje: el lado se cruza donde vale cero.
+                let (a, b) = (ax * ny - ay * nx, bx * ny - by * nx);
+                // Una línea que termina justo en este lugar no se pierde por el redondeo.
+                if a == b || (a * b > 0.0 && a.abs().min(b.abs()) > 1e-3) {
+                    return None;
+                }
+                let k = (a / (a - b)).clamp(0.0, 1.0);
+                let d = (ax + k * (bx - ax)) * nx + (ay + k * (by - ay)) * ny;
+                (d > 0.0).then_some(d)
+            })
+            .min_by(f64::total_cmp)
+    }
+
     /// Punto a `desvio` del eje, a escuadra. Positivo es a la derecha.
     pub fn al_costado(&self, desvio: f64) -> [f64; 2] {
         let (s, c) = self.acimut.sin_cos();

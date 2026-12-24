@@ -8,6 +8,7 @@ use anahi_memoria::{
     Bloque, Capitulo, Celda, Clase, Dato, Excluida, Factor, Fecha, Mapa, Memoria, Planta, Rotulo, Tabla, Trazo,
 };
 
+use crate::ejes::Trazado;
 use crate::numeros::{corto, num};
 use crate::salidas::{Acarreo, Camino, Lote, Masas, Movimiento, Resultados};
 use crate::sistema::utm;
@@ -382,8 +383,8 @@ impl Proyecto {
         let mut bloques: Vec<Bloque> = r
             .caminos
             .iter()
-            .zip(&self.ejes)
-            .flat_map(|(c, e)| camino(c, e))
+            .zip(self.ejes.iter().zip(&self.trazados))
+            .flat_map(|(c, (e, t))| camino(c, e, t))
             .collect();
         if let Some(o) = &r.obra {
             let fila = |nombre: &str, m: Movimiento, signo: f64| {
@@ -862,7 +863,7 @@ fn excluidos(r: &Resultados) -> Vec<Excluida> {
     }]
 }
 
-fn camino(c: &Camino, e: &slm::Eje) -> Vec<Bloque> {
+fn camino(c: &Camino, e: &slm::Eje, trazado: &Trazado) -> Vec<Bloque> {
     let signo = |v: f64| if v < 0.0 { "izq." } else { "der." };
     let mut bloques = vec![
         Bloque::Subtitulo(c.nombre.clone()),
@@ -1046,7 +1047,8 @@ fn camino(c: &Camino, e: &slm::Eje) -> Vec<Bloque> {
                 "Taludes {}:1 en corte y {}:1 en relleno, horizontal:vertical.",
                 corto(t.talud_corte),
                 corto(t.talud_relleno)
-            ) + &reglas(t),
+            ) + &reglas(t)
+                + &de_guias(trazado),
         }));
     }
     let fila = |p: &str, a: [Celda; 2], v: [f64; 2]| {
@@ -1134,6 +1136,20 @@ fn camino(c: &Camino, e: &slm::Eje) -> Vec<Bloque> {
         }));
     }
     bloques
+}
+
+/// Dónde la calzada sigue una línea dibujada.
+fn de_guias(t: &Trazado) -> String {
+    (["izquierda", "derecha"].into_iter().zip(t.anchos_de_guia()))
+        .filter_map(|(lado, a)| {
+            let [a, b] = a?;
+            Some(format!(
+                " A la {lado}, el borde de la calzada sigue una línea dibujada, de {} a {} m del eje.",
+                num(a, 2),
+                num(b, 2)
+            ))
+        })
+        .collect()
 }
 
 /// Los taludes que cambian con la altura, y sus banquetas.
