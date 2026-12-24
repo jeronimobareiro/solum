@@ -15,7 +15,7 @@ Guarda lo que la persona aportó o decidió. Los triángulos, las curvas y los v
 | `fuentes/<sha256>/fichas.json` | Línea del archivo, nombre y código de cada punto. |
 | `fuentes/<sha256>/caras.json` | Solo si el archivo traía una superficie hecha: sus triángulos, por el lugar de cada punto. Con esto `fuentes` pasa a la versión 2. |
 | `terreno.json` | Puntos excluidos, breaklines, contornos, huecos y datos de la superficie. |
-| `ejes.json` | Opcional. Ejes de camino: vértices con su radio y sus clotoides, progresiva inicial y ecuaciones, rasante, bordes con ensanches y medidas de las secciones. Lo que va a lo largo del eje se guarda por distancia desde el comienzo, no por progresiva. |
+| `ejes.json` | Opcional. Ejes de camino: vértices con su radio y sus clotoides, progresiva inicial y ecuaciones, rasante, bordes con ensanches, medidas de las secciones y sección tipo con sus taludes y capas. Lo que va a lo largo del eje se guarda por distancia desde el comienzo, no por progresiva. |
 | `comparacion.json` y `comparacion/<sha256>/` | Opcional. Otro levantamiento de la misma obra, con los mismos tres miembros que una fuente. |
 | `explanacion.json` | Plataformas y factores de volumen. Versión 2, o 3 si usa caída, franjas o banquetas. |
 

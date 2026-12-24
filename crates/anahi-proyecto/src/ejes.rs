@@ -8,8 +8,8 @@ use anahi_eje::{
 use anahi_formato::{landxml, slm};
 use anahi_geom::{Cortador, Corte};
 
-use crate::Proyecto;
 use crate::numeros::num;
+use crate::{Proyecto, salidas};
 
 /// Cuánto se puede apartar de la curva el dibujo, y cuánto la línea por donde se corta el terreno.
 const FLECHA: f64 = 0.005;
@@ -486,20 +486,42 @@ impl Trazado {
         self.camino = Some(camino);
     }
 
+    /// Secciones seguidas. Donde falta una en el medio, el camino se interrumpe.
+    fn pares(&self) -> Vec<[&(f64, Armada); 2]> {
+        let todas: Vec<f64> = self.en_orden().into_iter().map(|(s, _)| *s).collect();
+        (self.camino.iter().flat_map(|c| c.tramos.windows(2)))
+            .filter(|w| todas.get(todas.partition_point(|s| *s < w[0].0) + 1) == Some(&w[1].0))
+            .map(|w| [&w[0], &w[1]])
+            .collect()
+    }
+
+    /// Bordes de cada parte y pies de talud, de una sección a la siguiente.
+    pub fn lineas(&self) -> Vec<(Cara, [f64; 2], [f64; 2])> {
+        let mut salida = Vec::new();
+        for [(s0, u), (s1, v)] in self.pares() {
+            let (Some(a), Some(b)) = (self.eje.en(*s0), self.eje.en(*s1)) else {
+                continue;
+            };
+            for (i, signo) in [-1.0, 1.0].into_iter().enumerate() {
+                for m in &u.lados[i][1..] {
+                    // Un borde sigue mientras las dos secciones tengan esa misma parte.
+                    if let Some(n) = v.lados[i][1..].iter().find(|n| n.cara == m.cara) {
+                        let (p, q) = (a.al_costado(signo * m.distancia), b.al_costado(signo * n.distancia));
+                        salida.push((m.cara, p, q));
+                    }
+                }
+            }
+        }
+        salida
+    }
+
     /// Superficie del camino en triángulos, y el terreno que ocupa.
     pub fn malla(&self) -> (Vec<CaraDeCamino>, Vec<[[f64; 2]; 3]>) {
         let (mut caras, mut huella) = (Vec::new(), Vec::new());
         let Some(camino) = &self.camino else {
             return (caras, huella);
         };
-        // Donde falta una sección en el medio, el camino se interrumpe.
-        let hueco: Vec<f64> = self.en_orden().into_iter().map(|(s, _)| *s).collect();
-        for w in camino.tramos.windows(2) {
-            let [(s0, a), (s1, b)] = [&w[0], &w[1]];
-            let i = hueco.partition_point(|s| s < s0);
-            if hueco.get(i + 1) != Some(s1) {
-                continue;
-            }
+        for [(s0, a), (s1, b)] in self.pares() {
             let (Some(p), Some(q)) = (self.eje.en(*s0), self.eje.en(*s1)) else {
                 continue;
             };
@@ -551,6 +573,69 @@ impl Trazado {
     pub fn altura(&self, s: f64) -> f64 {
         let rasante = self.rasante.as_ref().and_then(|r| r.en(s)).map(|q| q[0]);
         rasante.or_else(|| self.cotas(s).map(|q| q[0])).unwrap_or(0.0)
+    }
+
+    pub(crate) fn resultados(&self, e: &slm::Eje, origen: [f64; 2]) -> salidas::Camino {
+        let camino = self.camino.as_ref().filter(|_| self.rasante.is_some());
+        let total = camino.map_or(self.total, |c| c.total).prismoidal;
+        let radio = |k: f64| (k.abs() > 1e-9).then(|| 1.0 / k);
+        let mut avisos = self.avisos.clone();
+        avisos.extend(self.camino.iter().flat_map(|c| c.avisos.iter().cloned()));
+        salidas::Camino {
+            nombre: e.nombre.clone(),
+            largo: self.eje.largo(),
+            alineacion: (self.eje.tramos().iter())
+                .map(|t| salidas::Tramo {
+                    clase: match t.clase() {
+                        Clase::Recta => "Recta",
+                        Clase::Arco => "Arco",
+                        Clase::Clotoide => "Clotoide",
+                    },
+                    progresiva: self.escrita(t.desde, 3),
+                    largo: t.largo,
+                    radios: t.curvatura.map(radio),
+                    norte: origen[1] + t.punto[1],
+                    este: origen[0] + t.punto[0],
+                    acimut: t.acimut.to_degrees().rem_euclid(360.0),
+                })
+                .collect(),
+            rasante: (e.rasante.iter().enumerate())
+                .map(|(i, q)| salidas::VerticeDeRasante {
+                    progresiva: self.escrita(q.distancia, 2),
+                    cota: q.cota,
+                    largo_de_curva: q.largo,
+                    pendiente: (e.rasante.get(i + 1)).map(|r| (r.cota - q.cota) / (r.distancia - q.distancia)),
+                })
+                .collect(),
+            con_seccion_tipo: camino.is_some(),
+            secciones: (self.secciones.iter())
+                .map(|s| {
+                    let (a, v) = match (camino, &s.camino) {
+                        (Some(_), Some(c)) => (c.areas, s.volumen_camino),
+                        (Some(_), None) => Default::default(),
+                        _ => (s.areas, s.volumen),
+                    };
+                    salidas::Seccion {
+                        progresiva: self.escrita(s.distancia, 2),
+                        area_corte: a.corte,
+                        area_relleno: a.relleno,
+                        corte: v.prismoidal[0],
+                        relleno: v.prismoidal[1],
+                    }
+                })
+                .collect(),
+            corte: total[0],
+            relleno: total[1],
+            capas: (e.tipo.iter().flat_map(|t| &t.capas))
+                .zip(camino.iter().flat_map(|c| &c.capas))
+                .map(|(c, v)| salidas::Capa {
+                    nombre: c.nombre.clone(),
+                    espesor: c.espesor,
+                    volumen: *v,
+                })
+                .collect(),
+            avisos,
+        }
     }
 
     pub(crate) fn landxml<'a>(&self, e: &'a slm::Eje, origen: [f64; 2]) -> landxml::Eje<'a> {
@@ -1024,6 +1109,12 @@ mod pruebas {
         }
         let v = c.total.prismoidal;
         assert!((neto - (v[0] - v[1])).abs() < 0.03 * (v[0] + v[1]), "{neto} {v:?}");
+        // En LandXML va como una superficie más, con sus vértices compartidos.
+        let xml = p.landxml(["2026-12-24", "10:00:00"]);
+        let camino = &xml[xml.find("name=\"Camino Eje 1\"").unwrap()..];
+        let camino = &camino[..camino.find("</Surface>").unwrap()];
+        assert!(camino.matches("<F>").count() + 20 > caras.len());
+        assert!(camino.matches("<P ").count() < caras.len());
         // Mover solo la rasante da lo mismo que calcular todo de nuevo.
         let mut otra = e.clone();
         otra[0].rasante[1].cota += 0.5;

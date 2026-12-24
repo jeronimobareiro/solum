@@ -513,7 +513,6 @@ fn progresivas(ui: &mut Ui, t: &Tema, e: &mut slm::Eje, trazado: &Trazado) -> bo
 
 /// El camino en la planta: el fondo de cada parte, los bordes y los pies de talud.
 fn construido(g: &Painter, t: &Tema, trazado: &Trazado, xy: &impl Fn([f64; 2]) -> Pos2) {
-    let Some(camino) = &trazado.camino else { return };
     let mut fondo = egui::Mesh::default();
     for (cara, paquete, v) in trazado.malla().0 {
         let color = match cara {
@@ -529,25 +528,13 @@ fn construido(g: &Painter, t: &Tema, trazado: &Trazado, xy: &impl Fn([f64; 2]) -
         fondo.add_triangle(k, k + 1, k + 2);
     }
     g.add(Shape::mesh(fondo));
-    // Un borde sigue de una sección a la otra mientras las dos tengan esa misma parte.
-    for w in camino.tramos.windows(2) {
-        let (Some(a), Some(b)) = (trazado.eje.en(w[0].0), trazado.eje.en(w[1].0)) else {
-            continue;
+    for (cara, a, b) in trazado.lineas() {
+        let s = match cara {
+            Cara::Corte => Stroke::new(1.6, t.corte),
+            Cara::Relleno => Stroke::new(1.6, t.relleno),
+            Cara::Parte(_) => Stroke::new(0.9, t.texto_2),
         };
-        for (i, signo) in [-1.0, 1.0].into_iter().enumerate() {
-            for m in &w[0].1.lados[i][1..] {
-                let Some(n) = w[1].1.lados[i][1..].iter().find(|n| n.cara == m.cara) else {
-                    continue;
-                };
-                let s = match m.cara {
-                    Cara::Corte => Stroke::new(1.6, t.corte),
-                    Cara::Relleno => Stroke::new(1.6, t.relleno),
-                    Cara::Parte(_) => Stroke::new(0.9, t.texto_2),
-                };
-                let de = xy(a.al_costado(signo * m.distancia));
-                g.line_segment([de, xy(b.al_costado(signo * n.distancia))], s);
-            }
-        }
+        g.line_segment([xy(a), xy(b)], s);
     }
 }
 

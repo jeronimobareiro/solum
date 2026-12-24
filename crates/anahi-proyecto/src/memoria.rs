@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! La memoria del proyecto. Todos los números salen de [`Resultados`](crate::salidas::Resultados).
 
-use anahi_formato::slm::{Clase as Linea, Tipo};
+use anahi_eje::Cara;
+use anahi_formato::slm::{self, Clase as Linea, Tipo};
 use anahi_geom::Tin;
 use anahi_memoria::{
     Bloque, Capitulo, Celda, Clase, Dato, Excluida, Factor, Fecha, Mapa, Memoria, Planta, Rotulo, Tabla, Trazo,
 };
 
 use crate::numeros::{corto, num};
-use crate::salidas::{Movimiento, Resultados};
+use crate::salidas::{Camino, Movimiento, Resultados};
 use crate::sistema::utm;
 use crate::{Curva, Proyecto};
 
@@ -38,12 +39,14 @@ impl Proyecto {
     pub fn memoria(&mut self, fecha: Fecha) -> Memoria {
         let r = self.resultados();
         let c = self.caratula.clone();
-        let tierra = !r.plataformas.is_empty() || r.comparacion.is_some();
+        let tierra =
+            !r.plataformas.is_empty() || r.comparacion.is_some() || r.caminos.iter().any(|c| c.con_seccion_tipo);
         let mut capitulos = vec![self.del_terreno(&r)];
         if !r.plataformas.is_empty() {
             capitulos.push(plataformas(&r));
             capitulos.push(self.de_volumenes(&r));
         }
+        capitulos.extend(self.de_caminos(&r));
         if let Some(c) = self.de_comparacion(&r) {
             capitulos.push(c);
         }
@@ -62,6 +65,7 @@ impl Proyecto {
             capitulos.push(self.lista_de_puntos());
         }
         let mut avisos = r.avisos.clone();
+        avisos.extend((r.caminos.iter()).flat_map(|c| c.avisos.iter().map(|a| format!("{}: {a}", c.nombre))));
         if self.ejemplo {
             avisos.insert(
                 0,
@@ -261,6 +265,52 @@ impl Proyecto {
             titulo: "Volúmenes".to_owned(),
             bloques,
         }
+    }
+
+    fn de_caminos(&self, r: &Resultados) -> Option<Capitulo> {
+        if r.caminos.is_empty() {
+            return None;
+        }
+        let mut trazos = self.curvas_en_planta(&self.curvas);
+        let mut rotulos = Vec::new();
+        for (e, t) in self.ejes.iter().zip(&self.trazados) {
+            for (clase, a, b) in t.lineas() {
+                let clase = match clase {
+                    Cara::Corte => Clase::PieCorte,
+                    Cara::Relleno => Clase::PieRelleno,
+                    Cara::Parte(_) => Clase::BordeDeCamino,
+                };
+                trazos.push(self.trazo(clase, [a, b], false));
+            }
+            for b in &t.bordes {
+                trazos.push(self.trazo(Clase::BordeDeCamino, b.iter().copied(), false));
+            }
+            trazos.push(self.trazo(Clase::Eje, t.linea.iter().copied(), false));
+            if let Some(l) = t.eje.en(0.0) {
+                rotulos.push(Rotulo {
+                    clase: Clase::Eje,
+                    en: [self.origen[0] + l.punto[0], self.origen[1] + l.punto[1]],
+                    texto: e.nombre.as_str().into(),
+                    giro: 0.0,
+                });
+            }
+        }
+        let mut bloques: Vec<Bloque> = r
+            .caminos
+            .iter()
+            .zip(&self.ejes)
+            .flat_map(|(c, e)| camino(c, e))
+            .collect();
+        bloques.push(Bloque::Planta(Planta {
+            titulo: "Ejes en planta".to_owned(),
+            mapa: None,
+            trazos,
+            rotulos,
+        }));
+        Some(Capitulo {
+            titulo: "Caminos".to_owned(),
+            bloques,
+        })
     }
 
     fn de_comparacion(&self, r: &Resultados) -> Option<Capitulo> {
@@ -489,6 +539,144 @@ fn excluidos(r: &Resultados) -> Vec<Excluida> {
     }]
 }
 
+fn camino(c: &Camino, e: &slm::Eje) -> Vec<Bloque> {
+    let signo = |v: f64| if v < 0.0 { "izq." } else { "der." };
+    let mut bloques = vec![
+        Bloque::Subtitulo(c.nombre.clone()),
+        Bloque::Tabla(Tabla {
+            titulo: "Alineación horizontal".to_owned(),
+            columnas: columnas([
+                "Tramo",
+                "Progresiva",
+                "Largo (m)",
+                "Radio (m)",
+                "Norte (m)",
+                "Este (m)",
+                "Acimut (°)",
+            ]),
+            filas: (c.alineacion.iter())
+                .map(|t| {
+                    let radio = match t.radios {
+                        [Some(a), Some(b)] if (a - b).abs() > 1e-6 => {
+                            format!("{} a {} {}", num(a.abs(), 2), num(b.abs(), 2), signo(a))
+                        }
+                        [Some(a), _] | [_, Some(a)] => format!("{} {}", num(a.abs(), 2), signo(a)),
+                        _ => String::new(),
+                    };
+                    vec![
+                        t.clase.into(),
+                        t.progresiva.as_str().into(),
+                        Celda::Numero(t.largo, 3),
+                        radio.into(),
+                        Celda::Numero(t.norte, 3),
+                        Celda::Numero(t.este, 3),
+                        Celda::Numero(t.acimut, 4),
+                    ]
+                })
+                .collect(),
+            total: None,
+            nota: format!(
+                "Largo total: {} m. La progresiva, las coordenadas y el acimut son los del comienzo de cada tramo.",
+                num(c.largo, 3)
+            ),
+        }),
+    ];
+    if !c.rasante.is_empty() {
+        bloques.push(Bloque::Tabla(Tabla {
+            titulo: "Rasante".to_owned(),
+            columnas: columnas([
+                "Vértice",
+                "Progresiva",
+                "Cota (m)",
+                "Largo de curva (m)",
+                "Pendiente que sigue (%)",
+            ]),
+            filas: (c.rasante.iter().zip(1..))
+                .map(|(q, i)| {
+                    vec![
+                        Celda::Numero(f64::from(i), 0),
+                        q.progresiva.as_str().into(),
+                        Celda::Numero(q.cota, 3),
+                        Celda::Numero(q.largo_de_curva, 2),
+                        q.pendiente.map_or_else(|| "".into(), |p| Celda::Numero(p * 100.0, 2)),
+                    ]
+                })
+                .collect(),
+            ..Tabla::default()
+        }));
+    }
+    if let Some(t) = &e.tipo {
+        let lados = [("Izquierda", &t.izquierda), ("Derecha", &t.derecha)];
+        bloques.push(Bloque::Tabla(Tabla {
+            titulo: "Sección tipo, del eje hacia afuera".to_owned(),
+            columnas: columnas(["Lado", "Parte", "Ancho (m)", "Pendiente (%)", "Con capas", "Dónde"]),
+            filas: (lados.iter())
+                .flat_map(|(lado, v)| {
+                    v.iter().map(|p| {
+                        vec![
+                            (*lado).into(),
+                            p.nombre.as_str().into(),
+                            Celda::Numero(p.ancho, 2),
+                            Celda::Numero(p.pendiente * 100.0, 1),
+                            if p.paquete { "Sí" } else { "No" }.into(),
+                            if p.solo_corte { "Solo en corte" } else { "Siempre" }.into(),
+                        ]
+                    })
+                })
+                .collect(),
+            total: None,
+            nota: format!(
+                "Taludes {}:1 en corte y {}:1 en relleno, horizontal:vertical.",
+                corto(t.talud_corte),
+                corto(t.talud_relleno)
+            ),
+        }));
+    }
+    let fila = |p: &str, a: [Celda; 2], v: [f64; 2]| {
+        let [corte, relleno] = a;
+        vec![p.into(), corte, relleno, Celda::Numero(v[0], 1), Celda::Numero(v[1], 1)]
+    };
+    if c.con_seccion_tipo || c.corte + c.relleno > 0.0 {
+        bloques.push(Bloque::Tabla(Tabla {
+            titulo: "Secciones y volumen".to_owned(),
+            columnas: columnas(["Progresiva", "Corte (m²)", "Relleno (m²)", "Corte (m³)", "Relleno (m³)"]),
+            filas: (c.secciones.iter())
+                .map(|s| {
+                    let areas = [Celda::Numero(s.area_corte, 2), Celda::Numero(s.area_relleno, 2)];
+                    fila(&s.progresiva, areas, [s.corte, s.relleno])
+                })
+                .collect(),
+            total: Some(fila("Total", ["".into(), "".into()], [c.corte, c.relleno])),
+            nota: if c.con_seccion_tipo {
+                "Entre el terreno natural y el camino, sin contar las plataformas. Donde van capas, el corte llega \
+                 hasta debajo de ellas. Volumen prismoidal desde la sección anterior, corregido por la curva del eje."
+            } else {
+                "Entre el terreno natural y las plataformas, solo en el ancho de las secciones. Volumen prismoidal \
+                 desde la sección anterior, corregido por la curva del eje."
+            }
+            .to_owned(),
+        }));
+    }
+    if !c.capas.is_empty() {
+        bloques.push(Bloque::Tabla(Tabla {
+            titulo: "Capas del paquete".to_owned(),
+            columnas: columnas(["Capa", "Espesor (m)", "Volumen (m³)"]),
+            filas: (c.capas.iter())
+                .map(|c| {
+                    vec![
+                        c.nombre.as_str().into(),
+                        Celda::Numero(c.espesor, 3),
+                        Celda::Numero(c.volumen, 1),
+                    ]
+                })
+                .collect(),
+            total: None,
+            nota: "Volumen colocado y compactado.".to_owned(),
+        }));
+    }
+    bloques
+}
+
 fn plataformas(r: &Resultados) -> Capitulo {
     let talud = |t: f64| Celda::from(format!("{}:1", corto(t)));
     let mut bloques = vec![Bloque::Tabla(Tabla {
@@ -685,6 +873,45 @@ mod pruebas {
             suma(1.0),
             v.relleno
         );
+    }
+
+    #[test]
+    fn los_caminos_van_en_la_memoria() {
+        let mut p = Proyecto::ejemplo().unwrap();
+        p.agregar_eje(&[[110.0, 130.0], [150.0, 150.0], [200.0, 135.0]])
+            .unwrap();
+        let mut e = p.ejes.clone();
+        e[0].rasante = p.rasante_propuesta(0).unwrap();
+        let parte = |ancho, paquete| slm::Parte {
+            nombre: "Calzada".to_owned(),
+            ancho,
+            pendiente: -0.02,
+            paquete,
+            solo_corte: false,
+        };
+        e[0].tipo = Some(slm::SeccionTipo {
+            izquierda: vec![parte(3.0, true)],
+            derecha: vec![parte(3.0, true), parte(1.0, false)],
+            talud_corte: 1.0,
+            talud_relleno: 1.5,
+            capas: vec![slm::Capa {
+                nombre: "Base".to_owned(),
+                espesor: 0.15,
+            }],
+        });
+        p.poner_ejes(e).unwrap();
+        let c = &p.resultados().caminos[0];
+        assert!(c.con_seccion_tipo && c.avisos.is_empty(), "{:?}", c.avisos);
+        assert!((c.secciones.iter().map(|s| s.corte).sum::<f64>() - c.corte).abs() < 1e-6);
+        assert!((c.alineacion.iter().map(|t| t.largo).sum::<f64>() - c.largo).abs() < 1e-9);
+        let m = p.memoria(crate::fecha::local());
+        let i = m.capitulos.iter().position(|c| c.titulo == "Caminos").unwrap();
+        assert_eq!(m.capitulos[i].bloques.len(), 7);
+        let pdf = escribir(&m, &letras()).unwrap();
+        assert!(pdf.starts_with(b"%PDF"));
+        if let Ok(donde) = std::env::var("SOLUM_MEMORIA") {
+            std::fs::write(donde, pdf).unwrap();
+        }
     }
 
     #[test]

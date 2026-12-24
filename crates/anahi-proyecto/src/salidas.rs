@@ -31,7 +31,64 @@ pub struct Resultados {
     /// El total por una grilla independiente. `None` si no se mueve tierra.
     pub control: Option<Control>,
     pub comparacion: Option<Comparacion>,
+    pub caminos: Vec<Camino>,
     pub avisos: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Camino {
+    pub nombre: String,
+    pub largo: f64,
+    pub alineacion: Vec<Tramo>,
+    pub rasante: Vec<VerticeDeRasante>,
+    /// `true` si las secciones son contra la sección tipo; si no, contra las plataformas.
+    pub con_seccion_tipo: bool,
+    pub secciones: Vec<Seccion>,
+    pub corte: f64,
+    pub relleno: f64,
+    pub capas: Vec<Capa>,
+    pub avisos: Vec<String>,
+}
+
+/// Recta, arco o clotoide del eje.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Tramo {
+    pub clase: &'static str,
+    pub progresiva: String,
+    pub largo: f64,
+    /// Donde empieza y donde termina. `None` en una recta; positivo si dobla a la derecha.
+    pub radios: [Option<f64>; 2],
+    /// Donde empieza.
+    pub norte: f64,
+    pub este: f64,
+    /// Grados desde el norte hacia el este.
+    pub acimut: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct VerticeDeRasante {
+    pub progresiva: String,
+    pub cota: f64,
+    pub largo_de_curva: f64,
+    /// Tangente hacia el vértice que sigue.
+    pub pendiente: Option<f64>,
+}
+
+/// Áreas de una sección y volumen desde la anterior, por la fórmula prismoidal.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Seccion {
+    pub progresiva: String,
+    pub area_corte: f64,
+    pub area_relleno: f64,
+    pub corte: f64,
+    pub relleno: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Capa {
+    pub nombre: String,
+    pub espesor: f64,
+    pub volumen: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -255,6 +312,9 @@ impl Proyecto {
                     corte: c.volumen.corte,
                     relleno: c.volumen.relleno,
                 }),
+            caminos: (self.ejes.iter().zip(&self.trazados))
+                .map(|(e, t)| t.resultados(e, self.origen))
+                .collect(),
             avisos: self.avisos(None),
         }
     }

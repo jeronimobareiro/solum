@@ -165,6 +165,10 @@ pub enum Clase {
     PieRelleno,
     /// Borde de una banqueta o de una franja.
     Banqueta,
+    /// Eje de un camino.
+    Eje,
+    /// Borde de calzada, banquina o cuneta.
+    BordeDeCamino,
     Seccion,
     /// Cada vértice es un punto del levantamiento.
     Punto,
