@@ -143,6 +143,40 @@ pub struct Eje {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bordes: Vec<Borde>,
     pub secciones: Secciones,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tipo: Option<SeccionTipo>,
+}
+
+/// Lo que se construye a lo largo del eje, a la cota de la rasante.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SeccionTipo {
+    /// Del eje hacia afuera.
+    pub izquierda: Vec<Parte>,
+    pub derecha: Vec<Parte>,
+    /// Horizontal:vertical.
+    pub talud_corte: f64,
+    pub talud_relleno: f64,
+    /// De arriba hacia abajo.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capas: Vec<Capa>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Parte {
+    pub nombre: String,
+    pub ancho: f64,
+    /// Tangente hacia afuera: −0,02 baja 2 %.
+    pub pendiente: f64,
+    /// Lleva las capas del paquete estructural.
+    pub paquete: bool,
+    /// Solo donde ese lado queda en corte, como una cuneta.
+    pub solo_corte: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Capa {
+    pub nombre: String,
+    pub espesor: f64,
 }
 
 /// Donde se cortan las dos rectas que une una curva.
@@ -211,12 +245,23 @@ impl Eje {
             ensanches.chain([b.desvio])
         });
         let s = self.secciones;
-        numeros
-            .chain(self.ecuaciones.iter().flat_map(|e| [e.atras, e.adelante]))
-            .chain(self.rasante.iter().flat_map(|r| [r.distancia, r.cota, r.largo]))
-            .chain(bordes)
-            .chain([self.inicio, s.cada, s.izquierda, s.derecha])
-            .all(f64::is_finite)
+        let tipo_vale = self.tipo.iter().all(|t| {
+            let positivo = |v: f64| v.is_finite() && v > 0.0;
+            let partes = t.izquierda.iter().chain(&t.derecha);
+            positivo(t.talud_corte)
+                && positivo(t.talud_relleno)
+                && partes
+                    .into_iter()
+                    .all(|p| p.ancho.is_finite() && p.ancho >= 0.0 && p.pendiente.is_finite())
+                && t.capas.iter().all(|c| c.espesor.is_finite() && c.espesor >= 0.0)
+        });
+        tipo_vale
+            && numeros
+                .chain(self.ecuaciones.iter().flat_map(|e| [e.atras, e.adelante]))
+                .chain(self.rasante.iter().flat_map(|r| [r.distancia, r.cota, r.largo]))
+                .chain(bordes)
+                .chain([self.inicio, s.cada, s.izquierda, s.derecha])
+                .all(f64::is_finite)
     }
 }
 

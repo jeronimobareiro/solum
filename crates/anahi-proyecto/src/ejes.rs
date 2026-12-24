@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Ejes del proyecto: planta, rasante, perfil del terreno, secciones y su volumen.
 
-use anahi_eje::{Areas, Clase, Ecuacion, Eje, Progresivas, Quiebre, Rasante, Vertice, Volumen, areas, texto, volumen};
+use anahi_eje::{
+    Areas, Armada, Cara, Clase, Ecuacion, Eje, Nudo, Parte, Progresivas, Quiebre, Rasante, Tipo, Vertice, Volumen,
+    areas, armar, texto, volumen,
+};
 use anahi_formato::{landxml, slm};
 use anahi_geom::{Cortador, Corte};
 
@@ -22,7 +25,25 @@ pub struct Seccion {
     pub areas: Areas,
     /// Desde la sección anterior.
     pub volumen: Volumen,
+    /// El camino en esta sección, si hay sección tipo y rasante, y su volumen desde la anterior.
+    pub camino: Option<Armada>,
+    pub volumen_camino: Volumen,
 }
+
+/// El camino construido: la sección tipo llevada por el eje a la cota de la rasante.
+#[derive(Default)]
+pub struct Camino {
+    pub tipo: Tipo,
+    pub total: Volumen,
+    /// Volumen de cada capa del paquete.
+    pub capas: Vec<f64>,
+    /// Secciones más seguidas que las de la tabla, para dibujar: distancia y sección.
+    pub tramos: Vec<(f64, Armada)>,
+    pub avisos: Vec<String>,
+}
+
+/// Triángulo del camino: qué es, si lleva paquete y sus vértices.
+pub type CaraDeCamino = (Cara, bool, [[f64; 3]; 3]);
 
 /// Un eje ya calculado sobre el terreno.
 pub struct Trazado {
@@ -38,6 +59,14 @@ pub struct Trazado {
     pub secciones: Vec<Seccion>,
     pub total: Volumen,
     pub avisos: Vec<String>,
+    pub camino: Option<Camino>,
+    /// El terreno en el medio de cada tramo entre secciones.
+    medios: Vec<Vec<Corte>>,
+    /// El terreno en las secciones con que se dibuja el camino.
+    seguidos: Vec<(f64, Vec<Corte>)>,
+    /// Lo mismo donde la rasante cambia: aparte, porque cambia sin volver a cortar lo demás.
+    quiebres: Vec<(f64, Vec<Corte>)>,
+    ancho: slm::Secciones,
 }
 
 /// Lo que no depende del terreno.
@@ -131,6 +160,22 @@ fn base(e: &slm::Eje, origen: [f64; 2]) -> Result<Base, String> {
     let ancho = 0.1..=1000.0;
     if !(ancho.contains(&s.izquierda) && ancho.contains(&s.derecha)) {
         return Err(con("el ancho de las secciones va de 0,1 a 1.000 m por lado.".to_owned()));
+    }
+    if let Some(t) = &e.tipo {
+        let ancho = |v: &[slm::Parte]| v.iter().map(|p| p.ancho).sum::<f64>();
+        let sensata = [t.talud_corte, t.talud_relleno]
+            .iter()
+            .all(|t| (0.01..=100.0).contains(t))
+            && t.izquierda.iter().chain(&t.derecha).all(|p| p.pendiente.abs() <= 10.0)
+            && t.izquierda.len().max(t.derecha.len()) <= 50;
+        if !sensata {
+            return Err(con("la sección tipo tiene medidas fuera de lo razonable.".to_owned()));
+        }
+        if ancho(&t.izquierda) >= s.izquierda || ancho(&t.derecha) >= s.derecha {
+            return Err(con(
+                "la calzada es más ancha que las secciones: agrandá el ancho de las secciones.".to_owned(),
+            ));
+        }
     }
     let mut bordes = Vec::new();
     for b in &e.bordes {
@@ -231,6 +276,7 @@ fn trazar(c: &Cortador, e: &slm::Eje, b: Base) -> Trazado {
     lugares.sort_by(f64::total_cmp);
     lugares.dedup_by(|a, b| (*a - *b).abs() < 1e-3);
     let mut secciones: Vec<Seccion> = Vec::with_capacity(lugares.len());
+    let mut medios = Vec::new();
     let mut anterior: Option<(f64, Areas)> = None;
     let mut total = Volumen::default();
     for s in lugares {
@@ -240,7 +286,8 @@ fn trazar(c: &Cortador, e: &slm::Eje, b: Base) -> Trazado {
         if let Some((s0, a0)) = anterior {
             let largo = s - s0;
             let k = |x: f64| eje.en(s0 + x * largo).map_or(0.0, |l| l.curvatura);
-            let (_, medio, km) = cortar(c, &eje, s0 + largo / 2.0, ancho);
+            let (corte, medio, km) = cortar(c, &eje, s0 + largo / 2.0, ancho);
+            medios.push(corte);
             v = volumen([(a0, k(1e-6)), (medio, km), (a, k(1.0 - 1e-6))], largo);
             for i in 0..2 {
                 total.area_media[i] += v.area_media[i];
@@ -254,6 +301,8 @@ fn trazar(c: &Cortador, e: &slm::Eje, b: Base) -> Trazado {
             cortes,
             areas: a,
             volumen: v,
+            camino: None,
+            volumen_camino: Volumen::default(),
         });
     }
     let mut avisos = Vec::new();
@@ -274,7 +323,24 @@ fn trazar(c: &Cortador, e: &slm::Eje, b: Base) -> Trazado {
     if secciones.iter().any(|s| s.cortes.is_empty()) {
         avisos.push("Una parte del eje queda fuera del terreno.".to_owned());
     }
-    Trazado {
+    let seguidos = if e.tipo.is_some() {
+        let mut s: Vec<f64> = eje.marcas(0.05);
+        s.extend(secciones.iter().map(|q| q.distancia));
+        let mut k = 0.0;
+        // Con caminos muy largos, un paso mayor: esto es solo dibujo.
+        let paso = (eje.largo() / 4000.0).max(5.0);
+        while k < eje.largo() {
+            s.push(k);
+            k += paso;
+        }
+        s.retain(|s| *s >= 0.0 && *s <= eje.largo());
+        s.sort_by(f64::total_cmp);
+        s.dedup_by(|a, b| *a - *b < 0.05);
+        s.into_iter().map(|s| (s, cortar(c, &eje, s, ancho).0)).collect()
+    } else {
+        Vec::new()
+    };
+    let mut t = Trazado {
         linea: centro.iter().map(|(_, p)| *p).collect(),
         perfil: a_lo_largo(c, &centro),
         costados: [
@@ -288,10 +354,194 @@ fn trazar(c: &Cortador, e: &slm::Eje, b: Base) -> Trazado {
         secciones,
         total,
         avisos,
+        camino: None,
+        medios,
+        seguidos,
+        quiebres: Vec::new(),
+        ancho,
+    };
+    t.quebrar(c, e);
+    t.construir(e);
+    t
+}
+
+fn tipo(t: &slm::SeccionTipo) -> Tipo {
+    let partes = |v: &[slm::Parte]| {
+        (v.iter())
+            .map(|p| Parte {
+                ancho: p.ancho,
+                pendiente: p.pendiente,
+                paquete: p.paquete,
+                solo_corte: p.solo_corte,
+            })
+            .collect()
+    };
+    Tipo {
+        lados: [partes(&t.izquierda), partes(&t.derecha)],
+        talud_corte: t.talud_corte,
+        talud_relleno: t.talud_relleno,
+        espesor: t.capas.iter().map(|c| c.espesor).sum(),
     }
 }
 
 impl Trazado {
+    /// Corta el terreno donde empieza, quiebra y termina cada curva de la rasante.
+    fn quebrar(&mut self, c: &Cortador, e: &slm::Eje) {
+        self.quiebres = (e.rasante.iter())
+            .filter(|_| e.tipo.is_some())
+            .flat_map(|q| [-0.5, 0.0, 0.5].map(|k| q.distancia + k * q.largo))
+            .filter(|s| *s >= 0.0 && *s <= self.eje.largo())
+            .map(|s| (s, cortar(c, &self.eje, s, self.ancho).0))
+            .collect();
+    }
+
+    /// Todas las secciones para dibujar, en orden.
+    fn en_orden(&self) -> Vec<&(f64, Vec<Corte>)> {
+        let mut v: Vec<_> = self.seguidos.iter().chain(&self.quiebres).collect();
+        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        v.dedup_by(|a, b| a.0 - b.0 < 0.05);
+        v
+    }
+
+    /// Apoya la sección tipo en el terreno ya cortado.
+    fn construir(&mut self, e: &slm::Eje) {
+        self.camino = None;
+        for s in &mut self.secciones {
+            (s.camino, s.volumen_camino) = (None, Volumen::default());
+        }
+        let Some(datos) = &e.tipo else { return };
+        let mut camino = Camino {
+            tipo: tipo(datos),
+            capas: vec![0.0; datos.capas.len()],
+            ..Camino::default()
+        };
+        let Some(rasante) = &self.rasante else {
+            camino
+                .avisos
+                .push("Falta la rasante: el camino va a esa cota.".to_owned());
+            self.camino = Some(camino);
+            return;
+        };
+        let en = |s: f64, cortes: &[Corte]| -> Option<Armada> {
+            // La rasante se escribe al centímetro: que no falte camino en la punta por el redondeo.
+            let z = [s, s - 0.011, s + 0.011].into_iter().find_map(|s| rasante.en(s))?[0];
+            // El pedazo de terreno que pasa por el eje.
+            let q = (cortes.iter()).find(|c| c[0][0] <= 1e-6 && c[c.len() - 1][0] >= -1e-6)?;
+            let q: Vec<[f64; 2]> = q.iter().map(|p| [p[0], p[1]]).collect();
+            Some(armar(&camino.tipo, z, &q))
+        };
+        let armadas: Vec<Option<Armada>> = (self.secciones.iter()).map(|s| en(s.distancia, &s.cortes)).collect();
+        let mut total = Volumen::default();
+        for i in 1..self.secciones.len() {
+            let (s0, s1) = (self.secciones[i - 1].distancia, self.secciones[i].distancia);
+            let largo = s1 - s0;
+            let k = |x: f64| self.eje.en(s0 + x * largo).map_or(0.0, |l| l.curvatura);
+            let medio = en(s0 + largo / 2.0, &self.medios[i - 1]);
+            let (Some(a), Some(m), Some(b)) = (&armadas[i - 1], &medio, &armadas[i]) else {
+                continue;
+            };
+            let ks = [k(1e-6), k(0.5), k(1.0 - 1e-6)];
+            let v = volumen([(a.areas, ks[0]), (m.areas, ks[1]), (b.areas, ks[2])], largo);
+            for j in 0..2 {
+                total.area_media[j] += v.area_media[j];
+                total.prismoidal[j] += v.prismoidal[j];
+            }
+            let ancho = |a: &Armada, k: f64| a.paquete[0] - k * a.paquete[1];
+            let superficie = largo * (ancho(a, ks[0]) + 4.0 * ancho(m, ks[1]) + ancho(b, ks[2])) / 6.0;
+            for (v, c) in camino.capas.iter_mut().zip(&datos.capas) {
+                *v += superficie * c.espesor;
+            }
+            self.secciones[i].volumen_camino = v;
+        }
+        camino.total = total;
+        let abiertas: Vec<f64> = (self.secciones.iter().zip(&armadas))
+            .filter(|(_, a)| a.as_ref().is_some_and(|a| a.cierra != [true, true]))
+            .map(|(s, _)| s.distancia)
+            .collect();
+        if let Some(s) = abiertas.first() {
+            camino.avisos.push(format!(
+                "Volumen parcial: en {} de {} secciones el talud no llega al terreno, la primera en {}. Probá con secciones más anchas.",
+                abiertas.len(),
+                self.secciones.len(),
+                self.escrita(*s, 2)
+            ));
+        }
+        let sin = armadas.iter().filter(|a| a.is_none()).count();
+        if sin > 0 {
+            let donde = if sin == 1 {
+                "una sección".to_owned()
+            } else {
+                format!("{sin} secciones")
+            };
+            camino.avisos.push(format!(
+                "En {donde} no hay terreno o no llega la rasante: ahí no hay camino."
+            ));
+        }
+        camino.tramos = (self.en_orden().into_iter())
+            .filter_map(|(s, c)| en(*s, c).map(|a| (*s, a)))
+            .collect();
+        for (s, a) in self.secciones.iter_mut().zip(armadas) {
+            s.camino = a;
+        }
+        self.camino = Some(camino);
+    }
+
+    /// Superficie del camino en triángulos, y el terreno que ocupa.
+    pub fn malla(&self) -> (Vec<CaraDeCamino>, Vec<[[f64; 2]; 3]>) {
+        let (mut caras, mut huella) = (Vec::new(), Vec::new());
+        let Some(camino) = &self.camino else {
+            return (caras, huella);
+        };
+        // Donde falta una sección en el medio, el camino se interrumpe.
+        let hueco: Vec<f64> = self.en_orden().into_iter().map(|(s, _)| *s).collect();
+        for w in camino.tramos.windows(2) {
+            let [(s0, a), (s1, b)] = [&w[0], &w[1]];
+            let i = hueco.partition_point(|s| s < s0);
+            if hueco.get(i + 1) != Some(s1) {
+                continue;
+            }
+            let (Some(p), Some(q)) = (self.eje.en(*s0), self.eje.en(*s1)) else {
+                continue;
+            };
+            for (i, signo) in [-1.0, 1.0].into_iter().enumerate() {
+                let punto = |l: &anahi_eje::Lugar, n: &Nudo| {
+                    let [x, y] = l.al_costado(signo * n.distancia);
+                    [x, y, n.cota]
+                };
+                let (u, v) = (&a.lados[i], &b.lados[i]);
+                let lleva =
+                    |c: Cara| matches!(c, Cara::Parte(k) if camino.tipo.lados[i].get(k).is_some_and(|p| p.paquete));
+                let (mut j, mut k) = (0, 0);
+                while j + 1 < u.len() || k + 1 < v.len() {
+                    // Avanza el que queda más cerca del eje: así los bordes de la calzada se unen entre sí.
+                    let primero = match (u.get(j + 1), v.get(k + 1)) {
+                        (Some(m), Some(n)) => m.distancia <= n.distancia,
+                        (m, _) => m.is_some(),
+                    };
+                    let (cara, t) = if primero {
+                        (
+                            u[j + 1].cara,
+                            [punto(&p, &u[j]), punto(&p, &u[j + 1]), punto(&q, &v[k])],
+                        )
+                    } else {
+                        (
+                            v[k + 1].cara,
+                            [punto(&p, &u[j]), punto(&q, &v[k + 1]), punto(&q, &v[k])],
+                        )
+                    };
+                    if primero {
+                        j += 1;
+                    } else {
+                        k += 1;
+                    }
+                    huella.push(t.map(|v| [v[0], v[1]]));
+                    caras.push((cara, lleva(cara), t));
+                }
+            }
+        }
+        (caras, huella)
+    }
+
     /// Terreno y superficie final en el eje, a `s` metros del comienzo.
     pub fn cotas(&self, s: f64) -> Option<[f64; 2]> {
         en_corte(&self.perfil, s)
@@ -394,18 +644,26 @@ impl Proyecto {
     pub fn poner_ejes(&mut self, v: Vec<slm::Eje>) -> Result<(), String> {
         revisar(&v, self.origen)?;
         let anteriores = std::mem::replace(&mut self.ejes, v);
-        // Si solo cambió la rasante, el terreno no se vuelve a cortar: así se la puede arrastrar.
+        // Si solo cambió la rasante o la sección tipo, el terreno no se vuelve a cortar: así se la puede arrastrar.
         let sin_rasante = |e: &slm::Eje| slm::Eje {
             nombre: String::new(),
             rasante: Vec::new(),
+            // Alcanza con saber si hay: las medidas se apoyan sobre lo ya cortado.
+            tipo: e.tipo.as_ref().map(|_| slm::SeccionTipo::default()),
             ..e.clone()
         };
         let igual = anteriores.len() == self.ejes.len()
             && self.trazados.len() == self.ejes.len()
             && (anteriores.iter().zip(&self.ejes)).all(|(a, b)| sin_rasante(a) == sin_rasante(b));
+        self.version_ejes += 1;
         if igual {
+            let c = (self.ejes.iter().any(|e| e.tipo.is_some())).then(|| Cortador::nuevo(&self.tin, &self.explanacion));
             for (t, e) in self.trazados.iter_mut().zip(&self.ejes) {
                 t.rasante = rasante(e)?;
+                if let Some(c) = &c {
+                    t.quebrar(c, e);
+                }
+                t.construir(e);
             }
         } else {
             self.recorrer_ejes();
@@ -457,6 +715,7 @@ impl Proyecto {
                 izquierda: ancho,
                 derecha: ancho,
             },
+            tipo: None,
         });
         self.poner_ejes(v)?;
         Ok(self.ejes.len() - 1)
@@ -530,6 +789,8 @@ pub(crate) fn describir(a: &[slm::Eje], b: &[slm::Eje]) -> String {
         format!("Cambiar la rasante de {n}")
     } else if x.bordes != y.bordes {
         format!("Cambiar los bordes de {n}")
+    } else if x.tipo != y.tipo {
+        format!("Cambiar la sección tipo de {n}")
     } else if x.secciones != y.secciones {
         format!("Cambiar las secciones de {n}")
     } else {
@@ -692,6 +953,85 @@ mod pruebas {
         assert_eq!(landxml::leer(&t).unwrap().puntos, landxml::leer(&sin).unwrap().puntos);
         let d = String::from_utf8_lossy(&p.dxf().unwrap()).into_owned();
         assert!(d.contains("SOLUM-EJES") && d.contains("1+020") && d.contains("2+020"));
+    }
+
+    fn calle() -> slm::SeccionTipo {
+        let parte = |nombre: &str, ancho, pendiente, paquete, solo_corte| slm::Parte {
+            nombre: nombre.to_owned(),
+            ancho,
+            pendiente,
+            paquete,
+            solo_corte,
+        };
+        let lado = vec![
+            parte("Calzada", 3.0, -0.02, true, false),
+            parte("Cuneta", 0.8, -0.4, false, true),
+        ];
+        slm::SeccionTipo {
+            izquierda: lado.clone(),
+            derecha: lado,
+            talud_corte: 1.0,
+            talud_relleno: 1.5,
+            capas: vec![slm::Capa {
+                nombre: "Base".to_owned(),
+                espesor: 0.2,
+            }],
+        }
+    }
+
+    #[test]
+    fn el_camino_se_apoya_en_el_terreno() {
+        let mut p = con_eje(&[[-60.0, -20.0], [0.0, 10.0], [60.0, -5.0]]);
+        let mut e = p.ejes.clone();
+        e[0].tipo = Some(calle());
+        p.poner_ejes(e.clone()).unwrap();
+        assert!(p.trazados[0].camino.as_ref().unwrap().avisos[0].starts_with("Falta la rasante"));
+        e[0].rasante = p.rasante_propuesta(0).unwrap();
+        p.poner_ejes(e.clone()).unwrap();
+        let t = &p.trazados[0];
+        let c = t.camino.as_ref().unwrap();
+        assert!(c.avisos.is_empty(), "{:?}", c.avisos);
+        assert!(c.total.prismoidal.iter().all(|v| *v > 1.0));
+        // La calzada es simétrica: la base ocupa largo por ancho por espesor, también en la curva.
+        assert!((c.capas[0] - t.eje.largo() * 6.0 * 0.2).abs() < 1e-6);
+        // Los pies están sobre el terreno.
+        for (s, a) in &c.tramos {
+            let l = t.eje.en(*s).unwrap();
+            for (n, signo) in [(a.lados[0].last().unwrap(), -1.0), (a.lados[1].last().unwrap(), 1.0)] {
+                let [x, y] = l.al_costado(signo * n.distancia);
+                assert!((p.tin.cota(x, y).unwrap() - n.cota).abs() < 1e-6);
+            }
+        }
+        // El volumen de la malla contra el terreno, con otro método, da lo mismo.
+        let (caras, _) = t.malla();
+        let mut neto = 0.0;
+        for (_, paquete, v) in &caras {
+            let doble = (v[1][0] - v[0][0]) * (v[2][1] - v[0][1]) - (v[2][0] - v[0][0]) * (v[1][1] - v[0][1]);
+            // Seis puntos por triángulo.
+            let mut altura = 0.0;
+            const N: u32 = 6;
+            for i in 0..N {
+                for j in 0..N - i {
+                    let (a, b) = (
+                        (f64::from(i) + 1.0 / 3.0) / f64::from(N),
+                        (f64::from(j) + 1.0 / 3.0) / f64::from(N),
+                    );
+                    let q = [0, 1, 2].map(|k| v[0][k] + a * (v[1][k] - v[0][k]) + b * (v[2][k] - v[0][k]));
+                    altura += p.tin.cota(q[0], q[1]).unwrap_or(q[2]) - q[2] + if *paquete { 0.2 } else { 0.0 };
+                }
+            }
+            neto += altura / f64::from(N * (N + 1) / 2) * doble.abs() / 2.0;
+        }
+        let v = c.total.prismoidal;
+        assert!((neto - (v[0] - v[1])).abs() < 0.03 * (v[0] + v[1]), "{neto} {v:?}");
+        // Mover solo la rasante da lo mismo que calcular todo de nuevo.
+        let mut otra = e.clone();
+        otra[0].rasante[1].cota += 0.5;
+        p.poner_ejes(otra.clone()).unwrap();
+        let rapido = p.trazados[0].camino.as_ref().unwrap().total;
+        p.poner_ejes(Vec::new()).unwrap();
+        p.poner_ejes(otra).unwrap();
+        assert_eq!(p.trazados[0].camino.as_ref().unwrap().total, rapido);
     }
 
     #[test]

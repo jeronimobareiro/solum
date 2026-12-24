@@ -184,6 +184,8 @@ pub struct Proyecto {
     pub comparacion: Option<Comparacion>,
     /// Cambia con cada recálculo, para que el visor sepa cuándo subir la malla.
     pub version: u64,
+    /// Sube con cada cambio de los ejes, que no tocan la superficie.
+    pub version_ejes: u64,
 }
 
 fn relieve(x: f64, y: f64) -> f64 {
@@ -719,6 +721,7 @@ impl Proyecto {
             otro: None,
             comparacion: None,
             version: 0,
+            version_ejes: 0,
         })
     }
 

@@ -9,6 +9,7 @@ use std::sync::Arc;
 use eframe::egui::{Color32, PointerButton, Sense, Ui};
 use eframe::egui_wgpu::{self, wgpu};
 
+use anahi_eje::Cara;
 use anahi_geom::Suelo;
 
 use crate::estilo::Tema;
@@ -57,7 +58,7 @@ fn rgb(c: Color32) -> [f32; 3] {
 impl Malla {
     /// Los triángulos del terreno o, con `diseno`, los de la superficie final, cortados justo en
     /// las aristas, el pie de talud y la línea de paso entre corte y relleno.
-    pub fn nueva(p: &Proyecto, t: &Tema, diseno: bool) -> Self {
+    pub fn nueva(p: &Proyecto, t: &Tema, diseno: bool, con_ejes: bool) -> Self {
         let c = p.centro();
         let medio = f64::midpoint(p.cota_min, p.cota_max);
         // Las curvas van apenas por encima de la superficie, para que no se corten con ella.
@@ -110,17 +111,48 @@ impl Malla {
             }
         };
         let terreno = |i: &usize| p.tin.caras[*i].map(|v| p.tin.vertices[v]).map(|q| [q.x, q.y, q.z, q.z]);
-        if diseno {
-            for i in &p.explanacion.intactas {
-                pieza(Suelo::Natural, &terreno(i));
-            }
-            for q in &p.explanacion.piezas {
-                pieza(q.suelo, &q.vertices);
-            }
+        let mut piezas: Vec<(Suelo, Vec<[f64; 4]>)> = if diseno {
+            (p.explanacion.intactas.iter())
+                .map(|i| (Suelo::Natural, terreno(i).to_vec()))
+                .chain((p.explanacion.piezas.iter()).map(|q| (q.suelo, q.vertices.clone())))
+                .collect()
         } else {
-            for i in 0..p.tin.caras.len() {
-                pieza(Suelo::Natural, &terreno(&i));
-            }
+            (0..p.tin.caras.len())
+                .map(|i| (Suelo::Natural, terreno(&i).to_vec()))
+                .collect()
+        };
+        let caminos: Vec<_> = if con_ejes {
+            p.trazados
+                .iter()
+                .map(|t| t.malla())
+                .filter(|(c, _)| !c.is_empty())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if !caminos.is_empty() {
+            // El terreno se abre donde pasa el camino; si no, taparía los cortes.
+            let huella: Vec<_> = caminos.iter().flat_map(|(_, h)| h.iter().copied()).collect();
+            let suelos: Vec<Suelo> = piezas.iter().map(|(s, _)| *s).collect();
+            piezas = anahi_geom::restar(piezas.iter().map(|(_, v)| v.as_slice()), &huella)
+                .into_iter()
+                .map(|(i, v)| (suelos[i], v))
+                .collect();
+        }
+        for (suelo, v) in &piezas {
+            pieza(*suelo, v);
+        }
+        let calzada = rgb(mezcla(t.terreno_alto, t.texto_3, 0.75));
+        let banquina = rgb(mezcla(t.terreno_alto, t.texto_3, 0.35));
+        for (cara, paquete, v) in caminos.iter().flat_map(|(c, _)| c) {
+            let color = match cara {
+                Cara::Corte => corte,
+                Cara::Relleno => relleno,
+                Cara::Parte(_) if *paquete => calzada,
+                Cara::Parte(_) => banquina,
+            };
+            m.caras.extend(v.map(|q| vertice(q[0], q[1], q[2], color)));
+            m.triangulos += 1;
         }
         m
     }

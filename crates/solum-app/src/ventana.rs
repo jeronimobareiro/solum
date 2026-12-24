@@ -96,6 +96,9 @@ fn eleccion(etapa: usize) -> Eleccion {
     ][etapa.min(4)]
 }
 
+/// De qué se dibujó la malla: versión del terreno, de los ejes, y si van el diseño y los caminos.
+type ClaveDeMalla = (u64, u64, bool, bool);
+
 pub struct Ventana {
     p: Proyecto,
     importar: Option<Importar>,
@@ -127,7 +130,7 @@ pub struct Ventana {
     orbita: Orbita,
     ver: Mostrar,
     /// Con la versión de los datos y si incluye el diseño.
-    malla: Option<((u64, bool), Arc<Malla>)>,
+    malla: Option<(ClaveDeMalla, Arc<Malla>)>,
     version_malla: u64,
     raton: Option<[f64; 2]>,
     /// Vértices de la plataforma que se está moviendo, como estaban al agarrarla.
@@ -1063,7 +1066,7 @@ impl Ventana {
             titulo_grupo(ui, t, "Caminos");
             for (k, (q, trazado)) in p.ejes.iter().zip(&p.trazados).enumerate() {
                 let largo = format!("{} m", num(trazado.eje.largo(), 0));
-                let capa = (k == 0).then_some((&mut v.ejes, planta));
+                let capa = (k == 0).then_some((&mut v.ejes, true));
                 if fila(ui, t, "eje", &q.nombre, &largo, *e == Eleccion::Eje(k), capa).clicked() {
                     *e = Eleccion::Eje(k);
                     tabla = Some(PERFIL);
@@ -1694,10 +1697,10 @@ impl Ventana {
         let r = ui.max_rect();
         let visibles = self.visibles();
         if self.en_3d {
-            let clave = (self.p.version, visibles.plataforma);
+            let clave = (self.p.version, self.p.version_ejes, visibles.plataforma, visibles.ejes);
             if self.malla.as_ref().is_none_or(|(v, _)| *v != clave) {
                 self.version_malla += 1;
-                self.malla = Some((clave, Arc::new(Malla::nueva(&self.p, t, clave.1))));
+                self.malla = Some((clave, Arc::new(Malla::nueva(&self.p, t, clave.2, clave.3))));
             }
             if let Some((_, m)) = &self.malla {
                 vista3d::mostrar(ui, t, &mut self.orbita, m, self.version_malla, self.ver.curvas);

@@ -5,11 +5,13 @@
 //! A la derecha del eje, el desvío y la curvatura son positivos.
 #![forbid(unsafe_code)]
 
+mod corredor;
 mod planta;
 mod progresivas;
 mod rasante;
 mod secciones;
 
+pub use corredor::{Armada, Cara, Nudo, Parte, Tipo, armar};
 pub use planta::{Clase, Eje, Error, Lugar, Tramo, Vertice};
 pub use progresivas::{Ecuacion, Progresivas, leer, texto};
 pub use rasante::{Curva, Quiebre, Rasante};

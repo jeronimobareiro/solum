@@ -13,6 +13,7 @@ mod inglete;
 mod lineas;
 mod perfil;
 mod recortes;
+mod restar;
 mod simplificar;
 mod suavizar;
 
@@ -25,6 +26,7 @@ pub use inclinacion::{Inclinacion, inclinacion, redondear};
 pub use inglete::Distancias;
 pub use lineas::{Cruce, TOLERANCIA_CRUCE, cruce_propio, dentro, paralela};
 pub use perfil::{Banqueta, Caida, Franja};
+pub use restar::restar;
 pub use simplificar::simplificar;
 pub use suavizar::suavizar;
 

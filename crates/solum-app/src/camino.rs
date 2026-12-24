@@ -3,13 +3,14 @@
 
 use eframe::egui::{self, Align2, Color32, DragValue, Painter, Pos2, Rect, RichText, Shape, Stroke, Ui, vec2};
 
-use anahi_eje::{Clase, Eje};
+use anahi_eje::{Cara, Clase, Eje};
 use anahi_formato::slm;
 use anahi_proyecto::Proyecto;
 use anahi_proyecto::ejes::Trazado;
 
 use crate::controles::{dato, etiqueta};
 use crate::estilo::{Tema, letra, media, num, semi};
+use crate::planta::mezcla;
 use crate::ventana::numero;
 
 /// Lo que se pide desde las propiedades de un eje.
@@ -80,12 +81,15 @@ pub fn editar(ui: &mut Ui, t: &Tema, p: &Proyecto, k: usize, rechazo: Option<&st
     grupo(ui, "Rasante");
     cambio |= rasante(ui, t, p, k, e, trazado);
 
+    grupo(ui, "Sección tipo");
+    cambio |= seccion_tipo(ui, t, e, trazado);
+
     grupo(ui, "Secciones");
     let s = &mut e.secciones;
     cambio |= campo(ui, t, "Cada", &mut s.cada, " m", 0.5..=1000.0);
     cambio |= campo(ui, t, "A la izquierda", &mut s.izquierda, " m", 0.5..=500.0);
     cambio |= campo(ui, t, "A la derecha", &mut s.derecha, " m", 0.5..=500.0);
-    if !p.plataformas.is_empty() {
+    if !p.plataformas.is_empty() && trazado.camino.is_none() {
         let v = trazado.total.prismoidal;
         dato(ui, t, "Corte", &format!("{} m³", num(v[0], 1)));
         dato(ui, t, "Relleno", &format!("{} m³", num(v[1], 1)));
@@ -224,6 +228,177 @@ fn rasante(ui: &mut Ui, t: &Tema, p: &Proyecto, k: usize, e: &mut slm::Eje, traz
     cambio
 }
 
+/// Medidas de arranque de un camino de dos carriles. Son para editar, no salen de ninguna norma.
+fn tipo_inicial(ancho: f64) -> slm::SeccionTipo {
+    let parte = |nombre: &str, ancho: f64, pendiente, paquete, solo_corte| slm::Parte {
+        nombre: nombre.to_owned(),
+        ancho: (ancho * 100.0).round() / 100.0,
+        pendiente,
+        paquete,
+        solo_corte,
+    };
+    // Si las secciones son angostas, todo se achica parejo y queda lugar para los taludes.
+    let k = (ancho / 11.0).min(1.0);
+    let lado = vec![
+        parte("Calzada", 3.5 * k, -0.02, true, false),
+        parte("Banquina", 1.0 * k, -0.04, false, false),
+        parte("Cuneta", 0.8 * k, -0.5, false, true),
+    ];
+    slm::SeccionTipo {
+        izquierda: lado.clone(),
+        derecha: lado,
+        talud_corte: 1.0,
+        talud_relleno: 1.5,
+        capas: Vec::new(),
+    }
+}
+
+fn seccion_tipo(ui: &mut Ui, t: &Tema, e: &mut slm::Eje, trazado: &Trazado) -> bool {
+    let mut cambio = false;
+    let Some(s) = &mut e.tipo else {
+        let ayuda =
+            "Calzada, banquinas, cunetas y taludes, a la cota de la rasante. Con esto sale el volumen del camino.";
+        if ui.button("Agregar la sección tipo").on_hover_text(ayuda).clicked() {
+            e.tipo = Some(tipo_inicial(e.secciones.izquierda.min(e.secciones.derecha)));
+            return true;
+        }
+        return false;
+    };
+    if let Some(c) = &trazado.camino {
+        for a in &c.avisos {
+            ui.label(RichText::new(a).color(t.corte));
+        }
+        if trazado.rasante.is_some() {
+            let v = c.total.prismoidal;
+            dato(ui, t, "Corte", &format!("{} m³", num(v[0], 1)));
+            dato(ui, t, "Relleno", &format!("{} m³", num(v[1], 1)));
+            for (c, v) in s.capas.iter().zip(&c.capas) {
+                dato(ui, t, &c.nombre, &format!("{} m³", num(*v, 1)));
+            }
+            let nota = "Contra el terreno natural, sin contar las plataformas. Donde van las capas se excava hasta debajo de ellas.";
+            ui.label(RichText::new(nota).color(t.texto_3));
+        }
+    }
+    let mut iguales = s.izquierda == s.derecha;
+    let id = ui.scope_id().with("iguales");
+    // Con los dos lados iguales pero separados, no se vuelven a juntar solos.
+    let separados = ui.data(|d| d.get_temp(id)).unwrap_or(false);
+    iguales &= !separados;
+    if ui.checkbox(&mut iguales, "Igual a los dos lados").changed() {
+        ui.data_mut(|d| d.insert_temp(id, !iguales));
+        if iguales {
+            s.izquierda = s.derecha.clone();
+            cambio = true;
+        }
+    }
+    if iguales {
+        if partes(ui, t, "Del eje hacia afuera", &mut s.derecha) {
+            s.izquierda = s.derecha.clone();
+            cambio = true;
+        }
+    } else {
+        cambio |= partes(ui, t, "Izquierda, del eje hacia afuera", &mut s.izquierda);
+        cambio |= partes(ui, t, "Derecha, del eje hacia afuera", &mut s.derecha);
+    }
+    cambio |= campo(ui, t, "Talud de corte", &mut s.talud_corte, " : 1", 0.05..=20.0);
+    cambio |= campo(ui, t, "De relleno", &mut s.talud_relleno, " : 1", 0.05..=20.0);
+    ui.label(RichText::new("Capas del paquete, de arriba hacia abajo").color(t.texto_2));
+    let mut quitar = None;
+    for (i, c) in s.capas.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            cambio |= ui
+                .add_sized(
+                    vec2(96.0, 24.0),
+                    egui::TextEdit::singleline(&mut c.nombre).char_limit(40),
+                )
+                .changed();
+            let dos = |n: f64, _: std::ops::RangeInclusive<usize>| num(n, 2);
+            cambio |= chico(
+                ui,
+                numero(&mut c.espesor, 0.01)
+                    .range(0.0..=5.0)
+                    .suffix(" m")
+                    .custom_formatter(dos),
+            );
+            if ui.button("×").on_hover_text("Quitar esta capa").clicked() {
+                quitar = Some(i);
+            }
+        });
+    }
+    if let Some(i) = quitar {
+        s.capas.remove(i);
+        cambio = true;
+    }
+    if ui.button("Agregar una capa").clicked() {
+        let nombre = ["Carpeta", "Base", "Subbase"]
+            .get(s.capas.len())
+            .copied()
+            .unwrap_or("Capa");
+        s.capas.push(slm::Capa {
+            nombre: nombre.to_owned(),
+            espesor: if s.capas.is_empty() { 0.05 } else { 0.15 },
+        });
+        cambio = true;
+    }
+    if ui.button("Quitar la sección tipo").clicked() {
+        e.tipo = None;
+        cambio = true;
+    }
+    cambio
+}
+
+fn partes(ui: &mut Ui, t: &Tema, titulo: &str, v: &mut Vec<slm::Parte>) -> bool {
+    let (mut cambio, mut quitar) = (false, None);
+    ui.push_id(titulo, |ui| {
+        ui.label(RichText::new(titulo).color(t.texto_2));
+        for (i, p) in v.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                let nombre = egui::TextEdit::singleline(&mut p.nombre).char_limit(40);
+                cambio |= ui.add_sized(vec2(76.0, 24.0), nombre).changed();
+                let dos = |n: f64, _: std::ops::RangeInclusive<usize>| num(n, 2);
+                let ancho = numero(&mut p.ancho, 0.05)
+                    .range(0.0..=200.0)
+                    .suffix(" m")
+                    .custom_formatter(dos);
+                cambio |= ui.add_sized(vec2(62.0, 24.0), ancho).on_hover_text("Ancho").changed();
+                let mut por_ciento = p.pendiente * 100.0;
+                let uno = |n: f64, _: std::ops::RangeInclusive<usize>| num(n, 1);
+                let campo = numero(&mut por_ciento, 0.1)
+                    .range(-500.0..=500.0)
+                    .suffix(" %")
+                    .custom_formatter(uno);
+                let ayuda = "Pendiente hacia afuera. Negativa baja.";
+                if ui.add_sized(vec2(62.0, 24.0), campo).on_hover_text(ayuda).changed() {
+                    p.pendiente = por_ciento / 100.0;
+                    cambio = true;
+                }
+                if ui.button("×").on_hover_text("Quitar esta parte").clicked() {
+                    quitar = Some(i);
+                }
+            });
+            ui.horizontal(|ui| {
+                cambio |= ui.checkbox(&mut p.paquete, "Con capas").changed();
+                cambio |= ui.checkbox(&mut p.solo_corte, "Solo en corte").changed();
+            });
+        }
+        if ui.button("Agregar una parte").clicked() {
+            v.push(slm::Parte {
+                nombre: "Vereda".to_owned(),
+                ancho: 1.5,
+                pendiente: -0.02,
+                paquete: false,
+                solo_corte: false,
+            });
+            cambio = true;
+        }
+    });
+    if let Some(i) = quitar {
+        v.remove(i);
+        cambio = true;
+    }
+    cambio
+}
+
 fn bordes(ui: &mut Ui, t: &Tema, e: &mut slm::Eje, trazado: &Trazado) -> bool {
     let (mut cambio, mut quitar) = (false, None);
     for (i, b) in e.bordes.iter_mut().enumerate() {
@@ -336,6 +511,46 @@ fn progresivas(ui: &mut Ui, t: &Tema, e: &mut slm::Eje, trazado: &Trazado) -> bo
     cambio
 }
 
+/// El camino en la planta: el fondo de cada parte, los bordes y los pies de talud.
+fn construido(g: &Painter, t: &Tema, trazado: &Trazado, xy: &impl Fn([f64; 2]) -> Pos2) {
+    let Some(camino) = &trazado.camino else { return };
+    let mut fondo = egui::Mesh::default();
+    for (cara, paquete, v) in trazado.malla().0 {
+        let color = match cara {
+            Cara::Corte => mezcla(t.panel, t.corte, 0.14),
+            Cara::Relleno => mezcla(t.panel, t.relleno, 0.14),
+            Cara::Parte(_) if paquete => mezcla(t.panel, t.texto_3, 0.35),
+            Cara::Parte(_) => mezcla(t.panel, t.texto_3, 0.16),
+        };
+        let k = fondo.vertices.len() as u32;
+        for q in v {
+            fondo.colored_vertex(xy([q[0], q[1]]), color);
+        }
+        fondo.add_triangle(k, k + 1, k + 2);
+    }
+    g.add(Shape::mesh(fondo));
+    // Un borde sigue de una sección a la otra mientras las dos tengan esa misma parte.
+    for w in camino.tramos.windows(2) {
+        let (Some(a), Some(b)) = (trazado.eje.en(w[0].0), trazado.eje.en(w[1].0)) else {
+            continue;
+        };
+        for (i, signo) in [-1.0, 1.0].into_iter().enumerate() {
+            for m in &w[0].1.lados[i][1..] {
+                let Some(n) = w[1].1.lados[i][1..].iter().find(|n| n.cara == m.cara) else {
+                    continue;
+                };
+                let s = match m.cara {
+                    Cara::Corte => Stroke::new(1.6, t.corte),
+                    Cara::Relleno => Stroke::new(1.6, t.relleno),
+                    Cara::Parte(_) => Stroke::new(0.9, t.texto_2),
+                };
+                let de = xy(a.al_costado(signo * m.distancia));
+                g.line_segment([de, xy(b.al_costado(signo * n.distancia))], s);
+            }
+        }
+    }
+}
+
 /// Punto en pantalla, y hacia dónde avanza el eje ahí.
 fn en(t: &Trazado, s: f64, xy: &impl Fn([f64; 2]) -> Pos2) -> Option<(Pos2, egui::Vec2)> {
     let l = t.eje.en(s)?;
@@ -358,6 +573,7 @@ pub fn dibujar(
     secciones: Option<(slm::Secciones, Option<usize>)>,
 ) {
     let linea = |v: &[[f64; 2]]| v.iter().map(|q| xy(*q)).collect::<Vec<Pos2>>();
+    construido(g, t, trazado, xy);
     for b in &trazado.bordes {
         g.add(Shape::line(linea(b), Stroke::new(1.3, t.texto_2)));
     }

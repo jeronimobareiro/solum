@@ -5,11 +5,48 @@ use eframe::egui::{Align, Layout, RichText, Ui, UiBuilder, vec2};
 
 use anahi_formato::slm;
 use anahi_proyecto::Muestra;
-use anahi_proyecto::ejes::Trazado;
+use anahi_proyecto::ejes::{Seccion, Trazado, en_corte};
 
 use crate::estilo::{Tema, num, semi};
 use crate::seccion::{self, Puntas};
 use crate::ventana::tabla;
+
+/// La sección para dibujar: contra el camino, si lo hay, o contra las plataformas.
+fn muestras(s: &Seccion, izquierda: f64) -> Vec<Muestra> {
+    let camino = s.camino.as_ref().map(|c| c.superficie()).filter(|v| v.len() > 1);
+    let Some(v) = camino else {
+        let puntos = s.cortes.iter().flatten();
+        return puntos
+            .map(|q| Muestra {
+                d: q[0] + izquierda,
+                terreno: q[1],
+                fin: q[2],
+            })
+            .collect();
+    };
+    let mut x: Vec<f64> = (s.cortes.iter().flatten().map(|q| q[0]))
+        .chain(v.iter().map(|q| q[0]))
+        .collect();
+    x.sort_by(f64::total_cmp);
+    x.dedup_by(|a, b| *a - *b < 1e-9);
+    (x.into_iter())
+        .filter_map(|x| {
+            let terreno = en_corte(&s.cortes, x)?[0];
+            let i = v.partition_point(|q| q[0] < x);
+            // Más allá de los pies queda el terreno.
+            let fin = match (i.checked_sub(1).map(|i| v[i]), v.get(i)) {
+                (_, Some(q)) if q[0] - x < 1e-9 => q[1],
+                (Some(p), Some(q)) => p[1] + (x - p[0]) / (q[0] - p[0]) * (q[1] - p[1]),
+                _ => terreno,
+            };
+            Some(Muestra {
+                d: x + izquierda,
+                terreno,
+                fin,
+            })
+        })
+        .collect()
+}
 
 /// Devuelve la sección que se eligió, si se eligió otra.
 pub fn mostrar(
@@ -21,6 +58,9 @@ pub fn mostrar(
     k: usize,
 ) -> Option<usize> {
     let mut elegida = None;
+    // El camino manda: sus volúmenes son los que se piden trabajando con un eje.
+    let camino = trazado.camino.as_ref().filter(|_| trazado.rasante.is_some());
+    let con_final = con_final || camino.is_some();
     let r = ui.available_rect_before_wrap();
     let (dibujo, lista) = r.split_left_right_at_fraction(0.44);
     let s = &trazado.secciones[k];
@@ -43,13 +83,7 @@ pub fn mostrar(
             let texto = format!("Sección {} de {n}, mirando hacia adelante", k + 1);
             ui.label(RichText::new(texto).color(t.texto_3));
         });
-        let m: Vec<Muestra> = (s.cortes.iter().flatten())
-            .map(|q| Muestra {
-                d: q[0] + ancho.izquierda,
-                terreno: q[1],
-                fin: q[2],
-            })
-            .collect();
+        let m = muestras(s, ancho.izquierda);
         let puntas = Puntas {
             nombres: ["Izq.", "Der."],
             desde: -ancho.izquierda,
@@ -76,7 +110,7 @@ pub fn mostrar(
                 });
                 ui.data_mut(|d| d.insert_temp(id, medias));
             } else {
-                let nota = "Las áreas y los volúmenes comparan el terreno con la superficie final. Todavía no hay ninguna plataforma.";
+                let nota = "Las áreas y los volúmenes comparan el terreno con la superficie final. Agregá la rasante y la sección tipo del camino, o una plataforma.";
                 ui.label(RichText::new(nota).color(t.texto_3));
             }
             let columnas = [
@@ -93,12 +127,18 @@ pub fn mostrar(
                 };
                 let Some(s) = trazado.secciones.get(i) else {
                     let cabeza = ["Total".to_owned(), String::new(), String::new()];
-                    return cabeza.into_iter().chain(volumen(trazado.total)).collect();
+                    let total = camino.map_or(trazado.total, |c| c.total);
+                    return cabeza.into_iter().chain(volumen(total)).collect();
                 };
                 let mut v = vec![trazado.escrita(s.distancia, 2)];
                 if con_final {
-                    v.extend([num(s.areas.corte, 2), num(s.areas.relleno, 2)]);
-                    v.extend(volumen(s.volumen));
+                    let (a, suyo) = match (camino, &s.camino) {
+                        (Some(_), Some(c)) => (c.areas, s.volumen_camino),
+                        (Some(_), None) => Default::default(),
+                        _ => (s.areas, s.volumen),
+                    };
+                    v.extend([num(a.corte, 2), num(a.relleno, 2)]);
+                    v.extend(volumen(suyo));
                 } else {
                     v.extend(["—"; 4].map(str::to_owned));
                 }

@@ -389,6 +389,7 @@ fn los_ejes_van_en_un_modulo_que_otra_version_puede_ignorar() {
             izquierda: 10.0,
             derecha: 12.5,
         },
+        tipo: None,
     }];
     let b = escribir(&d).unwrap();
     assert_eq!(leer(&b).unwrap(), d);

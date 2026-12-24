@@ -1,0 +1,200 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! La sección tipo de un camino apoyada en el terreno: calzada, cunetas y taludes.
+
+use crate::secciones::{Areas, areas};
+
+/// Franja de la sección tipo, del eje hacia afuera.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Parte {
+    pub ancho: f64,
+    /// Tangente hacia afuera: −0,02 baja 2 %.
+    pub pendiente: f64,
+    /// Lleva las capas del paquete estructural.
+    pub paquete: bool,
+    /// Solo se construye donde el borde queda en corte, como una cuneta.
+    pub solo_corte: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Tipo {
+    /// Izquierda y derecha.
+    pub lados: [Vec<Parte>; 2],
+    /// Horizontal por vertical.
+    pub talud_corte: f64,
+    pub talud_relleno: f64,
+    /// Alto de todas las capas del paquete.
+    pub espesor: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cara {
+    /// Lugar en la lista de partes de su lado.
+    Parte(usize),
+    Corte,
+    Relleno,
+}
+
+/// Quiebre de la sección. `cara` es lo que hay entre este y el anterior.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Nudo {
+    /// Distancia al eje, siempre positiva.
+    pub distancia: f64,
+    pub cota: f64,
+    pub cara: Cara,
+}
+
+/// Sección ya apoyada.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Armada {
+    /// Izquierda y derecha, desde el eje hacia afuera.
+    pub lados: [Vec<Nudo>; 2],
+    /// Si el talud de cada lado llegó al terreno.
+    pub cierra: [bool; 2],
+    pub areas: Areas,
+    /// Ancho que lleva paquete, y ese ancho por el desvío de su centro.
+    pub paquete: [f64; 2],
+}
+
+fn cota(terreno: &[[f64; 2]], d: f64) -> Option<f64> {
+    let (a, b) = (terreno.first()?, terreno.last()?);
+    if terreno.len() < 2 || d < a[0] - 1e-9 || d > b[0] + 1e-9 {
+        return None;
+    }
+    let i = terreno.partition_point(|q| q[0] <= d).clamp(1, terreno.len() - 1);
+    let (p, q) = (terreno[i - 1], terreno[i]);
+    let k = if q[0] > p[0] { (d - p[0]) / (q[0] - p[0]) } else { 0.0 };
+    Some(p[1] + k * (q[1] - p[1]))
+}
+
+/// Primer lugar, de `d0` hacia afuera, donde una recta con esa pendiente toca el terreno.
+fn llegar(terreno: &[[f64; 2]], d0: f64, z0: f64, pendiente: f64) -> Option<[f64; 2]> {
+    let recta = |d: f64| z0 + pendiente * (d - d0);
+    let mut antes = [d0, cota(terreno, d0)? - z0];
+    for q in terreno.iter().filter(|q| q[0] > d0) {
+        let h = q[1] - recta(q[0]);
+        if antes[1] * h <= 0.0 {
+            let k = if antes[1] == h { 0.0 } else { antes[1] / (antes[1] - h) };
+            let d = antes[0] + k * (q[0] - antes[0]);
+            return Some([d, recta(d)]);
+        }
+        antes = [q[0], h];
+    }
+    None
+}
+
+/// Un lado, con el terreno medido desde el eje hacia afuera.
+fn lado(partes: &[Parte], t: &Tipo, rasante: f64, terreno: &[[f64; 2]]) -> (Vec<Nudo>, bool) {
+    let primera = partes.iter().position(|p| !p.solo_corte).unwrap_or(0);
+    let mut v = vec![Nudo {
+        distancia: 0.0,
+        cota: rasante,
+        cara: Cara::Parte(primera),
+    }];
+    let (mut d, mut z) = (0.0, rasante);
+    let mut poner = |v: &mut Vec<Nudo>, solo_corte: bool| {
+        for (i, p) in partes
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.solo_corte == solo_corte && p.ancho > 0.0)
+        {
+            d += p.ancho;
+            z += p.ancho * p.pendiente;
+            v.push(Nudo {
+                distancia: d,
+                cota: z,
+                cara: Cara::Parte(i),
+            });
+        }
+        [d, z]
+    };
+    let [borde, z_borde] = poner(&mut v, false);
+    let Some(suelo) = cota(terreno, borde) else {
+        return (v, false);
+    };
+    let [mut d0, mut z0] = [borde, z_borde];
+    if suelo > z_borde {
+        [d0, z0] = poner(&mut v, true);
+    }
+    let Some(suelo) = cota(terreno, d0) else {
+        return (v, false);
+    };
+    if (suelo - z0).abs() < 1e-9 {
+        return (v, true);
+    }
+    let (cara, pendiente) = if suelo > z0 {
+        (Cara::Corte, 1.0 / t.talud_corte)
+    } else {
+        (Cara::Relleno, -1.0 / t.talud_relleno)
+    };
+    match llegar(terreno, d0, z0, pendiente) {
+        Some([d, z]) => {
+            v.push(Nudo {
+                distancia: d,
+                cota: z,
+                cara,
+            });
+            (v, true)
+        }
+        None => (v, false),
+    }
+}
+
+/// Apoya la sección tipo en el terreno. El desvío del terreno es positivo a la derecha.
+pub fn armar(t: &Tipo, rasante: f64, terreno: &[[f64; 2]]) -> Armada {
+    let espejo: Vec<[f64; 2]> = terreno.iter().rev().map(|q| [-q[0], q[1]]).collect();
+    let (izquierda, a) = lado(&t.lados[0], t, rasante, &espejo);
+    let (derecha, b) = lado(&t.lados[1], t, rasante, terreno);
+    let mut s = Armada {
+        lados: [izquierda, derecha],
+        cierra: [a, b],
+        ..Armada::default()
+    };
+    for (i, signo) in [-1.0, 1.0].into_iter().enumerate() {
+        for w in s.lados[i].windows(2) {
+            if lleva_paquete(t, i, w[1].cara) {
+                let ancho = w[1].distancia - w[0].distancia;
+                s.paquete[0] += ancho;
+                s.paquete[1] += signo * ancho * f64::midpoint(w[0].distancia, w[1].distancia);
+            }
+        }
+    }
+    s.areas = areas(terreno, &s.movimiento(t));
+    s
+}
+
+fn lleva_paquete(t: &Tipo, lado: usize, c: Cara) -> bool {
+    matches!(c, Cara::Parte(i) if t.lados[lado].get(i).is_some_and(|p| p.paquete))
+}
+
+impl Armada {
+    /// La superficie terminada, de izquierda a derecha, como `[desvío, cota]`.
+    pub fn superficie(&self) -> Vec<[f64; 2]> {
+        let izquierda = self.lados[0].iter().skip(1).rev().map(|n| [-n.distancia, n.cota]);
+        izquierda
+            .chain(self.lados[1].iter().map(|n| [n.distancia, n.cota]))
+            .collect()
+    }
+
+    /// Hasta dónde se mueve tierra: la superficie, más abajo donde va el paquete.
+    pub fn movimiento(&self, t: &Tipo) -> Vec<[f64; 2]> {
+        let mitad = |i: usize, signo: f64| {
+            let mut v: Vec<[f64; 2]> = Vec::new();
+            for w in self.lados[i].windows(2) {
+                let baja = if lleva_paquete(t, i, w[1].cara) { t.espesor } else { 0.0 };
+                for n in w {
+                    let q = [signo * n.distancia, n.cota - baja];
+                    if v.last() != Some(&q) {
+                        v.push(q);
+                    }
+                }
+            }
+            v
+        };
+        let mut v = mitad(0, -1.0);
+        v.reverse();
+        let derecha = mitad(1, 1.0);
+        let repetido = v.last().is_some() && v.last() == derecha.first();
+        v.extend(derecha.into_iter().skip(usize::from(repetido)));
+        v
+    }
+}

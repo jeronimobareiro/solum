@@ -552,6 +552,17 @@ impl Proyecto {
                 caras,
             });
         }
+        let caminos: Vec<(String, Vec<Punto>, Vec<[usize; 3]>)> = (self.ejes.iter().zip(&self.trazados))
+            .filter_map(|(e, t)| {
+                let (vertices, caras) = unir(&t.malla().0);
+                (!caras.is_empty()).then(|| (format!("Camino {}", e.nombre), vertices, caras))
+            })
+            .collect();
+        superficies.extend(caminos.iter().map(|(nombre, vertices, caras)| landxml::Superficie {
+            nombre,
+            vertices: absolutos(vertices),
+            caras: caras.clone(),
+        }));
         let puntos = self.fichas.iter().zip(&self.usado).filter(|(_, u)| **u);
         let ejes: Vec<landxml::Eje> = (self.ejes.iter().zip(&self.trazados))
             .map(|(e, t)| t.landxml(e, self.origen))
@@ -565,6 +576,25 @@ impl Proyecto {
             fecha,
         )
     }
+}
+
+/// Los triángulos de un camino con sus vértices compartidos.
+fn unir(caras: &[crate::ejes::CaraDeCamino]) -> (Vec<Punto>, Vec<[usize; 3]>) {
+    let (mut vertices, mut indices) = (Vec::new(), HashMap::new());
+    let mut nudo = |q: [f64; 3]| {
+        #[allow(clippy::cast_possible_truncation)] // coordenadas locales, a la centésima de milímetro
+        let clave = q.map(|v| (v * 1e5).round() as i64);
+        *indices.entry(clave).or_insert_with(|| {
+            let [x, y, z] = q;
+            vertices.push(Punto { x, y, z });
+            vertices.len() - 1
+        })
+    };
+    let caras: Vec<[usize; 3]> = (caras.iter())
+        .map(|(_, _, v)| v.map(&mut nudo))
+        .filter(|c| c[0] != c[1] && c[1] != c[2] && c[2] != c[0])
+        .collect();
+    (vertices, caras)
 }
 
 #[cfg(test)]
