@@ -23,6 +23,8 @@ pub enum Pedido {
     Poner(Lotes, usize),
     Rechazo(String),
     Dibujar(Que),
+    /// Las parcelas de otro programa.
+    Traer,
     /// Llevar la planta a un lugar.
     Mirar([f64; 2]),
 }
@@ -133,10 +135,18 @@ pub fn empezar(ui: &mut Ui, t: &Tema, p: &Proyecto, panel: &mut Panel, rechazo: 
         pedido = Some(Pedido::Dibujar(Que::Lote));
     }
     boton_de_titulo(ui, p, panel);
+    pedido = pedido.or(boton_de_traer(ui));
     pedido = pedido.or(contornos(ui, p));
     let nota = "Marcás el borde del terreno o de la manzana y después lo dividís con líneas, o pedís un loteo con frente y superficie mínimos. Los linderos son compartidos: la suma de los lotes es siempre la del terreno.";
     parrafo(ui, nota, t.texto_3);
     pedido
+}
+
+fn boton_de_traer(ui: &mut Ui) -> Option<Pedido> {
+    (ui.button("Traer de otro programa…"))
+        .on_hover_text("Las parcelas de un SHP, un ZIP con SHP, un GeoJSON o un LandXML")
+        .clicked()
+        .then_some(Pedido::Traer)
 }
 
 fn boton_de_titulo(ui: &mut Ui, p: &Proyecto, panel: &mut Panel) {
@@ -389,6 +399,7 @@ pub fn editar(
     grupo(ui, "Más terrenos");
     otro |= ui.button("Dibujar otro terreno").clicked();
     boton_de_titulo(ui, p, panel);
+    let traer = boton_de_traer(ui);
     let nota = "En la planta, arrastrá un vértice para moverlo con todos los lotes que lo usan, o el medio de un lado para quebrarlo. Clic derecho saca un vértice.";
     parrafo(ui, nota, t.texto_3);
     if dividir {
@@ -396,7 +407,7 @@ pub fn editar(
     } else if otro {
         pedido = Some(Pedido::Dibujar(Que::Lote));
     }
-    pedido
+    pedido.or(traer)
 }
 
 /// Linderos y sus rótulos. El lote elegido va con fondo, y su lado elegido, más grueso.

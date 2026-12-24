@@ -294,3 +294,31 @@ fn quebrar_un_lindero_y_volver() {
     r.quitar(v).unwrap();
     assert_eq!((r.vertices.len(), r.area(0)), (6, antes.area(0)));
 }
+
+#[test]
+fn de_otro_programa_entran_los_que_no_se_pisan() {
+    let caja = |x: f64, y: f64, l: f64| vec![[x, y], [x + l, y], [x + l, y + l], [x, y + l]];
+    let mut v: Vec<_> = (0..30)
+        .flat_map(|i| (0..30).map(move |j| (f64::from(i) * 10.0, f64::from(j) * 10.0)))
+        // Con las diferencias de haber redondeado en cada programa.
+        .map(|(x, y)| caja(x + 0.002 * (y / 10.0 % 2.0), y, 10.0))
+        .collect();
+    // Uno pisa a otros, uno se cruza a sí mismo y uno vecino no comparte vértices.
+    v.insert(500, caja(55.0, 55.0, 30.0));
+    v.insert(100, vec![[400.0, 0.0], [410.0, 10.0], [410.0, 0.0], [400.0, 10.0]]);
+    v.push(vec![[-50.0, 13.0], [0.0, 13.0], [0.0, 47.0], [-50.0, 47.0]]);
+    let mut r = Red::default();
+    let t = std::time::Instant::now();
+    let entraron = r.agregar_todos(&v, 0.01);
+    println!("{:?}", t.elapsed());
+    assert!(r.revisar().is_ok());
+    // El que pisa a otros va antes que ellos: los que quedan afuera son los pisados.
+    assert!(
+        !entraron.contains(&100) && entraron.contains(&902),
+        "{}",
+        entraron.len()
+    );
+    let vecinos = r.lados(r.lotes.len() - 1);
+    assert!(vecinos.iter().filter(|l| l.vecino.is_some()).count() >= 4);
+    assert!(entraron.len() > 880, "{}", entraron.len());
+}

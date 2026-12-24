@@ -17,6 +17,7 @@ pub mod codigos;
 pub mod edicion;
 pub mod ejes;
 pub mod fecha;
+pub mod gis;
 pub mod historial;
 pub mod importacion;
 pub mod laminas;

@@ -10,7 +10,7 @@ Guarda lo que la persona aportó o decidió. Los triángulos, las curvas y los v
 | `solum.json` | Manifiesto: `formato` (`solum.proyecto`), `schema_version`, `generador` y `modulos`. |
 | `proyecto.json` | Sistema de coordenadas, unidad, datos de la carátula, y papel y escalas de las láminas. |
 | `fuentes.json` | Archivo importado: nombre, SHA-256, cómo se leyó y descripción del bloque de puntos. |
-| `fuentes/<sha256>/original` | El archivo importado, byte por byte. De una nube de puntos o una grilla va una ficha en JSON, porque el archivo puede pesar gigabytes. |
+| `fuentes/<sha256>/original` | El archivo importado, byte por byte. Un SHP va en un ZIP con los archivos que lo acompañan. De una nube de puntos o una grilla va una ficha en JSON, porque el archivo puede pesar gigabytes. |
 | `fuentes/<sha256>/puntos.bin` | Puntos leídos: todos los nortes, todos los estes y todas las cotas, en `f64` little-endian. |
 | `fuentes/<sha256>/fichas.json` | Línea del archivo, nombre y código de cada punto. |
 | `fuentes/<sha256>/caras.json` | Solo si el archivo traía una superficie hecha: sus triángulos, por el lugar de cada punto. Con esto `fuentes` pasa a la versión 2. |
@@ -27,7 +27,7 @@ Guarda lo que la persona aportó o decidió. Los triángulos, las curvas y los v
 - Cada línea de `terreno.json` tiene una `clase`: `breakline`, `contorno` o `hueco`. Los contornos y los huecos son polígonos que se cierran solos; su cota no se usa y va en 0.
 - Una línea puede traer `detalle`, y entonces `terreno` pasa a la versión 3. Su `tipo` es `proximidad` (pasa por los puntos medidos más cercanos), `muro` (con `alto` en metros e `izquierda`, que dice de qué lado está lo alto), `sobre_terreno` (no cambia la superficie) o `solo_vista` (un contorno o hueco que solo limita el dibujo). Sin `detalle` es una línea común.
 - Una fuente leída de una medición de estación trae `correcciones`: las alturas que se cambiaron a mano.
-- Una fuente leída de DXF, de una medición de estación o de una nube, o convertida desde otro sistema de coordenadas (`sistema_original`), lleva `fuentes` a la versión 3. Una leída de una grilla de alturas la lleva a la 4.
+- Una fuente leída de DXF, de una medición de estación o de una nube, o convertida desde otro sistema de coordenadas (`sistema_original`), lleva `fuentes` a la versión 3. Una leída de una grilla de alturas la lleva a la 4, y una de SHP o GeoJSON, a la 5.
 - Una breakline puede traer `puntos`: para cada vértice, su lugar en la fuente o `null`. Si ese punto se excluye, la línea lo saltea.
 - Cada plataforma es un polígono: `vertices` trae norte y este de cada esquina y se cierra solo. `factores` trae `esponjamiento` (volumen suelto de cada m³ cortado) y `compactacion` (corte que pide cada m³ de relleno); los dos multiplican.
 - Una plataforma puede traer `caida`, con `pendiente` tangente y `acimut` en grados hacia donde baja; `cota` es entonces la del centro del área, y las franjas y los taludes siguen esa inclinación. También `franjas`, la obra que la rodea de adentro hacia afuera: `hasta_cota` (`cota` y `talud`), `desnivel` (`sube`, negativo si baja, y `talud`) o `ancho` (`ancho` y `pendiente` tangente). También `banqueta_corte` y `banqueta_relleno`, con `cada` (metros de altura entre una y otra) y `ancho`.

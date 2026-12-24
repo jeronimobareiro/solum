@@ -1,0 +1,14 @@
+[package]
+name = "anahi-gis"
+description = "Intercambio con programas GIS: SHP y GeoJSON"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anahi-coord = { path = "../anahi-coord" }
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
+zip = { version = "9.10.1", default-features = false, features = ["deflate"] }

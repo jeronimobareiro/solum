@@ -1083,7 +1083,9 @@ impl Ventana {
                 let boton = egui::Button::new("Importar puntos…").min_size(vec2(ui.available_width(), 30.0));
                 elegir = ui
                     .add(boton)
-                    .on_hover_text("CSV, TXT, LandXML, DXF, nubes LAS, LAZ y E57, y mediciones GSI, SDR y JobXML")
+                    .on_hover_text(
+                        "CSV, TXT, LandXML, DXF, SHP, GeoJSON, nubes LAS, LAZ y E57, y mediciones GSI, SDR y JobXML",
+                    )
                     .clicked();
             });
             let n = |v: usize| num(v as f64, 0);
@@ -1263,6 +1265,23 @@ impl Ventana {
                 }
             }
             Err(e) => self.aviso = Some(("No se pudieron traer los ejes", e)),
+        }
+    }
+
+    fn traer_parcelas(&mut self) {
+        let Some(ruta) = archivo::elegir_parcelas() else { return };
+        match self.p.traer_parcelas(&ruta) {
+            Ok(t) => {
+                let primero = self.p.lotes.nombres.len();
+                let v = t.lotes.red.poligono(primero);
+                self.cambiar_lotes(t.lotes, primero);
+                self.camara.centro = anahi_parcelas::centro(&v);
+                self.camara.encuadrada = false;
+                if !t.avisos.is_empty() {
+                    self.aviso = Some(("Lotes traídos, con algo para revisar", t.avisos.join("\n")));
+                }
+            }
+            Err(e) => self.aviso = Some(("No se pudieron traer los lotes", e)),
         }
     }
 
@@ -1633,6 +1652,7 @@ impl Ventana {
                 self.camara.centro = lugar;
                 self.camara.encuadrada = false;
             }
+            Some(Pedido::Lote(lotes::Pedido::Traer)) => self.traer_parcelas(),
             Some(Pedido::Lote(lotes::Pedido::Dibujar(que))) => self.empezar(que),
             Some(Pedido::BorrarPlataforma(k)) => self.borrar_plataforma(k),
             Some(Pedido::Terminar) => {

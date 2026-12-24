@@ -41,6 +41,11 @@ impl Lado {
     }
 }
 
+/// Fuera del rectángulo que ocupa el lindero: descarta sin hacer cuentas.
+fn lejos(a: Lugar, b: Lugar, p: Lugar, cerca: f64) -> bool {
+    (0..2).any(|k| p[k] < a[k].min(b[k]) - cerca || p[k] > a[k].max(b[k]) + cerca)
+}
+
 fn distancia(a: Lugar, b: Lugar) -> f64 {
     (b[0] - a[0]).hypot(b[1] - a[1])
 }
@@ -253,8 +258,8 @@ impl Red {
             }
             for [c, d] in &bordes[..i] {
                 let [c, d] = [*c, *d].map(|k| self.vertices[k]);
-                let lejos = (0..2).any(|k| a[k].max(b[k]) < c[k].min(d[k]) || c[k].max(d[k]) < a[k].min(b[k]));
-                if !lejos && se_cortan(a, b, c, d) {
+                let aparte = (0..2).any(|k| a[k].max(b[k]) < c[k].min(d[k]) || c[k].max(d[k]) < a[k].min(b[k]));
+                if !aparte && se_cortan(a, b, c, d) {
                     return Err("Los linderos se cruzan.".to_owned());
                 }
             }
@@ -262,9 +267,20 @@ impl Red {
         // Sin cruces, dos lotes se pisan solo si uno tiene adentro un vértice, o el centro, del otro.
         let poligonos: Vec<Vec<Lugar>> = (0..self.lotes.len()).map(|i| self.poligono(i)).collect();
         let centros: Vec<Lugar> = poligonos.iter().map(|p| centro(p)).collect();
+        let caja = |p: &Vec<Lugar>| {
+            p.iter().fold([[f64::MAX; 2], [f64::MIN; 2]], |[a, b], q| {
+                [[a[0].min(q[0]), a[1].min(q[1])], [b[0].max(q[0]), b[1].max(q[1])]]
+            })
+        };
+        let cajas: Vec<[Lugar; 2]> = poligonos.iter().map(caja).collect();
+        let aparte = |i: usize, j: usize| {
+            let ([a, b], [c, d]) = (cajas[i], cajas[j]);
+            (0..2).any(|k| b[k] < c[k] || d[k] < a[k])
+        };
         for (i, p) in poligonos.iter().enumerate() {
-            let pisa = (0..poligonos.len())
-                .any(|j| j != i && (adentro(p, centros[j]) || poligonos[j].iter().any(|q| adentro(p, *q))));
+            let pisa = (0..poligonos.len()).any(|j| {
+                j != i && !aparte(i, j) && (adentro(p, centros[j]) || poligonos[j].iter().any(|q| adentro(p, *q)))
+            });
             if pisa {
                 return Err("Dos lotes se superponen.".to_owned());
             }
@@ -283,54 +299,84 @@ impl Red {
 
     /// Terreno nuevo. Los vértices que caen sobre otro ya cargado lo comparten.
     pub fn agregar(&mut self, v: &[Lugar]) -> Result<usize, String> {
-        self.probar(|r| {
-            let mut lote: Vec<usize> = Vec::with_capacity(v.len());
-            for p in v {
-                let i = r.vertice_en(*p);
-                if lote.last() != Some(&i) {
-                    lote.push(i);
+        self.probar(|r| Ok(r.sumar(v, MISMO)))
+    }
+
+    /// Muchos terrenos que vienen de otro programa. Los que se cruzan o se pisan con los anteriores quedan afuera.
+    ///
+    /// `cerca` es la distancia a la que dos vértices son el mismo. Devuelve cuáles entraron, en orden.
+    pub fn agregar_todos(&mut self, v: &[Vec<Lugar>], cerca: f64) -> Vec<usize> {
+        // Probar de a uno sería revisar todo cada vez: se prueban juntos y, si algo falla, por mitades.
+        let mut entraron = Vec::new();
+        let mut pila = Vec::from([(0, v.len())]);
+        // Si casi todos se pisan, no son lotes: no vale la pena seguir probando.
+        for _ in 0..300 {
+            let Some((a, b)) = pila.pop().filter(|(a, b)| a < b) else {
+                break;
+            };
+            let todos = self.probar(|red| {
+                for p in &v[a..b] {
+                    red.sumar(p, cerca.max(MISMO));
                 }
+                Ok(())
+            });
+            if todos.is_ok() {
+                entraron.extend(a..b);
+            } else if b - a > 1 {
+                let medio = usize::midpoint(a, b);
+                pila.extend([(medio, b), (a, medio)]);
             }
-            if lote.len() > 1 && lote.first() == lote.last() {
-                lote.pop();
+        }
+        entraron
+    }
+
+    fn sumar(&mut self, v: &[Lugar], cerca: f64) -> usize {
+        let mut lote: Vec<usize> = Vec::with_capacity(v.len());
+        for p in v {
+            let i = self.vertice_en(*p, cerca);
+            if lote.last() != Some(&i) {
+                lote.push(i);
             }
-            if area(v) < 0.0 {
-                lote.reverse();
+        }
+        if lote.len() > 1 && lote.first() == lote.last() {
+            lote.pop();
+        }
+        if area(v) < 0.0 {
+            lote.reverse();
+        }
+        self.lotes.push(lote);
+        // Un vecino que ya estaba puede tener vértices sobre el borde del nuevo.
+        let k = self.lotes.len() - 1;
+        let mut i = 0;
+        while i < self.lotes[k].len() {
+            let l = &self.lotes[k];
+            let (a, b) = (l[i], l[(i + 1) % l.len()]);
+            match self.sobre(a, b, cerca) {
+                Some(m) if !l.contains(&m) => self.lotes[k].insert(i + 1, m),
+                _ => i += 1,
             }
-            r.lotes.push(lote);
-            // Un vecino que ya estaba puede tener vértices sobre el borde del nuevo.
-            let k = r.lotes.len() - 1;
-            let mut i = 0;
-            while i < r.lotes[k].len() {
-                let l = &r.lotes[k];
-                let (a, b) = (l[i], l[(i + 1) % l.len()]);
-                match r.sobre(a, b) {
-                    Some(m) if !l.contains(&m) => r.lotes[k].insert(i + 1, m),
-                    _ => i += 1,
-                }
-            }
-            Ok(k)
-        })
+        }
+        k
     }
 
     /// Un vértice que está sobre el lindero, el más cercano a su comienzo.
-    fn sobre(&self, a: usize, b: usize) -> Option<usize> {
+    fn sobre(&self, a: usize, b: usize, cerca: f64) -> Option<usize> {
         let (p, q) = (self.vertices[a], self.vertices[b]);
         let largo = distancia(p, q);
         (self.vertices.iter().enumerate())
-            .filter(|(i, v)| *i != a && *i != b && desvio(p, q, **v).abs() < MISMO)
+            .filter(|(i, v)| *i != a && *i != b && !lejos(p, q, **v, cerca) && desvio(p, q, **v).abs() < cerca)
             .map(|(i, v)| {
                 let k = ((v[0] - p[0]) * (q[0] - p[0]) + (v[1] - p[1]) * (q[1] - p[1])) / largo;
                 (k, i)
             })
-            .filter(|(k, _)| *k > MISMO && *k < largo - MISMO)
+            .filter(|(k, _)| *k > cerca && *k < largo - cerca)
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map(|(_, i)| i)
     }
 
     /// El vértice de ese lugar: uno que ya está, o uno nuevo, metido en los linderos por donde pasa.
-    fn vertice_en(&mut self, p: Lugar) -> usize {
-        if let Some(i) = self.vertices.iter().position(|v| distancia(*v, p) < MISMO) {
+    fn vertice_en(&mut self, p: Lugar, cerca: f64) -> usize {
+        if let Some(i) = self.vertices.iter().position(|v| distancia(*v, p) < cerca) {
             return i;
         }
         let nuevo = self.vertices.len();
@@ -338,9 +384,12 @@ impl Red {
         for l in &mut self.lotes {
             let toca = (0..l.len()).find(|i| {
                 let (a, b) = (self.vertices[l[*i]], self.vertices[l[(i + 1) % l.len()]]);
+                if lejos(a, b, p, cerca) {
+                    return false;
+                }
                 let largo = distancia(a, b);
                 let k = ((p[0] - a[0]) * (b[0] - a[0]) + (p[1] - a[1]) * (b[1] - a[1])) / largo;
-                desvio(a, b, p).abs() < MISMO && k > 0.0 && k < largo
+                desvio(a, b, p).abs() < cerca && k > 0.0 && k < largo
             });
             if let Some(i) = toca {
                 l.insert(i + 1, nuevo);
@@ -385,7 +434,7 @@ impl Red {
         let Some(&[(_, p), (_, q)]) = tramo.and_then(|w| w.first_chunk::<2>()) else {
             return Err("La línea no atraviesa el lote.".to_owned());
         };
-        let (i, j) = (self.vertice_en(p), self.vertice_en(q));
+        let (i, j) = (self.vertice_en(p, MISMO), self.vertice_en(q, MISMO));
         let l = &self.lotes[lote];
         let (Some(i), Some(j)) = (l.iter().position(|v| *v == i), l.iter().position(|v| *v == j)) else {
             return Err("La línea no atraviesa el lote.".to_owned());
@@ -591,7 +640,7 @@ impl Red {
     /// Lleva la punta `i` de un lindero a otro lugar de la recta donde se apoya, sin mover a los demás que llegan ahí.
     /// Devuelve el vértice en que termina ahora.
     fn separar(&mut self, i: usize, otra: usize, lugar: Lugar) -> usize {
-        let nuevo = self.vertice_en(lugar);
+        let nuevo = self.vertice_en(lugar, MISMO);
         // Los dos lotes del lindero, primero el que se achica: es el que ya pasaba por ese lugar.
         let mut suyos: Vec<&mut Vec<usize>> = (self.lotes.iter_mut())
             .filter(|l| {

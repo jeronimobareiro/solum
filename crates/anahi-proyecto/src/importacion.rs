@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use anahi_coord::{Datum, Geografica, Hemisferio, Utm};
+use anahi_coord::{Datum, Geografica, Utm};
 use anahi_dxf::Coordenada;
 use anahi_dxf::leer::{Lectura as Dibujo, Resumen};
 use anahi_dxf::terreno::{Uso, proponer, reunir};
@@ -169,14 +169,7 @@ pub fn sistema_de_grilla(g: &Grilla) -> Result<Option<Utm>, String> {
         }
     };
     let [latitud, longitud] = g.lugar(g.filas / 2, g.columnas / 2);
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // entre 1 y 60
-    let zona = (((longitud + 180.0) / 6.0).floor().rem_euclid(60.0) + 1.0) as u8;
-    let hemisferio = if latitud < 0.0 {
-        Hemisferio::Sur
-    } else {
-        Hemisferio::Norte
-    };
-    Utm::nuevo(datum, zona, hemisferio).map(Some)
+    anahi_gis::zona_de(datum, longitud, latitud).map(Some)
 }
 
 /// Un nodo de cada `salto`, unidos de a dos triángulos por celda: así los huecos de la grilla siguen siendo

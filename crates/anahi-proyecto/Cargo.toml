@@ -15,6 +15,7 @@ anahi-coord = { path = "../anahi-coord" }
 anahi-eje = { path = "../anahi-eje" }
 anahi-dxf = { path = "../anahi-dxf" }
 anahi-formato = { path = "../anahi-formato" }
+anahi-gis = { path = "../anahi-gis" }
 anahi-geom = { path = "../anahi-geom" }
 anahi-grilla = { path = "../anahi-grilla" }
 anahi-memoria = { path = "../anahi-memoria" }

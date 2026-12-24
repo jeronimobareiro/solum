@@ -20,16 +20,16 @@ pub struct EjeLeido {
 }
 
 /// Coordenadas, o el punto del archivo que las tiene.
-enum Lugar {
+pub(crate) enum Lugar {
     Numeros([f64; 2]),
     Punto(String),
 }
 
 #[derive(Default)]
-struct Pieza {
+pub(crate) struct Pieza {
     clase: String,
     datos: HashMap<&'static str, String>,
-    lugares: HashMap<String, Lugar>,
+    pub(crate) lugares: HashMap<String, Lugar>,
 }
 
 #[derive(Default)]
@@ -51,7 +51,7 @@ fn numero(e: &BytesStart, nombre: &str) -> Option<f64> {
 }
 
 /// Los dos primeros números. Un tercero sería la cota, que en planta no hace falta.
-fn par(s: &str) -> Option<[f64; 2]> {
+pub(crate) fn par(s: &str) -> Option<[f64; 2]> {
     let mut v = s
         .split_whitespace()
         .map(|n| n.parse().ok().filter(|v: &f64| v.is_finite()));
@@ -59,6 +59,15 @@ fn par(s: &str) -> Option<[f64; 2]> {
 }
 
 impl Pieza {
+    pub(crate) fn nueva(e: &BytesStart, clase: &str) -> Self {
+        let datos = ["radius", "length", "rot", "radiusStart", "radiusEnd", "spiType"];
+        Self {
+            clase: clase.to_owned(),
+            datos: (datos.iter()).filter_map(|n| Some((*n, atributo(e, n)?))).collect(),
+            lugares: HashMap::new(),
+        }
+    }
+
     fn numero(&self, nombre: &str) -> Option<f64> {
         self.datos.get(nombre)?.trim().parse().ok()
     }
@@ -68,7 +77,7 @@ impl Pieza {
         self.numero(nombre).map(f64::abs).filter(|r| *r > 0.0 && *r < RECTO)
     }
 
-    fn lugar(&self, nombre: &str, puntos: &HashMap<String, [f64; 2]>) -> Result<[f64; 2], String> {
+    pub(crate) fn lugar(&self, nombre: &str, puntos: &HashMap<String, [f64; 2]>) -> Result<[f64; 2], String> {
         match self.lugares.get(nombre) {
             Some(Lugar::Numeros(p)) => Ok(*p),
             Some(Lugar::Punto(p)) => puntos
@@ -79,7 +88,7 @@ impl Pieza {
         }
     }
 
-    fn tramo(&self, puntos: &HashMap<String, [f64; 2]>) -> Result<Tramo, String> {
+    pub(crate) fn tramo(&self, puntos: &HashMap<String, [f64; 2]>) -> Result<Tramo, String> {
         let (desde, hasta) = (self.lugar("Start", puntos)?, self.lugar("End", puntos)?);
         let cuerda = (hasta[0] - desde[0]).hypot(hasta[1] - desde[1]);
         let derecha = || match self.datos.get("rot").map(String::as_str) {
@@ -206,12 +215,7 @@ impl Crudo {
     fn abrir(&mut self, e: &BytesStart, que: &str) {
         match que {
             "Line" | "Curve" | "Spiral" => {
-                let datos = ["radius", "length", "rot", "radiusStart", "radiusEnd", "spiType"];
-                self.piezas.push(Pieza {
-                    clase: que.to_owned(),
-                    datos: (datos.iter()).filter_map(|n| Some((*n, atributo(e, n)?))).collect(),
-                    lugares: HashMap::new(),
-                });
+                self.piezas.push(Pieza::nueva(e, que));
             }
             _ => {
                 self.problema

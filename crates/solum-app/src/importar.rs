@@ -23,8 +23,8 @@ use crate::importar_grilla::Malla;
 use crate::importar_medicion::Libreta;
 use crate::importar_nube::Abierta;
 use crate::planta::mezcla;
-use anahi_proyecto::sistema;
 use anahi_proyecto::{Comparado, Proyecto, TOLERANCIA, local, origen_de};
+use anahi_proyecto::{gis, sistema};
 
 const PERFILES: &str = "perfiles.txt";
 const REGLAS: [(Repetidos, &str); 5] = [
@@ -97,7 +97,7 @@ pub fn elegir_archivo() -> Option<PathBuf> {
             "Levantamientos y dibujos",
             &[
                 "csv", "txt", "xml", "asc", "pts", "xyz", "dat", "dxf", "las", "laz", "e57", "gsi", "sdr", "jxl",
-                "raw", "tif", "tiff",
+                "raw", "tif", "tiff", "shp", "zip", "geojson", "json",
             ],
         )
         .add_filter("Todos los archivos", &["*"])
@@ -118,6 +118,10 @@ impl Importar {
             return Err(
                 "El archivo es un DWG, que es un formato cerrado. Guardalo como DXF y volvé a probar.".to_owned(),
             );
+        }
+        if let Some(capas) = gis::abrir(ruta)? {
+            let plano = Plano::de_gis(gis::Terreno::nuevo(capas)?)?;
+            return Self::armada(ruta, De::Dxf(Box::new(plano)), gis::original(ruta)?, String::new());
         }
         let mut es_grilla = anahi_grilla::es_tiff(firma);
         let mut datos = if es_nube || es_grilla {
@@ -144,11 +148,16 @@ impl Importar {
         } else {
             De::Texto
         };
+        Self::armada(ruta, de, datos, contenido)
+    }
+
+    fn armada(ruta: &Path, de: De, datos: Vec<u8>, contenido: String) -> Result<Self, String> {
         let es_texto = matches!(de, De::Texto);
         let d = texto::detectar(if es_texto { &contenido } else { "" });
         let sistema = match &de {
             De::Nube(n) => (n.ficha().epsg).and_then(|e| anahi_coord::Utm::desde_epsg(e.into()).ok()),
             De::Grilla(m) => m.sistema,
+            De::Dxf(p) => p.sistema(),
             De::LandXml => {
                 let (nombre, codigo) = landxml::sistema(&contenido);
                 (codigo.and_then(|c| anahi_coord::Utm::desde_epsg(c).ok()))
@@ -314,6 +323,7 @@ impl Importar {
                 De::Medicion(l) => Origen::Medicion {
                     correcciones: l.correcciones(),
                 },
+                De::Dxf(p) if p.es_gis() => Origen::Gis,
                 De::Dxf(_) => Origen::Dxf,
                 De::Nube(_) => Origen::Nube,
                 De::Grilla(_) => Origen::Grilla,

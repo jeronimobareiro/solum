@@ -24,6 +24,8 @@ pub enum Salidas {
     Laminas,
     Dxf,
     LandXml,
+    Shp,
+    GeoJson,
     Puntos,
     Volumenes,
     Lotes,
@@ -31,11 +33,13 @@ pub enum Salidas {
 }
 
 impl Salidas {
-    pub const TODAS: [Self; 8] = [
+    pub const TODAS: [Self; 10] = [
         Self::Memoria,
         Self::Laminas,
         Self::Dxf,
         Self::LandXml,
+        Self::Shp,
+        Self::GeoJson,
         Self::Puntos,
         Self::Volumenes,
         Self::Lotes,
@@ -67,6 +71,18 @@ impl Salidas {
                 "LandXML…",
                 "Puntos, superficies, capas, lotes y ejes con su rasante y sus secciones, para otros programas",
                 "xml",
+                "",
+            ],
+            Self::Shp => [
+                "SHP para GIS…",
+                "Puntos, curvas, líneas, plataformas, ejes y lotes, una capa por archivo y todas en un ZIP",
+                "zip",
+                " SHP",
+            ],
+            Self::GeoJson => [
+                "GeoJSON…",
+                "Las mismas capas en latitud y longitud, para mapas en línea y programas GIS",
+                "geojson",
                 "",
             ],
             Self::Puntos => ["Puntos en CSV…", "Los puntos en uso, sin redondear", "csv", " puntos"],
@@ -116,6 +132,8 @@ impl Salidas {
                 let [dia, hora] = fecha::ahora();
                 p.landxml([&dia, &hora]).into_bytes()
             }
+            Self::Shp => p.shp()?,
+            Self::GeoJson => p.geojson()?,
             Self::Puntos => csv(p.csv_puntos()),
             Self::Volumenes => csv(p.csv_volumenes()),
             Self::Lotes if p.lotes.vacio() => return Err("El proyecto no tiene lotes.".to_owned()),
@@ -183,6 +201,17 @@ pub fn elegir_ejes() -> Option<PathBuf> {
     rfd::FileDialog::new()
         .set_title("Traer ejes")
         .add_filter("LandXML", &["xml", "landxml"])
+        .add_filter("Todos los archivos", &["*"])
+        .pick_file()
+}
+
+pub fn elegir_parcelas() -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .set_title("Traer lotes")
+        .add_filter(
+            "SHP, GeoJSON y LandXML",
+            &["shp", "zip", "geojson", "json", "xml", "landxml"],
+        )
         .add_filter("Todos los archivos", &["*"])
         .pick_file()
 }

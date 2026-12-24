@@ -24,10 +24,10 @@ const ESQUEMA: u32 = 1;
 /// Módulos que esta versión entiende y hasta qué versión de cada uno.
 const PROPIOS: [(&str, u32); 7] = [
     ("proyecto", 1),
-    ("fuentes", 4),
+    ("fuentes", 5),
     ("terreno", 3),
     ("explanacion", 3),
-    ("comparacion", 4),
+    ("comparacion", 5),
     ("ejes", 1),
     ("lotes", 1),
 ];
@@ -50,6 +50,8 @@ pub enum Origen {
     Nube,
     /// Grilla de alturas, recortada y con los nodos elegidos. Lleva una ficha igual que la nube.
     Grilla,
+    /// Capas de un SHP o de un GeoJSON.
+    Gis,
 }
 
 /// Archivo importado, con sus bytes y lo que se leyó de él.
@@ -721,6 +723,8 @@ enum LecturaDe {
     Nube,
     // Desde la versión 4.
     Grilla,
+    // Desde la versión 5.
+    Gis,
 }
 
 /// Bloque binario: columnas seguidas, en little-endian.
@@ -816,6 +820,7 @@ fn escribir_fuente(f: &Fuente, carpeta: &str) -> Result<(DatosFuente, Vec<Miembr
             },
             Origen::Nube => LecturaDe::Nube,
             Origen::Grilla => LecturaDe::Grilla,
+            Origen::Gis => LecturaDe::Gis,
         },
         puntos: Bloque {
             tipo: "f64".to_owned(),
@@ -887,6 +892,7 @@ pub fn escribir(d: &Documento) -> Result<Vec<u8>, String> {
     };
     // Una versión anterior de Solum abre lo que no usa nada nuevo.
     let version = |f: &Fuente| match f.origen {
+        Origen::Gis => 5,
         Origen::Grilla => 4,
         Origen::Texto(_) | Origen::LandXml if f.sistema_original.is_none() => 1 + u32::from(!f.caras.is_empty()),
         _ => 3,
@@ -1276,6 +1282,7 @@ fn leer_fuente(m: &mut BTreeMap<String, Vec<u8>>, d: DatosFuente, carpeta: &str)
         LecturaDe::Medicion { correcciones } => Origen::Medicion { correcciones },
         LecturaDe::Nube => Origen::Nube,
         LecturaDe::Grilla => Origen::Grilla,
+        LecturaDe::Gis => Origen::Gis,
         LecturaDe::Texto {
             separador,
             decimal_coma,
