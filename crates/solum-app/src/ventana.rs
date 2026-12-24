@@ -1857,6 +1857,7 @@ impl Ventana {
         if let Some((a, ([x, y], _))) = ev.vertice {
             let en = |c: f64| (c * 1000.0).round() / 1000.0;
             let nuevo = slm::VerticeDeEje {
+                peralte: None,
                 norte: en(self.p.origen[1] + y),
                 este: en(self.p.origen[0] + x),
                 radio: 0.0,

@@ -44,11 +44,26 @@ pub struct Camino {
     /// `true` si las secciones son contra la sección tipo; si no, contra las plataformas.
     pub con_seccion_tipo: bool,
     pub controles: Vec<ControlDeDiseno>,
+    pub peraltes: Vec<PeralteDeCurva>,
+    /// Progresiva, y pendiente hacia afuera de la calzada izquierda y derecha: entre dos, varía parejo.
+    pub giro: Vec<(String, [f64; 2])>,
     pub secciones: Vec<Seccion>,
     pub corte: f64,
     pub relleno: f64,
     pub capas: Vec<Capa>,
     pub avisos: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PeralteDeCurva {
+    /// Contado desde 1.
+    pub vertice: usize,
+    pub radio: f64,
+    pub derecha: bool,
+    pub peralte: f64,
+    /// Donde está completo.
+    pub desde: String,
+    pub hasta: String,
 }
 
 /// Una medida del eje contra su límite, ya escritas con su unidad.

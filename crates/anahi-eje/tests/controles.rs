@@ -23,7 +23,7 @@ fn radio_y_clotoides() {
         clotoide: Some(40.0),
         ..Limites::default()
     };
-    let v = controlar(&eje(100.0, [50.0, 0.0]), None, &l);
+    let v = controlar(&eje(100.0, [50.0, 0.0]), None, None, &l);
     let faltas: Vec<_> = v
         .iter()
         .filter(|c| !c.cumple())
@@ -36,9 +36,9 @@ fn radio_y_clotoides() {
         radio_sin_clotoide: Some(110.0),
         ..l
     };
-    let v = controlar(&eje(120.0, [0.0; 2]), None, &sin);
+    let v = controlar(&eje(120.0, [0.0; 2]), None, None, &sin);
     assert!(v.len() == 1 && v[0].cumple());
-    assert!(controlar(&eje(10.0, [0.0; 2]), None, &Limites::default()).is_empty());
+    assert!(controlar(&eje(10.0, [0.0; 2]), None, None, &Limites::default()).is_empty());
 }
 
 #[test]
@@ -51,7 +51,7 @@ fn guiado_optico() {
         ..Limites::default()
     };
     let minimo = |l: &Limites| {
-        let v = controlar(&eje(90.0, [40.0; 2]), None, l);
+        let v = controlar(&eje(90.0, [40.0; 2]), None, None, l);
         let c = v.iter().find(|c| c.regla == Regla::ParametroMinimo).unwrap();
         assert!((c.vale - 60.0).abs() < 1e-9);
         (c.limite * 10.0).round() / 10.0
@@ -60,7 +60,7 @@ fn guiado_optico() {
     assert!((minimo(&con(75.0, None)) - 54.4).abs() < 1e-9);
     assert!((minimo(&con(75.0, Some(70.0))) - 70.0).abs() < 1e-9);
     // Con A mayor que el radio la curva gira de más antes de llegar al arco.
-    let v = controlar(&eje(90.0, [100.0; 2]), None, &con(90.0, None));
+    let v = controlar(&eje(90.0, [100.0; 2]), None, None, &con(90.0, None));
     assert_eq!(
         v.iter()
             .filter(|c| !c.cumple() && c.regla == Regla::ParametroMaximo)
@@ -88,7 +88,7 @@ fn pendientes_y_curvas_verticales() {
         curva_vertical: Some(100.0),
         ..Limites::default()
     };
-    let v = controlar(&eje(100.0, [0.0; 2]), Some(&r), &l);
+    let v = controlar(&eje(100.0, [0.0; 2]), Some(&r), None, &l);
     let faltas: Vec<_> = v.iter().filter(|c| !c.cumple()).map(|c| (c.regla, c.desde)).collect();
     assert_eq!(
         faltas,

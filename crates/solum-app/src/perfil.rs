@@ -35,7 +35,7 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, trazado: &Trazado, e: &Eje, con_final: boo
     let (r, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
     let g = ui.painter_at(r);
     let largo = trazado.eje.largo();
-    let bandas = if trazado.rasante.is_some() { 5 } else { 3 };
+    let bandas = if trazado.rasante.is_some() { 5 } else { 3 } + usize::from(trazado.peralte.is_some());
     let area = Rect::from_min_max(
         r.min + vec2(NOMBRES, 26.0),
         r.max - vec2(22.0, 6.0 + BANDA * bandas as f32),
@@ -437,5 +437,35 @@ fn dibujar_bandas(
             g.rect_filled(caja, 0.0, t.panel);
             g.galley(lugar - gal.size() / 2.0, gal, t.texto_2);
         }
+    }
+    let Some(p) = &trazado.peralte else { return };
+    arriba += BANDA;
+    banda("Peralte", arriba);
+    let medio = arriba + BANDA / 2.0;
+    g.hline(area.x_range(), medio, Stroke::new(1.0, t.rejilla));
+    let mayor = (p.puntos().iter().flat_map(|q| q.1)).fold(1e-9f64, |m, e| m.max(e.abs()));
+    let mut lugares: Vec<f64> = p.puntos().iter().map(|q| q.0).filter(|s| *s > s0 && *s < s1).collect();
+    lugares.insert(0, s0);
+    lugares.push(s1);
+    // El borde izquierdo de la calzada lleno, y el derecho cortado: hacia arriba, más alto que el eje.
+    for i in 0..2 {
+        let v: Vec<Pos2> = (lugares.iter())
+            .filter_map(|s| Some(pos2(x(*s), medio - (p.en(*s)?[i] / mayor) as f32 * (BANDA / 2.0 - 2.0))))
+            .collect();
+        if i == 0 {
+            g.add(Shape::line(v, PathStroke::new(1.4, t.acento)));
+        } else {
+            g.extend(Shape::dashed_line(&v, Stroke::new(1.2, t.texto_2), 4.0, 3.0));
+        }
+    }
+    for c in p.curvas.iter().filter(|c| c.completo[0] <= s1 && c.completo[1] >= s0) {
+        let gal = g.layout_no_wrap(format!("{} %", num(c.peralte * 100.0, 1)), letra(10.0), t.texto_2);
+        let lugar = pos2(x(f64::midpoint(c.completo[0], c.completo[1])), medio);
+        g.rect_filled(
+            Rect::from_center_size(lugar, gal.size() + vec2(4.0, -4.0)),
+            0.0,
+            t.panel,
+        );
+        g.galley(lugar - gal.size() / 2.0, gal, t.texto_2);
     }
 }

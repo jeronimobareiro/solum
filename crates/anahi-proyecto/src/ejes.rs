@@ -2,12 +2,13 @@
 //! Ejes del proyecto: planta, rasante, perfil del terreno, secciones y su volumen.
 
 use anahi_eje::{
-    Areas, Armada, Cara, Clase, Control, Ecuacion, Eje, Limites, Nudo, Parte, Progresivas, Quiebre, Rasante, Regla,
-    Tipo, Vertice, Volumen, areas, armar, controlar, texto, volumen,
+    Areas, Armada, Cara, Clase, Control, Ecuacion, Eje, Giro, Limites, Nudo, Parte, Peralte, Progresivas, Quiebre,
+    Rasante, Regla, Tipo, Vertice, Volumen, areas, armar, controlar, despeje, texto, volumen,
 };
 use anahi_formato::{landxml, slm};
 use anahi_geom::{Cortador, Corte};
 
+use crate::norma;
 use crate::numeros::num;
 use crate::{Proyecto, salidas};
 
@@ -59,6 +60,8 @@ pub struct Trazado {
     pub secciones: Vec<Seccion>,
     pub total: Volumen,
     pub avisos: Vec<String>,
+    /// El giro de la calzada, si el eje lo pide y la sección tipo tiene qué girar.
+    pub peralte: Option<Peralte>,
     /// Contra los límites de diseño, cumplan o no.
     pub controles: Vec<Control>,
     pub camino: Option<Camino>,
@@ -81,6 +84,11 @@ pub fn nombre(r: Regla) -> &'static str {
         Regla::KConvexa => "K en cresta",
         Regla::KConcava => "K en hondonada",
         Regla::CurvaVertical => "Curva vertical",
+        Regla::PeralteMinimo | Regla::PeralteMaximo => "Peralte",
+        Regla::PeralteCompleto => "Largo con el peralte completo",
+        Regla::Borde => "Giro del borde de la calzada",
+        Regla::LineaMaxima => "Pendiente combinada con el peralte",
+        Regla::Visibilidad => "Lugar libre para ver en la curva",
     }
 }
 
@@ -90,7 +98,12 @@ fn corta(r: Regla) -> &'static str {
 
 pub fn medida(r: Regla, v: f64) -> String {
     match r {
-        Regla::PendienteMaxima | Regla::PendienteMinima => format!("{} %", num(v * 100.0, 2)),
+        Regla::PendienteMaxima
+        | Regla::PendienteMinima
+        | Regla::PeralteMinimo
+        | Regla::PeralteMaximo
+        | Regla::Borde
+        | Regla::LineaMaxima => format!("{} %", num(v * 100.0, 2)),
         Regla::KConvexa | Regla::KConcava | Regla::ParametroMinimo | Regla::ParametroMaximo => num(v, 1),
         _ => format!("{} m", num(v, 2)),
     }
@@ -381,6 +394,7 @@ fn trazar(c: &Cortador, e: &slm::Eje, b: Base) -> Trazado {
         secciones,
         total,
         avisos,
+        peralte: None,
         controles: Vec::new(),
         camino: None,
         medios,
@@ -388,9 +402,10 @@ fn trazar(c: &Cortador, e: &slm::Eje, b: Base) -> Trazado {
         quiebres: Vec::new(),
         ancho,
     };
+    t.peraltar(e);
     t.quebrar(c, e);
-    t.controlar(e);
     t.construir(e);
+    t.controlar(e);
     t
 }
 
@@ -402,6 +417,7 @@ fn tipo(t: &slm::SeccionTipo) -> Tipo {
                 pendiente: p.pendiente,
                 paquete: p.paquete,
                 solo_corte: p.solo_corte,
+                gira: p.gira,
             })
             .collect()
     };
@@ -427,9 +443,140 @@ impl Trazado {
                 k_convexa: d.k_convexa,
                 k_concava: d.k_concava,
                 curva_vertical: d.curva_vertical,
+                peralte_maximo: d.peralte_maximo,
+                borde_maximo: d.borde_maximo,
+                completo_minimo: d.completo_minimo,
+                linea_maxima: d.linea_maxima,
             };
-            controlar(&self.eje, self.rasante.as_ref(), &limites)
+            let mut v = controlar(&self.eje, self.rasante.as_ref(), self.peralte.as_ref(), &limites);
+            if let (Some(p), Some(q)) = (&e.peralte, &self.peralte) {
+                // Solo cuando el peralte se escribió a mano: el otro sale de la misma tabla.
+                v.extend(q.curvas.iter().filter_map(|c| {
+                    e.vertices.get(c.vertice)?.peralte?;
+                    Some(Control {
+                        regla: Regla::PeralteMinimo,
+                        desde: c.completo[0],
+                        hasta: c.completo[1],
+                        vale: c.peralte,
+                        limite: norma::peralte(p.red, c.radio)?,
+                    })
+                }));
+            }
+            v.extend(self.visibilidad(d));
+            v
         });
+    }
+
+    /// Gira la calzada en cada curva según el peralte del eje.
+    fn peraltar(&mut self, e: &slm::Eje) {
+        self.peralte = e.peralte.as_ref().zip(e.tipo.as_ref()).and_then(|(p, t)| {
+            let (recta, ancho) = tipo(t).calzada()?;
+            let giro = Giro {
+                recta,
+                ancho,
+                borde: p.borde,
+                en_recta: p.en_recta,
+            };
+            let bombeo = recta[0].abs().max(recta[1].abs());
+            let pedido = |i: usize, radio: f64| match e.vertices.get(i).and_then(|v| v.peralte) {
+                Some(q) => Some(q),
+                None => norma::peralte(p.red, radio).map(|q| q.max(bombeo)),
+            };
+            Some(Peralte::nuevo(&self.eje, &giro, pedido)).filter(|p| !p.curvas.is_empty())
+        });
+    }
+
+    /// El lugar libre hacia adentro de cada curva contra el que pide la distancia de frenado: uno por curva, el peor.
+    fn visibilidad(&self, d: &slm::Diseno) -> Vec<Control> {
+        /// Media entre los ojos de quien maneja, a 1,10 m, y un obstáculo de 0,20 m: así cruza la visual en el medio.
+        const VISUAL: f64 = 0.65;
+        let (Some(frenado), Some(camino), Some(rasante)) = (d.frenado, &self.camino, &self.rasante) else {
+            return Vec::new();
+        };
+        let Some((_, ancho)) = camino.tipo.calzada() else {
+            return Vec::new();
+        };
+        // Del borde del carril a quien maneja: 2 m en uno de 3,5 y 1,75 m en uno de 3.
+        let recorrido = |ancho: f64| ancho - (0.5 * ancho.min(3.5) + 0.25).min(ancho / 2.0 + 0.25);
+        let mut salida: Vec<(usize, Control)> = Vec::new();
+        for (s, a) in &camino.tramos {
+            let Some(l) = self.eje.en(*s) else { continue };
+            // Las clotoides se controlan con su arco, desde donde la curva ya se nota.
+            let Some(t) = (self.eje.tramos().iter()).find(|t| *s <= t.hasta() + 1e-9 && t.curvatura != [0.0; 2]) else {
+                continue;
+            };
+            if *s < t.desde || l.curvatura.abs() < 1e-5 {
+                continue;
+            }
+            let lado = usize::from(l.curvatura > 0.0);
+            let desvio = recorrido(ancho);
+            // Bajando se frena en más largo.
+            let baja = rasante.en(*s).map_or(0.0, |q| q[1].abs());
+            let distancia = match d.friccion {
+                Some(f) if f - baja > 0.05 => {
+                    frenado + d.velocidad * d.velocidad / 254.0 * (1.0 / (f - baja) - 1.0 / f)
+                }
+                _ => frenado,
+            };
+            let signo = if lado == 1 { 1.0 } else { -1.0 };
+            let pide = despeje(&self.eje, *s, signo * desvio, distancia);
+            // La superficie hacia adentro, y el terreno más allá del pie del talud.
+            let nudos = &a.lados[lado];
+            let cota_en = |x: f64| {
+                let i = nudos.partition_point(|n| n.distancia < x);
+                match (i.checked_sub(1).map(|i| nudos[i]), nudos.get(i)) {
+                    (Some(p), Some(q)) => {
+                        Some(p.cota + (x - p.distancia) / (q.distancia - p.distancia).max(1e-9) * (q.cota - p.cota))
+                    }
+                    (None, Some(q)) => Some(q.cota),
+                    _ => None,
+                }
+            };
+            let Some(ojos) = cota_en(desvio).map(|z| z + VISUAL) else {
+                continue;
+            };
+            let mut linea: Vec<[f64; 2]> = (nudos.iter().filter(|n| n.distancia > desvio))
+                .map(|n| [n.distancia, n.cota])
+                .collect();
+            let pie = nudos.last().map_or(0.0, |n| n.distancia);
+            if a.cierra[lado] {
+                let terreno = (self.en_orden().into_iter()).find(|(q, _)| q == s);
+                let mut lejos: Vec<[f64; 2]> = (terreno.iter().flat_map(|(_, c)| c.iter().flatten()))
+                    .map(|q| [signo * q[0], q[1]])
+                    .filter(|q| q[0] > pie)
+                    .collect();
+                lejos.sort_by(|a, b| a[0].total_cmp(&b[0]));
+                linea.extend(lejos);
+            }
+            let mut antes = [desvio, ojos - VISUAL];
+            let mut libre = None;
+            for q in linea {
+                if q[1] > ojos {
+                    let k = (ojos - antes[1]) / (q[1] - antes[1]);
+                    libre = Some(antes[0] + k * (q[0] - antes[0]) - desvio);
+                    break;
+                }
+                antes = q;
+            }
+            // Si nada tapa hasta el borde de la sección, no hay con qué comparar.
+            let Some(libre) = libre else { continue };
+            let c = Control {
+                regla: Regla::Visibilidad,
+                desde: *s,
+                hasta: *s,
+                vale: libre,
+                limite: pide,
+            };
+            match salida.last_mut().filter(|(v, _)| *v == t.vertice) {
+                Some((_, peor)) => {
+                    if c.vale - c.limite < peor.vale - peor.limite {
+                        *peor = c;
+                    }
+                }
+                None => salida.push((t.vertice, c)),
+            }
+        }
+        salida.into_iter().map(|(_, c)| c).collect()
     }
 
     /// Los controles que no se cumplen.
@@ -467,6 +614,7 @@ impl Trazado {
         self.quiebres = (e.rasante.iter())
             .filter(|_| e.tipo.is_some())
             .flat_map(|q| [-0.5, 0.0, 0.5].map(|k| q.distancia + k * q.largo))
+            .chain((self.peralte.iter()).flat_map(|p| p.puntos().iter().map(|q| q.0)))
             .filter(|s| *s >= 0.0 && *s <= self.eje.largo())
             .map(|s| (s, cortar(c, &self.eje, s, self.ancho).0))
             .collect();
@@ -505,7 +653,8 @@ impl Trazado {
             // El pedazo de terreno que pasa por el eje.
             let q = (cortes.iter()).find(|c| c[0][0] <= 1e-6 && c[c.len() - 1][0] >= -1e-6)?;
             let q: Vec<[f64; 2]> = q.iter().map(|p| [p[0], p[1]]).collect();
-            Some(armar(&camino.tipo, z, &q))
+            let giro = self.peralte.as_ref().and_then(|p| p.en(s));
+            Some(armar(&camino.tipo, z, giro, &q))
         };
         let armadas: Vec<Option<Armada>> = (self.secciones.iter()).map(|s| en(s.distancia, &s.cortes)).collect();
         let mut total = Volumen::default();
@@ -685,6 +834,20 @@ impl Trazado {
                     pendiente: (e.rasante.get(i + 1)).map(|r| (r.cota - q.cota) / (r.distancia - q.distancia)),
                 })
                 .collect(),
+            peraltes: (self.peralte.iter().flat_map(|p| &p.curvas))
+                .map(|c| salidas::PeralteDeCurva {
+                    vertice: c.vertice + 1,
+                    radio: c.radio,
+                    derecha: c.signo > 0.0,
+                    peralte: c.peralte,
+                    desde: self.escrita(c.completo[0], 2),
+                    hasta: self.escrita(c.completo[1], 2),
+                })
+                .collect(),
+            giro: (self.peralte.iter().flat_map(Peralte::puntos))
+                .filter(|q| q.0 >= 0.0 && q.0 <= self.eje.largo())
+                .map(|(s, p)| (self.escrita(*s, 2), *p))
+                .collect(),
             controles: (self.controles.iter())
                 .map(|c| salidas::ControlDeDiseno {
                     regla: nombre(c.regla),
@@ -828,6 +991,10 @@ impl Proyecto {
             diseno: None,
             // Alcanza con saber si hay: las medidas se apoyan sobre lo ya cortado.
             tipo: e.tipo.as_ref().map(|_| slm::SeccionTipo::default()),
+            peralte: None,
+            vertices: (e.vertices.iter())
+                .map(|v| slm::VerticeDeEje { peralte: None, ..*v })
+                .collect(),
             ..e.clone()
         };
         let igual = anteriores.len() == self.ejes.len()
@@ -838,11 +1005,12 @@ impl Proyecto {
             let c = (self.ejes.iter().any(|e| e.tipo.is_some())).then(|| Cortador::nuevo(&self.tin, &self.explanacion));
             for (t, e) in self.trazados.iter_mut().zip(&self.ejes) {
                 t.rasante = rasante(e)?;
+                t.peraltar(e);
                 if let Some(c) = &c {
                     t.quebrar(c, e);
                 }
-                t.controlar(e);
                 t.construir(e);
+                t.controlar(e);
             }
         } else {
             self.recorrer_ejes();
@@ -867,6 +1035,7 @@ impl Proyecto {
                     norte: ((self.origen[1] + q[1]) * 1000.0).round() / 1000.0,
                     este: ((self.origen[0] + q[0]) * 1000.0).round() / 1000.0,
                     radio: 0.0,
+                    peralte: None,
                     clotoides: [0.0; 2],
                 };
                 if i > 0 && i + 1 < lugares.len() {
@@ -896,6 +1065,7 @@ impl Proyecto {
             },
             tipo: None,
             diseno: None,
+            peralte: None,
         });
         self.poner_ejes(v)?;
         Ok(self.ejes.len() - 1)
@@ -969,6 +1139,13 @@ pub(crate) fn describir(a: &[slm::Eje], b: &[slm::Eje]) -> String {
         format!("Cambiar la rasante de {n}")
     } else if x.bordes != y.bordes {
         format!("Cambiar los bordes de {n}")
+    } else if x.peralte != y.peralte
+        || x.vertices
+            .iter()
+            .map(|v| v.peralte)
+            .ne(y.vertices.iter().map(|v| v.peralte))
+    {
+        format!("Cambiar el peralte de {n}")
     } else if x.diseno != y.diseno {
         format!("Cambiar los límites de diseño de {n}")
     } else if x.tipo != y.tipo {
@@ -1144,6 +1321,7 @@ mod pruebas {
             pendiente,
             paquete,
             solo_corte,
+            gira: !solo_corte,
         };
         let lado = vec![
             parte("Calzada", 3.0, -0.02, true, false),
@@ -1159,6 +1337,29 @@ mod pruebas {
                 espesor: 0.2,
             }],
         }
+    }
+
+    /// Corte menos relleno, sumando la altura del terreno sobre cada triángulo del camino.
+    fn neto_por_malla(p: &Proyecto, caras: &[CaraDeCamino]) -> f64 {
+        let mut neto = 0.0;
+        for (_, paquete, v) in caras {
+            let doble = (v[1][0] - v[0][0]) * (v[2][1] - v[0][1]) - (v[2][0] - v[0][0]) * (v[1][1] - v[0][1]);
+            // Seis puntos por triángulo.
+            let mut altura = 0.0;
+            const N: u32 = 6;
+            for i in 0..N {
+                for j in 0..N - i {
+                    let (a, b) = (
+                        (f64::from(i) + 1.0 / 3.0) / f64::from(N),
+                        (f64::from(j) + 1.0 / 3.0) / f64::from(N),
+                    );
+                    let q = [0, 1, 2].map(|k| v[0][k] + a * (v[1][k] - v[0][k]) + b * (v[2][k] - v[0][k]));
+                    altura += p.tin.cota(q[0], q[1]).unwrap_or(q[2]) - q[2] + if *paquete { 0.2 } else { 0.0 };
+                }
+            }
+            neto += altura / f64::from(N * (N + 1) / 2) * doble.abs() / 2.0;
+        }
+        neto
     }
 
     #[test]
@@ -1186,24 +1387,7 @@ mod pruebas {
         }
         // El volumen de la malla contra el terreno, con otro método, da lo mismo.
         let (caras, _) = t.malla();
-        let mut neto = 0.0;
-        for (_, paquete, v) in &caras {
-            let doble = (v[1][0] - v[0][0]) * (v[2][1] - v[0][1]) - (v[2][0] - v[0][0]) * (v[1][1] - v[0][1]);
-            // Seis puntos por triángulo.
-            let mut altura = 0.0;
-            const N: u32 = 6;
-            for i in 0..N {
-                for j in 0..N - i {
-                    let (a, b) = (
-                        (f64::from(i) + 1.0 / 3.0) / f64::from(N),
-                        (f64::from(j) + 1.0 / 3.0) / f64::from(N),
-                    );
-                    let q = [0, 1, 2].map(|k| v[0][k] + a * (v[1][k] - v[0][k]) + b * (v[2][k] - v[0][k]));
-                    altura += p.tin.cota(q[0], q[1]).unwrap_or(q[2]) - q[2] + if *paquete { 0.2 } else { 0.0 };
-                }
-            }
-            neto += altura / f64::from(N * (N + 1) / 2) * doble.abs() / 2.0;
-        }
+        let neto = neto_por_malla(&p, &caras);
         let v = c.total.prismoidal;
         assert!((neto - (v[0] - v[1])).abs() < 0.03 * (v[0] + v[1]), "{neto} {v:?}");
         // En LandXML va como una superficie más, con sus vértices compartidos.
@@ -1220,6 +1404,58 @@ mod pruebas {
         p.poner_ejes(Vec::new()).unwrap();
         p.poner_ejes(otra).unwrap();
         assert_eq!(p.trazados[0].camino.as_ref().unwrap().total, rapido);
+    }
+
+    #[test]
+    fn el_peralte_gira_la_calzada_y_la_malla_da_el_mismo_volumen() {
+        let mut p = con_eje(&[[-60.0, -20.0], [0.0, 10.0], [60.0, -5.0]]);
+        let mut e = p.ejes.clone();
+        e[0].tipo = Some(calle());
+        e[0].rasante = p.rasante_propuesta(0).unwrap();
+        e[0].peralte = Some(slm::Peralte {
+            red: slm::Red::Caminos,
+            borde: 0.01,
+            en_recta: 0.7,
+        });
+        p.poner_ejes(e.clone()).unwrap();
+        let t = &p.trazados[0];
+        let q = t.peralte.as_ref().unwrap();
+        assert!((q.curvas[0].peralte - 0.07).abs() < 1e-9);
+        // En el medio de la curva, un solo plano al 7 %: 3 m a cada lado del eje.
+        let medio = f64::midpoint(q.curvas[0].completo[0], q.curvas[0].completo[1]);
+        let (_, a) = (t.camino.as_ref().unwrap().tramos.iter())
+            .min_by(|a, b| (a.0 - medio).abs().total_cmp(&(b.0 - medio).abs()))
+            .unwrap();
+        let dz = a.lados[0][1].cota - a.lados[1][1].cota;
+        assert!((dz - q.curvas[0].signo * 0.42).abs() < 1e-9, "{dz}");
+        let v = t.camino.as_ref().unwrap().total.prismoidal;
+        let neto = neto_por_malla(&p, &t.malla().0);
+        assert!((neto - (v[0] - v[1])).abs() < 0.03 * (v[0] + v[1]), "{neto} {v:?}");
+        // Escribir otro peralte lo cambia sin cortar de nuevo, y da lo mismo que calcular todo.
+        e[0].vertices[1].peralte = Some(0.04);
+        p.poner_ejes(e.clone()).unwrap();
+        let rapido = p.trazados[0].camino.as_ref().unwrap().total;
+        assert!((p.trazados[0].peralte.as_ref().unwrap().curvas[0].peralte - 0.04).abs() < 1e-9);
+        p.poner_ejes(Vec::new()).unwrap();
+        p.poner_ejes(e.clone()).unwrap();
+        assert_eq!(p.trazados[0].camino.as_ref().unwrap().total, rapido);
+        // Menos peralte que el de la tabla no cumple.
+        e[0].diseno = norma::limites(norma::Categoria::Camino, norma::Relieve::Llano, 40);
+        p.poner_ejes(e.clone()).unwrap();
+        let faltan = |p: &Proyecto, r| p.trazados[0].faltas().any(|c| c.regla == r);
+        assert!(faltan(&p, Regla::PeralteMinimo) && !faltan(&p, Regla::PeralteMaximo));
+        // Con la rasante hundida, el talud de corte tapa la visual en la curva; a nivel del terreno, no.
+        assert!(!faltan(&p, Regla::Visibilidad));
+        for q in &mut e[0].rasante {
+            q.cota -= 4.0;
+        }
+        e[0].tipo.as_mut().unwrap().talud_corte = 0.2;
+        p.poner_ejes(e).unwrap();
+        assert!(faltan(&p, Regla::Visibilidad));
+        let t = &p.trazados[0];
+        let c = t.faltas().find(|c| c.regla == Regla::Visibilidad).unwrap();
+        // De quien maneja al borde, 1,75 m; cuneta de 0,8 m; y el talud hasta la altura de la visual.
+        assert!(c.vale > 2.5 && c.vale < 3.2 && c.limite > c.vale, "{c:?}");
     }
 
     #[test]

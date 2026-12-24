@@ -13,6 +13,8 @@ pub struct Parte {
     pub paquete: bool,
     /// Solo se construye donde el borde queda en corte, como una cuneta.
     pub solo_corte: bool,
+    /// Gira con el peralte.
+    pub gira: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -82,8 +84,25 @@ fn llegar(terreno: &[[f64; 2]], d0: f64, z0: f64, pendiente: f64) -> Option<[f64
     None
 }
 
+/// Pendiente de una parte que gira, con la calzada de su lado en `ahora` y su pendiente en recta en `recta`.
+///
+/// Lo que baja más que la calzada, como una banquina, la acompaña: del lado de adentro cuando el peralte la
+/// alcanza, y del de afuera mientras la calzada se levanta, hasta quedar en el mismo plano.
+fn girada(p: f64, recta: f64, ahora: f64) -> f64 {
+    if (p - recta).abs() < 1e-9 {
+        return ahora;
+    }
+    let bombeo = recta.abs();
+    if ahora <= -bombeo || bombeo == 0.0 {
+        return p.min(ahora);
+    }
+    let k = ((ahora + bombeo) / (2.0 * bombeo)).clamp(0.0, 1.0);
+    p.min(-bombeo) * (1.0 - k) + ahora * k
+}
+
 /// Un lado, con el terreno medido desde el eje hacia afuera.
-fn lado(partes: &[Parte], t: &Tipo, rasante: f64, terreno: &[[f64; 2]]) -> (Vec<Nudo>, bool) {
+fn lado(partes: &[Parte], t: &Tipo, rasante: f64, peralte: Option<f64>, terreno: &[[f64; 2]]) -> (Vec<Nudo>, bool) {
+    let recta = partes.iter().find(|p| p.gira).map(|p| p.pendiente);
     let primera = partes.iter().position(|p| !p.solo_corte).unwrap_or(0);
     let mut v = vec![Nudo {
         distancia: 0.0,
@@ -98,7 +117,11 @@ fn lado(partes: &[Parte], t: &Tipo, rasante: f64, terreno: &[[f64; 2]]) -> (Vec<
             .filter(|(_, p)| p.solo_corte == solo_corte && p.ancho > 0.0)
         {
             d += p.ancho;
-            z += p.ancho * p.pendiente;
+            z += p.ancho
+                * match (recta, peralte) {
+                    (Some(recta), Some(ahora)) if p.gira => girada(p.pendiente, recta, ahora),
+                    _ => p.pendiente,
+                };
             v.push(Nudo {
                 distancia: d,
                 cota: z,
@@ -139,11 +162,11 @@ fn lado(partes: &[Parte], t: &Tipo, rasante: f64, terreno: &[[f64; 2]]) -> (Vec<
     }
 }
 
-/// Apoya la sección tipo en el terreno. El desvío del terreno es positivo a la derecha.
-pub fn armar(t: &Tipo, rasante: f64, terreno: &[[f64; 2]]) -> Armada {
+/// Apoya la sección tipo en el terreno, con la calzada a la pendiente de `peralte` de cada lado. El desvío del terreno es positivo a la derecha.
+pub fn armar(t: &Tipo, rasante: f64, peralte: Option<[f64; 2]>, terreno: &[[f64; 2]]) -> Armada {
     let espejo: Vec<[f64; 2]> = terreno.iter().rev().map(|q| [-q[0], q[1]]).collect();
-    let (izquierda, a) = lado(&t.lados[0], t, rasante, &espejo);
-    let (derecha, b) = lado(&t.lados[1], t, rasante, terreno);
+    let (izquierda, a) = lado(&t.lados[0], t, rasante, peralte.map(|p| p[0]), &espejo);
+    let (derecha, b) = lado(&t.lados[1], t, rasante, peralte.map(|p| p[1]), terreno);
     let mut s = Armada {
         lados: [izquierda, derecha],
         cierra: [a, b],
@@ -160,6 +183,23 @@ pub fn armar(t: &Tipo, rasante: f64, terreno: &[[f64; 2]]) -> Armada {
     }
     s.areas = areas(terreno, &s.movimiento(t));
     s
+}
+
+impl Tipo {
+    /// Pendiente en recta de lo que gira, a cada lado, y ancho de la calzada desde el eje. `None` si nada gira.
+    pub fn calzada(&self) -> Option<([f64; 2], f64)> {
+        let recta = |v: &[Parte]| v.iter().find(|p| p.gira).map(|p| p.pendiente);
+        let pendientes = [recta(&self.lados[0]), recta(&self.lados[1])];
+        let ancho = |i: usize| -> f64 {
+            // Lo que va antes de la calzada, como un cantero, también corre el borde.
+            let v = &self.lados[i];
+            let es = |p: &Parte| p.gira && Some(p.pendiente) == pendientes[i];
+            let ultima = v.iter().rposition(es).map_or(0, |k| k + 1);
+            v[..ultima].iter().map(|p| p.ancho).sum()
+        };
+        let ancho = ancho(0).max(ancho(1));
+        (ancho > 0.0).then(|| (pendientes.map(|p| p.unwrap_or(0.0)), ancho))
+    }
 }
 
 fn lleva_paquete(t: &Tipo, lado: usize, c: Cara) -> bool {

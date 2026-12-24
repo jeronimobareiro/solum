@@ -147,6 +147,28 @@ pub struct Eje {
     pub tipo: Option<SeccionTipo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diseno: Option<Diseno>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peralte: Option<Peralte>,
+}
+
+/// Cómo se inclina la calzada en las curvas.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Peralte {
+    pub red: Red,
+    /// Pendiente del borde de la calzada respecto del eje, mientras gira. Tangente.
+    pub borde: f64,
+    /// Parte del peralte que se da en la recta si la curva no tiene clotoide.
+    pub en_recta: f64,
+}
+
+/// Qué tabla da el peralte de cada radio.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Red {
+    /// Red secundaria y terciaria.
+    Caminos,
+    /// Red primaria.
+    Carreteras,
 }
 
 /// Lo que el eje tiene que cumplir. Los límites van escritos acá, no solo el nombre de la norma, para que el
@@ -175,10 +197,21 @@ pub struct Diseno {
     pub k_concava: Option<f64>,
     /// Largo mínimo de cada curva vertical.
     pub curva_vertical: Option<f64>,
+    pub peralte_maximo: Option<f64>,
+    /// Pendiente máxima del borde mientras la calzada gira.
+    pub borde_maximo: Option<f64>,
+    /// Largo mínimo con el peralte completo.
+    pub completo_minimo: Option<f64>,
+    /// Pendiente de la rasante combinada con el peralte.
+    pub linea_maxima: Option<f64>,
+    /// Distancia de frenado en horizontal, para controlar la visibilidad en las curvas.
+    pub frenado: Option<f64>,
+    /// Fricción con que se calculó, para corregir la distancia por la pendiente.
+    pub friccion: Option<f64>,
 }
 
 impl Diseno {
-    fn limites(&self) -> [Option<f64>; 9] {
+    fn limites(&self) -> [Option<f64>; 15] {
         [
             self.radio,
             self.clotoide,
@@ -189,6 +222,12 @@ impl Diseno {
             self.k_convexa,
             self.k_concava,
             self.curva_vertical,
+            self.peralte_maximo,
+            self.borde_maximo,
+            self.completo_minimo,
+            self.linea_maxima,
+            self.frenado,
+            self.friccion,
         ]
     }
 }
@@ -217,6 +256,9 @@ pub struct Parte {
     pub paquete: bool,
     /// Solo donde ese lado queda en corte, como una cuneta.
     pub solo_corte: bool,
+    /// Gira con el peralte.
+    #[serde(default)]
+    pub gira: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -236,6 +278,9 @@ pub struct VerticeDeEje {
     /// Largo de la clotoide de entrada y de la de salida.
     #[serde(default)]
     pub clotoides: [f64; 2],
+    /// Tangente. Si falta, el que da la tabla del peralte del eje.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peralte: Option<f64>,
 }
 
 /// En el lugar que se leía `atras`, la progresiva sigue desde `adelante`.
@@ -305,8 +350,12 @@ impl Eje {
             let mut limites = d.limites().into_iter().flatten().chain([d.velocidad]);
             limites.all(|v| v.is_finite() && v >= 0.0)
         });
+        let peralte_vale = (self.peralte.iter())
+            .all(|p| p.borde > 0.0 && p.borde.is_finite() && (0.0..=1.0).contains(&p.en_recta))
+            && (self.vertices.iter().filter_map(|v| v.peralte)).all(|e| (0.0..=1.0).contains(&e));
         tipo_vale
             && diseno_vale
+            && peralte_vale
             && numeros
                 .chain(self.ecuaciones.iter().flat_map(|e| [e.atras, e.adelante]))
                 .chain(self.rasante.iter().flat_map(|r| [r.distancia, r.cota, r.largo]))

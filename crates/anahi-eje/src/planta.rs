@@ -34,6 +34,8 @@ pub struct Tramo {
     pub acimut: f64,
     /// Inversa del radio, positiva si dobla a la derecha.
     pub curvatura: [f64; 2],
+    /// El vértice que redondea, o el que sigue si es una recta.
+    pub vertice: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -163,6 +165,7 @@ fn medir(i: usize, v: &Vertice, giro: f64) -> Result<Curva, Error> {
             punto: [0.0; 2],
             acimut: 0.0,
             curvatura: [0.0, 1.0 / r],
+            vertice: i,
         };
         let [y, x] = t.en(l).punto;
         let (s, c) = (l / (2.0 * r)).sin_cos();
@@ -331,6 +334,7 @@ impl Eje {
                     punto,
                     acimut,
                     curvatura,
+                    vertice: i + 1,
                 };
                 let fin = t.en(largo);
                 (punto, acimut) = (fin.punto, fin.acimut);

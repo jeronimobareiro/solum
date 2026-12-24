@@ -625,6 +625,48 @@ fn camino(c: &Camino, e: &slm::Eje) -> Vec<Bloque> {
             nota: norma,
         }));
     }
+    if !c.peraltes.is_empty() {
+        bloques.push(Bloque::Tabla(Tabla {
+            titulo: "Peralte".to_owned(),
+            columnas: columnas([
+                "Vértice",
+                "Radio (m)",
+                "Gira a la",
+                "Peralte (%)",
+                "Completo desde",
+                "Hasta",
+            ]),
+            filas: (c.peraltes.iter())
+                .map(|p| {
+                    vec![
+                        Celda::Numero(p.vertice as f64, 0),
+                        Celda::Numero(p.radio, 2),
+                        if p.derecha { "Derecha" } else { "Izquierda" }.into(),
+                        Celda::Numero(p.peralte * 100.0, 1),
+                        p.desde.as_str().into(),
+                        p.hasta.as_str().into(),
+                    ]
+                })
+                .collect(),
+            total: None,
+            nota: "La calzada gira alrededor del eje, con las banquinas en el mismo plano.".to_owned(),
+        }));
+        bloques.push(Bloque::Tabla(Tabla {
+            titulo: "Transición del peralte".to_owned(),
+            columnas: columnas(["Progresiva", "Calzada izquierda (%)", "Calzada derecha (%)"]),
+            filas: (c.giro.iter())
+                .map(|(p, [i, d])| {
+                    vec![
+                        p.as_str().into(),
+                        Celda::Numero(i * 100.0, 2),
+                        Celda::Numero(d * 100.0, 2),
+                    ]
+                })
+                .collect(),
+            total: None,
+            nota: "Pendiente hacia afuera del eje: negativa baja. Entre dos progresivas varía parejo.".to_owned(),
+        }));
+    }
     if let Some(t) = &e.tipo {
         let lados = [("Izquierda", &t.izquierda), ("Derecha", &t.derecha)];
         bloques.push(Bloque::Tabla(Tabla {
@@ -908,6 +950,7 @@ mod pruebas {
             pendiente: -0.02,
             paquete,
             solo_corte: false,
+            gira: true,
         };
         e[0].tipo = Some(slm::SeccionTipo {
             izquierda: vec![parte(3.0, true)],

@@ -88,6 +88,11 @@ pub fn editar(ui: &mut Ui, t: &Tema, p: &Proyecto, k: usize, rechazo: Option<&st
     grupo(ui, "Sección tipo");
     cambio |= seccion_tipo(ui, t, e, trazado);
 
+    if e.vertices.len() > 2 {
+        grupo(ui, "Peralte");
+        cambio |= peralte(ui, t, e, trazado);
+    }
+
     grupo(ui, "Secciones");
     let s = &mut e.secciones;
     cambio |= campo(ui, t, "Cada", &mut s.cada, " m", 0.5..=1000.0);
@@ -240,6 +245,7 @@ fn tipo_inicial(ancho: f64) -> slm::SeccionTipo {
         pendiente,
         paquete,
         solo_corte,
+        gira: !solo_corte,
     };
     // Si las secciones son angostas, todo se achica parejo y queda lugar para los taludes.
     let k = (ancho / 11.0).min(1.0);
@@ -291,8 +297,110 @@ fn limite(
     .inner
 }
 
+fn peralte(ui: &mut Ui, t: &Tema, e: &mut slm::Eje, trazado: &Trazado) -> bool {
+    let nota = |ui: &mut Ui, s: &str| {
+        ui.label(RichText::new(s).color(t.texto_3));
+    };
+    let Some(tipo) = &mut e.tipo else {
+        nota(ui, "Primero agregá la sección tipo: lo que se inclina es su calzada.");
+        return false;
+    };
+    let velocidad = e.diseno.as_ref().map_or(60.0, |d| d.velocidad);
+    let Some(p) = &mut e.peralte else {
+        let ayuda =
+            "Inclina la calzada en cada curva según su radio, con la tabla del Manual de Carreteras del Paraguay.";
+        if ui.button("Peraltar las curvas").on_hover_text(ayuda).clicked() {
+            let primaria = velocidad > 80.0 || e.diseno.as_ref().is_some_and(|d| d.norma.contains("primaria"));
+            e.peralte = Some(slm::Peralte {
+                red: if primaria {
+                    slm::Red::Carreteras
+                } else {
+                    slm::Red::Caminos
+                },
+                borde: norma::borde(velocidad)[0],
+                en_recta: 0.7,
+            });
+            // En un proyecto viejo ninguna parte dice si gira: giran la calzada y las banquinas.
+            if !tipo.izquierda.iter().chain(&tipo.derecha).any(|p| p.gira) {
+                for p in tipo.izquierda.iter_mut().chain(&mut tipo.derecha) {
+                    p.gira = !p.solo_corte;
+                }
+            }
+            return true;
+        }
+        return false;
+    };
+    let mut cambio = false;
+    let nombre = |r: slm::Red| match r {
+        slm::Red::Caminos => "Tabla de caminos, hasta 7 %",
+        slm::Red::Carreteras => "Tabla de carreteras, hasta 8 %",
+    };
+    egui::ComboBox::from_id_salt("tabla de peralte")
+        .width(250.0)
+        .selected_text(nombre(p.red))
+        .show_ui(ui, |ui| {
+            for r in [slm::Red::Caminos, slm::Red::Carreteras] {
+                cambio |= ui.selectable_value(&mut p.red, r, nombre(r)).changed();
+            }
+        });
+    let mut borde = p.borde * 100.0;
+    if campo(ui, t, "Giro del borde", &mut borde, " %", 0.1..=5.0) {
+        p.borde = borde / 100.0;
+        cambio = true;
+    }
+    let Some(q) = &trazado.peralte else {
+        nota(
+            ui,
+            "Ninguna curva necesita peralte, o ninguna parte de la sección tipo gira.",
+        );
+        if ui.button("Quitar el peralte").clicked() {
+            e.peralte = None;
+            cambio = true;
+        }
+        return cambio;
+    };
+    egui::Grid::new("peraltes")
+        .num_columns(4)
+        .spacing([6.0, 4.0])
+        .show(ui, |ui| {
+            titulos(ui, t, &["V", "Peralte", "Completo", ""]);
+            for c in &q.curvas {
+                let Some(v) = e.vertices.get_mut(c.vertice) else {
+                    continue;
+                };
+                ui.label(format!("{}", c.vertice + 1));
+                let mut visible = c.peralte * 100.0;
+                let uno = |n: f64, _: std::ops::RangeInclusive<usize>| num(n, 1);
+                let campo = numero(&mut visible, 0.1)
+                    .range(0.0..=15.0)
+                    .suffix(" %")
+                    .custom_formatter(uno);
+                if chico(ui, campo) {
+                    v.peralte = Some(visible / 100.0);
+                    cambio = true;
+                }
+                ui.label(format!("{} m", num(c.completo[1] - c.completo[0], 1)));
+                if v.peralte.is_some()
+                    && ui
+                        .button("Tabla")
+                        .on_hover_text("Volver al peralte de la tabla")
+                        .clicked()
+                {
+                    v.peralte = None;
+                    cambio = true;
+                }
+                ui.end_row();
+            }
+        });
+    if ui.button("Quitar el peralte").clicked() {
+        e.peralte = None;
+        cambio = true;
+    }
+    cambio
+}
+
 /// Elige la categoría, el terreno y la velocidad, y devuelve los límites del manual si se piden.
-fn manual(ui: &mut Ui, t: &Tema, en_uso: &str) -> Option<slm::Diseno> {
+fn manual(ui: &mut Ui, t: &Tema, en_uso: &str) -> Option<(slm::Diseno, slm::Red)> {
     let id = egui::Id::unique("manual de carreteras");
     let mut q = ui
         .data(|d| d.get_temp(id))
@@ -332,7 +440,10 @@ fn manual(ui: &mut Ui, t: &Tema, en_uso: &str) -> Option<slm::Diseno> {
     if !en_uso.is_empty() {
         ui.label(RichText::new(format!("En uso: {en_uso}.")).color(t.texto_3));
     }
-    if pedido { norma::limites(q.0, q.1, q.2) } else { None }
+    if !pedido {
+        return None;
+    }
+    norma::limites(q.0, q.1, q.2).map(|d| (d, q.0.red()))
 }
 
 fn limites(ui: &mut Ui, t: &Tema, e: &mut slm::Eje, trazado: &Trazado) -> bool {
@@ -342,7 +453,10 @@ fn limites(ui: &mut Ui, t: &Tema, e: &mut slm::Eje, trazado: &Trazado) -> bool {
         .fold(f64::INFINITY, f64::min);
     let radio = if radio.is_finite() { radio.round() } else { 100.0 };
     let del_manual = manual(ui, t, e.diseno.as_ref().map_or("", |d| &d.norma));
-    if let Some(d) = del_manual {
+    if let Some((d, red)) = del_manual {
+        if let Some(p) = &mut e.peralte {
+            (p.red, p.borde) = (red, norma::borde(d.velocidad)[0]);
+        }
         e.diseno = Some(d);
         return true;
     }
@@ -390,6 +504,13 @@ fn limites(ui: &mut Ui, t: &Tema, e: &mut slm::Eje, trazado: &Trazado) -> bool {
     limite(ui, t, "K en cresta", &mut d.k_convexa, [10.0, 1.0], "");
     limite(ui, t, "K en hondonada", &mut d.k_concava, [10.0, 1.0], "");
     limite(ui, t, "Curva vertical", &mut d.curva_vertical, [20.0, 1.0], " m");
+    limite(ui, t, "Distancia de frenado", &mut d.frenado, [70.0, 1.0], " m");
+    if e.peralte.is_some() {
+        limite(ui, t, "Peralte máximo", &mut d.peralte_maximo, [0.07, 100.0], " %");
+        limite(ui, t, "Peralte completo", &mut d.completo_minimo, [15.0, 1.0], " m");
+        limite(ui, t, "Giro del borde", &mut d.borde_maximo, [0.013, 100.0], " %");
+        limite(ui, t, "Pend. combinada", &mut d.linea_maxima, [0.11, 100.0], " %");
+    }
     if *d != antes {
         // Un valor tocado ya no es el de la norma.
         d.norma.clear();
@@ -528,6 +649,8 @@ fn partes(ui: &mut Ui, t: &Tema, titulo: &str, v: &mut Vec<slm::Parte>) -> bool 
             ui.horizontal(|ui| {
                 cambio |= ui.checkbox(&mut p.paquete, "Con capas").changed();
                 cambio |= ui.checkbox(&mut p.solo_corte, "Solo en corte").changed();
+                let ayuda = "Gira con el peralte en las curvas.";
+                cambio |= ui.checkbox(&mut p.gira, "Gira").on_hover_text(ayuda).changed();
             });
         }
         if ui.button("Agregar una parte").clicked() {
@@ -536,6 +659,7 @@ fn partes(ui: &mut Ui, t: &Tema, titulo: &str, v: &mut Vec<slm::Parte>) -> bool 
                 ancho: 1.5,
                 pendiente: -0.02,
                 paquete: false,
+                gira: false,
                 solo_corte: false,
             });
             cambio = true;

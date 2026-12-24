@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Controles de diseño: compara el eje y la rasante con los límites que se le den. No trae valores de ninguna norma.
 
-use crate::{Clase, Eje, Rasante};
+use crate::{Clase, Eje, Peralte, Rasante};
 
 /// `None` no se controla. Las pendientes son tangentes y los largos van en metros.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -21,6 +21,13 @@ pub struct Limites {
     pub k_convexa: Option<f64>,
     pub k_concava: Option<f64>,
     pub curva_vertical: Option<f64>,
+    pub peralte_maximo: Option<f64>,
+    /// Pendiente del borde de la calzada respecto del eje, mientras gira.
+    pub borde_maximo: Option<f64>,
+    /// Largo mínimo con el peralte completo.
+    pub completo_minimo: Option<f64>,
+    /// Combinación de la pendiente de la rasante con el peralte.
+    pub linea_maxima: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,19 +41,34 @@ pub enum Regla {
     KConvexa,
     KConcava,
     CurvaVertical,
+    PeralteMinimo,
+    PeralteMaximo,
+    PeralteCompleto,
+    Borde,
+    LineaMaxima,
+    /// Lugar libre hacia adentro de la curva, para ver a la distancia de frenado.
+    Visibilidad,
 }
 
 impl Regla {
     /// `true` si el límite es lo más que puede valer, y no lo menos.
     pub fn es_maximo(self) -> bool {
-        matches!(self, Self::PendienteMaxima | Self::ParametroMaximo)
+        matches!(
+            self,
+            Self::PendienteMaxima | Self::ParametroMaximo | Self::PeralteMaximo | Self::Borde | Self::LineaMaxima
+        )
     }
 
     /// `true` si se mide en la rasante, y no en la planta.
     pub fn es_vertical(self) -> bool {
-        !matches!(
+        matches!(
             self,
-            Self::Radio | Self::Clotoide | Self::ParametroMinimo | Self::ParametroMaximo
+            Self::PendienteMaxima
+                | Self::PendienteMinima
+                | Self::KConvexa
+                | Self::KConcava
+                | Self::CurvaVertical
+                | Self::LineaMaxima
         )
     }
 }
@@ -74,7 +96,7 @@ impl Control {
 }
 
 /// Todas las comparaciones, cumplan o no: primero las de la planta, después las de la rasante.
-pub fn controlar(eje: &Eje, rasante: Option<&Rasante>, l: &Limites) -> Vec<Control> {
+pub fn controlar(eje: &Eje, rasante: Option<&Rasante>, peralte: Option<&Peralte>, l: &Limites) -> Vec<Control> {
     let mut v = Vec::new();
     let mut poner = |regla, [desde, hasta]: [f64; 2], vale, limite: Option<f64>| {
         if let Some(limite) = limite {
@@ -124,6 +146,26 @@ pub fn controlar(eje: &Eje, rasante: Option<&Rasante>, l: &Limites) -> Vec<Contr
                 }
                 Clase::Arco => {}
             }
+        }
+    }
+    if let Some(p) = peralte {
+        for c in &p.curvas {
+            let donde = c.completo;
+            poner(Regla::PeralteMaximo, donde, c.peralte, l.peralte_maximo);
+            poner(Regla::PeralteCompleto, donde, donde[1] - donde[0], l.completo_minimo);
+            if let Some(r) = rasante {
+                // Donde la rasante es más empinada, con el peralte completo.
+                let mayor = (0..=8)
+                    .filter_map(|i| r.en(donde[0] + (donde[1] - donde[0]) * f64::from(i) / 8.0))
+                    .map(|q| q[1].hypot(c.peralte))
+                    .reduce(f64::max);
+                if let Some(q) = mayor {
+                    poner(Regla::LineaMaxima, donde, q, l.linea_maxima);
+                }
+            }
+        }
+        for t in &p.transiciones {
+            poner(Regla::Borde, [t.desde, t.hasta], t.borde, l.borde_maximo);
         }
     }
     let Some(r) = rasante else { return v };

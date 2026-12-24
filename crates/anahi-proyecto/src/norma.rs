@@ -2,7 +2,7 @@
 //! Límites del Manual de Carreteras del Paraguay, MOPC, revisión 2019, unidad 3, volumen 3.1, capítulo 3.1.1.
 //! Al lado de cada valor va la tabla o la página de donde sale.
 
-use anahi_formato::slm::Diseno;
+use anahi_formato::slm::{Diseno, Red};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Categoria {
@@ -93,6 +93,105 @@ fn clotoide(c: Categoria, v: u32) -> Option<f64> {
     })
 }
 
+/// Radio y peralte en %, tabla 3.1_9.
+const CAMINOS: [[f64; 2]; 18] = [
+    [350.0, 7.0],
+    [400.0, 6.6],
+    [450.0, 6.3],
+    [500.0, 5.7],
+    [550.0, 5.4],
+    [600.0, 5.1],
+    [700.0, 4.5],
+    [800.0, 4.1],
+    [900.0, 3.8],
+    [1000.0, 3.5],
+    [1200.0, 3.1],
+    [1500.0, 2.7],
+    [1800.0, 2.4],
+    [2000.0, 2.3],
+    [2500.0, 2.0],
+    [3000.0, 2.0],
+    [3200.0, 2.0],
+    [3500.0, 2.0],
+];
+const CARRETERAS: [[f64; 2]; 21] = [
+    [700.0, 8.0],
+    [720.0, 7.9],
+    [750.0, 7.8],
+    [800.0, 7.5],
+    [850.0, 7.2],
+    [900.0, 7.0],
+    [950.0, 6.7],
+    [1000.0, 6.5],
+    [1200.0, 5.7],
+    [1500.0, 4.8],
+    [1800.0, 4.2],
+    [2000.0, 3.8],
+    [2200.0, 3.6],
+    [2500.0, 3.2],
+    [2800.0, 3.0],
+    [3000.0, 2.8],
+    [3500.0, 2.5],
+    [4000.0, 2.3],
+    [4500.0, 2.1],
+    [5000.0, 2.0],
+    [7500.0, 2.0],
+];
+
+/// Peralte de un radio, interpolado en la tabla. `None` desde el radio que admite quedar con el bombeo, página 91:
+/// 3.500 m en caminos y 7.500 m en carreteras.
+pub fn peralte(red: Red, radio: f64) -> Option<f64> {
+    let v: &[[f64; 2]] = match red {
+        Red::Caminos => &CAMINOS,
+        Red::Carreteras => &CARRETERAS,
+    };
+    if radio <= v[0][0] {
+        return Some(v[0][1] / 100.0);
+    }
+    let i = v.iter().position(|q| radio < q[0])?;
+    let (p, q) = (v[i - 1], v[i]);
+    let e = p[1] + (radio - p[0]) / (q[0] - p[0]) * (q[1] - p[1]);
+    // La figura se lee con un decimal.
+    Some((e * 10.0).round() / 1000.0)
+}
+
+/// Pendiente del borde mientras la calzada gira, normal y máxima, tabla 3.1_22.
+pub fn borde(velocidad: f64) -> [f64; 2] {
+    match velocidad {
+        v if v < 55.0 => [0.007, 0.015],
+        v if v < 75.0 => [0.006, 0.013],
+        v if v < 95.0 => [0.005, 0.009],
+        _ => [0.0035, 0.008],
+    }
+}
+
+impl Categoria {
+    pub fn red(self) -> Red {
+        if self == Self::Camino {
+            Red::Caminos
+        } else {
+            Red::Carreteras
+        }
+    }
+}
+
+/// Fricción al frenar, tabla 3.1_10.
+fn friccion(v: u32) -> Option<f64> {
+    Some(match v {
+        30 => 0.42,
+        40 => 0.415,
+        50 => 0.41,
+        60 => 0.40,
+        70 => 0.38,
+        80 => 0.36,
+        90 => 0.34,
+        100 => 0.33,
+        110 => 0.32,
+        120 => 0.31,
+        _ => return None,
+    })
+}
+
 /// Distancia de visibilidad de frenado en horizontal, tabla 3.1_10.
 fn frenado(v: u32) -> Option<f64> {
     Some(match v {
@@ -149,6 +248,16 @@ pub fn limites(c: Categoria, r: Relieve, velocidad: u32) -> Option<Diseno> {
         k_convexa: Some(arriba(d * d / 425.0)),
         k_concava: Some(arriba(d * d / (120.0 + 3.5 * d))),
         curva_vertical: Some(0.6 * v),
+        // Tabla 3.1_17.
+        peralte_maximo: Some(if c == Categoria::Camino { 0.07 } else { 0.08 }),
+        borde_maximo: Some(borde(v)[1]),
+        // Página 96: desde 60 km/h.
+        completo_minimo: (velocidad >= 60).then(|| (v / 3.6 * 10.0).ceil() / 10.0),
+        // Página 93. El manual imprime (i + e) / √2; acá se usa √(i² + e²), que es la línea de máxima pendiente
+        // y nunca da menos.
+        linea_maxima: Some(if c == Categoria::Camino { 0.11 } else { 0.10 }),
+        frenado: Some(d),
+        friccion: friccion(velocidad),
     })
 }
 
@@ -176,6 +285,26 @@ mod pruebas {
                     "{v}: {tabla} {calculado}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn el_peralte_sale_de_la_tabla() {
+        let camino = |r| peralte(Red::Caminos, r);
+        assert_eq!((camino(50.0), camino(350.0)), (Some(0.07), Some(0.07)));
+        assert_eq!(
+            (camino(400.0), camino(425.0), camino(1000.0)),
+            (Some(0.066), Some(0.065), Some(0.035))
+        );
+        assert_eq!((camino(3000.0), camino(3500.0)), (Some(0.02), None));
+        let carretera = |r| peralte(Red::Carreteras, r);
+        assert_eq!((carretera(250.0), carretera(1200.0)), (Some(0.08), Some(0.057)));
+        assert_eq!((carretera(6000.0), carretera(7500.0)), (Some(0.02), None));
+        // La distancia de frenado de la tabla es 2 segundos más V²/254f, redondeada.
+        for v in [30, 40, 50, 60, 70, 80, 90, 100, 110, 120] {
+            let f = f64::from(v);
+            let d = f / 1.8 + f * f / (254.0 * friccion(v).unwrap());
+            assert!((frenado(v).unwrap() - d).abs() < 1.5, "{v}: {d}");
         }
     }
 
