@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! LandXML 1.2: puntos `CgPoint` y superficies TIN, de ida y de vuelta. Los ejes, por ahora, solo de ida.
+//! LandXML 1.2: puntos `CgPoint` y superficies TIN, de ida y de vuelta. Los ejes se leen en
+//! [`landxml_ejes`](crate::landxml_ejes).
 //!
 //! Esquema público: <http://www.landxml.org/schema/LandXML-1.2/LandXML-1.2.xsd>. Las coordenadas
 //! van siempre en el orden norte, este, cota.
@@ -14,7 +15,7 @@ use quick_xml::events::{BytesStart, Event};
 use crate::texto::Longitud;
 use crate::{Lectura, PuntoLeido, Triangulos};
 
-fn atributo(e: &BytesStart, nombre: &str) -> Option<String> {
+pub(crate) fn atributo(e: &BytesStart, nombre: &str) -> Option<String> {
     e.attributes()
         .flatten()
         .find(|a| a.key.local_name().as_ref() == nombre)
@@ -26,6 +27,33 @@ fn atributo(e: &BytesStart, nombre: &str) -> Option<String> {
 
 pub fn es_landxml(texto: &str) -> bool {
     texto.trim_start().starts_with('<') && texto.contains("<LandXML")
+}
+
+/// La de un elemento `Imperial`.
+pub(crate) fn unidad(e: &BytesStart) -> Result<Longitud, String> {
+    match atributo(e, "linearUnit").as_deref() {
+        Some("foot") => Ok(Longitud::Pies),
+        Some("USSurveyFoot") => Ok(Longitud::PiesUs),
+        otra => {
+            let otra = otra.unwrap_or("sin decir");
+            Err(format!("El LandXML está en una unidad que Solum no lee: {otra}."))
+        }
+    }
+}
+
+/// Nombre y código EPSG del sistema de coordenadas, si el archivo los dice.
+pub fn sistema(texto: &str) -> (Option<String>, Option<u32>) {
+    let mut xml = Reader::from_str(texto);
+    loop {
+        match xml.read_event() {
+            Ok(Event::Start(e) | Event::Empty(e)) if e.local_name().as_ref() == "CoordinateSystem" => {
+                let codigo = atributo(&e, "epsgCode").and_then(|c| c.trim().parse().ok());
+                return (atributo(&e, "name"), codigo);
+            }
+            Ok(Event::Eof) | Err(_) => return (None, None),
+            _ => {}
+        }
+    }
 }
 
 fn numeros(s: &str) -> Vec<Option<f64>> {
@@ -61,14 +89,7 @@ pub fn leer(texto: &str) -> Result<Lectura, String> {
     loop {
         match xml.read_event().map_err(|e| format!("El XML está dañado: {e}"))? {
             Event::Start(e) | Event::Empty(e) if e.local_name().as_ref() == "Imperial" => {
-                unidad = match atributo(&e, "linearUnit").as_deref() {
-                    Some("foot") => Longitud::Pies,
-                    Some("USSurveyFoot") => Longitud::PiesUs,
-                    otra => {
-                        let otra = otra.unwrap_or("sin decir");
-                        return Err(format!("El LandXML está en una unidad que Solum no lee: {otra}."));
-                    }
-                };
+                unidad = self::unidad(&e)?;
             }
             Event::Start(e) => match e.local_name().as_ref() {
                 "CgPoint" => {
@@ -152,7 +173,12 @@ pub fn leer(texto: &str) -> Result<Lectura, String> {
         salida.pasado_de = Some(unidad);
     }
     if salida.puntos.is_empty() && salida.errores.is_empty() {
-        return Err("El LandXML no trae puntos (CgPoint) ni superficies.".to_owned());
+        let ejes = if texto.contains("<Alignment ") {
+            " Los ejes que trae se agregan desde un terreno ya abierto, en Caminos."
+        } else {
+            ""
+        };
+        return Err(format!("El LandXML no trae puntos (CgPoint) ni superficies.{ejes}"));
     }
     Ok(salida)
 }
@@ -207,9 +233,10 @@ pub struct Superficie<'a> {
     pub caras: Vec<[usize; 3]>,
 }
 
-/// Eje para escribir. Los lugares van en norte y este; lo demás, por progresiva sin ecuaciones.
-pub struct Eje<'a> {
-    pub nombre: &'a str,
+/// Los lugares van en norte y este; lo demás, por progresiva sin ecuaciones.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Eje {
+    pub nombre: String,
     pub inicio: f64,
     pub largo: f64,
     pub tramos: Vec<Tramo>,
@@ -221,6 +248,7 @@ pub struct Eje<'a> {
     pub rasante: Vec<[f64; 3]>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
 pub struct Tramo {
     pub desde: [f64; 2],
     pub hasta: [f64; 2],
@@ -228,6 +256,7 @@ pub struct Tramo {
     pub forma: Forma,
 }
 
+#[derive(Clone, Debug, PartialEq)]
 pub enum Forma {
     Recta,
     Arco {
@@ -245,7 +274,7 @@ pub enum Forma {
 
 fn escribir_eje(s: &mut String, e: &Eje) {
     // Escribir en un String no falla.
-    let nombre = escape(e.nombre);
+    let nombre = escape(e.nombre.as_str());
     let _ = writeln!(
         s,
         "<Alignment name=\"{nombre}\" length=\"{}\" staStart=\"{}\">\n<CoordGeom>",

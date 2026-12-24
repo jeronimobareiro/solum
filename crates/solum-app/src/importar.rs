@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use anahi_formato::slm::{Fuente, Linea, Origen};
 use anahi_formato::texto::{self, Ajuste, Longitud, Rol, Separador};
-use anahi_formato::{Lectura, decodificar, landxml};
+use anahi_formato::{Lectura, decodificar, landxml, landxml_ejes};
 use anahi_geom::{Atipico, Punto, Repetidos, atipicos, repetidos};
 use eframe::egui::{
     self, Align, Align2, Color32, ComboBox, Context, DragValue, Layout, Rect, RichText, ScrollArea, Sense, Stroke, Ui,
@@ -38,7 +38,8 @@ const REGLAS: [(Repetidos, &str); 5] = [
 pub enum Salida {
     Sigue,
     Cancelar,
-    Listo(Box<Proyecto>),
+    /// Con lo que haya que decir de los ejes que trae el archivo.
+    Listo(Box<Proyecto>, Vec<String>),
     /// Se pidió para comparar con el terreno abierto.
     Comparado(Comparado),
 }
@@ -68,6 +69,8 @@ pub struct Importar {
     lectura: Lectura,
     /// Breaklines, contornos y huecos de un DXF.
     lineas: Vec<Linea>,
+    /// Cuántos ejes trae un LandXML.
+    ejes: usize,
     /// Línea del archivo, o 0, y qué conviene revisar.
     avisos: Vec<(usize, String)>,
     /// Qué falta para poder leer, o por qué no se pudo armar el terreno.
@@ -146,6 +149,11 @@ impl Importar {
         let sistema = match &de {
             De::Nube(n) => (n.ficha().epsg).and_then(|e| anahi_coord::Utm::desde_epsg(e.into()).ok()),
             De::Grilla(m) => m.sistema,
+            De::LandXml => {
+                let (nombre, codigo) = landxml::sistema(&contenido);
+                (codigo.and_then(|c| anahi_coord::Utm::desde_epsg(c).ok()))
+                    .or_else(|| nombre.and_then(|n| sistema::utm(&n)))
+            }
             _ => None,
         };
         let mut i = Self {
@@ -160,6 +168,7 @@ impl Importar {
             orden_seguro: d.orden_seguro || !es_texto,
             lectura: Lectura::default(),
             lineas: Vec::new(),
+            ejes: 0,
             avisos: Vec::new(),
             problema: None,
             puntos: Vec::new(),
@@ -216,6 +225,16 @@ impl Importar {
             De::LandXml => landxml::leer(&self.contenido).inspect(|l| {
                 if let Some(u) = l.pasado_de {
                     let texto = format!("El archivo está en {}: se pasa a metros.", u.nombre().to_lowercase());
+                    self.avisos.push((0, texto));
+                }
+                self.ejes = landxml_ejes::leer(&self.contenido).map_or(0, |v| v.len());
+                if self.ejes > 0 && !self.comparar {
+                    let n = self.ejes;
+                    let texto = if n == 1 {
+                        "El archivo trae un eje, que también se importa.".to_owned()
+                    } else {
+                        format!("El archivo trae {n} ejes, que también se importan.")
+                    };
                     self.avisos.push((0, texto));
                 }
             }),
@@ -315,14 +334,23 @@ impl Importar {
                 repetidos: self.regla,
             }));
         }
-        let p = Proyecto::importado(
+        let mut p = Proyecto::importado(
             fuente,
             excluidos,
             lineas,
             self.regla,
             destino.filter(|_| conversion.is_some()).unwrap_or(&self.sistema),
         )?;
-        Ok(Salida::Listo(Box::new(p)))
+        let mut ejes = Vec::new();
+        if self.ejes > 0 {
+            // Al cambiar de sistema las curvas dejan de ser círculos exactos: no se los pasa sin decirlo.
+            if conversion.is_some() {
+                ejes.push("No se trajeron, porque el archivo se pasó a otro sistema de coordenadas.".to_owned());
+            } else {
+                ejes = p.traer_ejes(&self.contenido).map_or_else(|e| vec![e], |r| r.avisos);
+            }
+        }
+        Ok(Salida::Listo(Box::new(p), ejes))
     }
 
     pub fn mostrar(&mut self, ctx: &Context, t: &Tema) -> Salida {
@@ -915,7 +943,7 @@ mod pruebas {
         i.para_comparar("");
         assert!(matches!(i.armar(), Ok(Salida::Comparado(c)) if c.excluidos == [100, 101]));
         i.comparar = false;
-        let Ok(Salida::Listo(p)) = i.armar() else { panic!() };
+        let Ok(Salida::Listo(p, _)) = i.armar() else { panic!() };
         assert_eq!((p.en_uso(), p.tin.vertices.len()), (101, 100));
         assert_eq!(p.origen, [561_000.0, 7_201_000.0]);
         assert!((p.tin.estadisticas().area - 8100.0).abs() < 1e-6);
@@ -929,7 +957,7 @@ mod pruebas {
         let mut i = abrir("zona.csv", &plano("")).unwrap();
         let [de, a] = ["WGS 84 / UTM 21S", "SIRGAS 2000 / UTM 20S"].map(str::to_owned);
         (i.sistema, i.destino) = (de.clone(), Some(a.clone()));
-        let Ok(Salida::Listo(p)) = i.armar() else { panic!() };
+        let Ok(Salida::Listo(p, _)) = i.armar() else { panic!() };
         assert_eq!(
             (p.sistema.as_str(), p.fuente.sistema_original.as_ref()),
             (a.as_str(), Some(&de))
@@ -937,7 +965,7 @@ mod pruebas {
         assert!(p.fichas[0].este > 1.1e6, "{:?}", p.fichas[0]);
         // Sin elegir destino queda como vino.
         i.destino = None;
-        let Ok(Salida::Listo(p)) = i.armar() else { panic!() };
+        let Ok(Salida::Listo(p, _)) = i.armar() else { panic!() };
         assert_eq!((p.sistema, p.fichas[0].este), (de, 561_800.0));
         // Para comparar se pasa al del proyecto.
         i.para_comparar(&a);
@@ -945,10 +973,32 @@ mod pruebas {
     }
 
     #[test]
+    fn un_landxml_trae_tambien_los_ejes() {
+        let mut p = Proyecto::ejemplo().unwrap();
+        let [x, y] = p.centro();
+        p.agregar_eje(&[[x - 60.0, y - 20.0], [x, y + 10.0], [x + 60.0, y - 5.0]])
+            .unwrap();
+        let mut i = abrir("camino.xml", &p.landxml(["2026-12-24", "10:00:00"])).unwrap();
+        assert!(i.avisos.iter().any(|(_, a)| a.contains("trae un eje")));
+        let Ok(Salida::Listo(q, dicho)) = i.armar() else {
+            panic!()
+        };
+        assert!(dicho.is_empty() && q.ejes.len() == 1);
+        assert!((q.trazados[0].eje.largo() - p.trazados[0].eje.largo()).abs() < 1e-6);
+        assert_eq!(q.sistema, "WGS 84 / UTM 21S");
+        // Si se cambia de sistema no se traen, y se dice.
+        i.destino = Some("SIRGAS 2000 / UTM 20S".to_owned());
+        let Ok(Salida::Listo(q, dicho)) = i.armar() else {
+            panic!()
+        };
+        assert!(dicho.len() == 1 && q.ejes.is_empty());
+    }
+
+    #[test]
     fn una_grilla_ascii() {
         let texto = "ncols 3\nnrows 3\nxllcorner 435000\nyllcorner 7240000\ncellsize 5\n1 2 3\n4 5 6\n7 8 9\n";
         let i = abrir("grilla.asc", texto).unwrap();
-        let Ok(Salida::Listo(p)) = i.armar() else { panic!() };
+        let Ok(Salida::Listo(p, _)) = i.armar() else { panic!() };
         assert_eq!((p.fuente.origen.clone(), p.tin.caras.len()), (Origen::Grilla, 8));
         assert_eq!(p.fichas[0].norte, 7_240_012.5);
         assert!(String::from_utf8_lossy(&p.fuente.original).contains("nodo_noroeste"));

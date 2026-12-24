@@ -40,6 +40,8 @@ use anahi_proyecto::{EQUIDISTANCIAS, Estado, Obra, Proyecto, lado_propuesto, rec
 
 const ETAPAS: [&str; 5] = ["Terreno", "Explanación", "Caminos", "Volúmenes", "Memoria"];
 const CAMINOS: usize = 2;
+const TRAER_EJES: &str =
+    "Los ejes y las rasantes que exporta otro programa. Tienen que estar en el mismo sistema de coordenadas.";
 /// Las dos últimas, solo con un eje.
 const TABLAS: [&str; 5] = ["Puntos", "Sección A–A′", "Volúmenes", "Perfil", "Secciones"];
 const PERFIL: usize = 3;
@@ -269,8 +271,11 @@ impl Ventana {
             match i.mostrar(ctx, t) {
                 Salida::Sigue => {}
                 Salida::Cancelar => self.importar = None,
-                Salida::Listo(p) => {
+                Salida::Listo(p, ejes) => {
                     self.importar = None;
+                    if !ejes.is_empty() {
+                        self.aviso = Some(("Los ejes del archivo", ejes.join("\n")));
+                    }
                     self.archivo = Archivo::sin_guardar(p.estado());
                     self.mostrar_proyecto(*p);
                     // Si el levantamiento vino codificado, el croquis se propone solo.
@@ -983,7 +988,7 @@ impl Ventana {
         let planta = !self.en_3d;
         let (p, v, e) = (&self.p, &mut self.ver, &mut self.eleccion);
         let (mut tabla, mut elegir) = (None, false);
-        let (mut agregar, mut comparar, mut trazar) = (false, false, false);
+        let (mut agregar, mut comparar, mut trazar, mut traer) = (false, false, false, false);
         let tenia_mapa = v.mapa;
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             Frame::new().inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
@@ -1075,6 +1080,12 @@ impl Ventana {
             if fila(ui, t, "eje", "Dibujar un eje", "", false, None).clicked() {
                 trazar = true;
             }
+            if fila(ui, t, "abrir", "Traer de un LandXML…", "", false, None)
+                .on_hover_text(TRAER_EJES)
+                .clicked()
+            {
+                traer = true;
+            }
             ui.add_space(6.0);
             titulo_grupo(ui, t, "Otro levantamiento");
             if let Some(c) = &p.comparado {
@@ -1105,12 +1116,34 @@ impl Ventana {
             self.ir_a(CAMINOS);
             self.empezar(Que::Eje);
         }
+        if traer {
+            self.traer_ejes();
+        }
         if agregar {
             self.agregar_plataforma();
         }
         if elegir {
             let ctx = ui.ctx().clone();
             self.pedir(&ctx, Accion::Importar(None));
+        }
+    }
+
+    fn traer_ejes(&mut self) {
+        let Some(ruta) = archivo::elegir_ejes() else { return };
+        let habia = self.p.ejes.len();
+        let traidos = std::fs::read(&ruta)
+            .map_err(|e| format!("No pude leer {}: {e}", ruta.display()))
+            .and_then(|d| self.p.traer_ejes(&anahi_formato::decodificar(&d)));
+        match traidos {
+            Ok(r) => {
+                self.ver.ejes = true;
+                self.ir_a(CAMINOS);
+                self.eleccion = Eleccion::Eje(habia);
+                if !r.avisos.is_empty() {
+                    self.aviso = Some(("Ejes traídos, con algo para revisar", r.avisos.join("\n")));
+                }
+            }
+            Err(e) => self.aviso = Some(("No se pudieron traer los ejes", e)),
         }
     }
 
@@ -1373,6 +1406,9 @@ impl Ventana {
                             if ui.button("Dibujar un eje").clicked() {
                                 pedido = Some(Pedido::Dibujar(Que::Eje));
                             }
+                            if ui.button("Traer de un LandXML…").on_hover_text(TRAER_EJES).clicked() {
+                                pedido = Some(Pedido::TraerEjes);
+                            }
                             let nota = "Marcás sus vértices en la planta y Solum propone las curvas. Después ves el perfil del terreno, armás la rasante y cortás secciones.";
                             ui.label(RichText::new(nota).color(t.texto_3));
                         }
@@ -1467,6 +1503,7 @@ impl Ventana {
                 self.pedir(&ctx, Accion::Terminar);
             }
             Some(Pedido::Comparar) => self.comparar(),
+            Some(Pedido::TraerEjes) => self.traer_ejes(),
             Some(Pedido::QuitarComparado) => {
                 self.cambiar(Estado {
                     comparado: None,
@@ -2557,6 +2594,7 @@ pub fn tabla(
 
 /// Lo que se pide desde Propiedades y cambia el proyecto o la vista.
 enum Pedido {
+    TraerEjes,
     Alternar(usize),
     Dibujar(Que),
     Mirar([f64; 2]),

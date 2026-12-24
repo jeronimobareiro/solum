@@ -62,8 +62,8 @@ impl Salidas {
                 "",
             ],
             Self::LandXml => [
-                "Superficies en LandXML…",
-                "Puntos, terreno natural y superficie final, para otros programas de topografía",
+                "LandXML…",
+                "Puntos, superficies y ejes con su rasante, para otros programas de topografía",
                 "xml",
                 "",
             ],
@@ -167,6 +167,14 @@ fn dialogo() -> rfd::FileDialog {
 
 pub fn elegir_proyecto() -> Option<PathBuf> {
     dialogo().set_title("Abrir proyecto").pick_file()
+}
+
+pub fn elegir_ejes() -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .set_title("Traer ejes")
+        .add_filter("LandXML", &["xml", "landxml"])
+        .add_filter("Todos los archivos", &["*"])
+        .pick_file()
 }
 
 pub fn elegir_destino(nombre: &str) -> Option<PathBuf> {

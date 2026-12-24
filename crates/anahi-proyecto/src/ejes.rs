@@ -290,14 +290,14 @@ fn de_las_piezas<'a>(piezas: impl Iterator<Item = &'a [[f64; 4]]>) -> anahi_geom
 }
 
 /// Lo que no depende del terreno.
-struct Base {
+pub(crate) struct Base {
     eje: Eje,
     progresivas: Progresivas,
     rasante: Option<Rasante>,
     bordes: Vec<Vec<[f64; 2]>>,
 }
 
-fn vertices(e: &slm::Eje, origen: [f64; 2]) -> Vec<Vertice> {
+pub(crate) fn vertices(e: &slm::Eje, origen: [f64; 2]) -> Vec<Vertice> {
     (e.vertices.iter())
         .map(|v| Vertice {
             punto: [v.este - origen[0], v.norte - origen[1]],
@@ -350,7 +350,7 @@ fn rasante(e: &slm::Eje) -> Result<Option<Rasante>, String> {
     Rasante::nueva(&quiebres).map(Some)
 }
 
-fn base(e: &slm::Eje, origen: [f64; 2]) -> Result<Base, String> {
+pub(crate) fn base(e: &slm::Eje, origen: [f64; 2]) -> Result<Base, String> {
     let con = |m: String| format!("{}: {m}", e.nombre);
     if e.vertices.len() > 5000 || e.rasante.len() > 5000 || e.bordes.len() > 100 {
         return Err(con("tiene demasiados vértices.".to_owned()));
@@ -429,6 +429,30 @@ fn borde(eje: &Eje, b: &slm::Borde, quiebres: impl Iterator<Item = f64>) -> Opti
     }
     v.dedup_by(|a, b| (a[0] - b[0]).hypot(a[1] - b[1]) < 1e-6);
     Some(v)
+}
+
+/// Un eje con solo su planta. Las secciones van tan anchas como dejan las curvas.
+pub(crate) fn eje_nuevo(nombre: String, vertices: Vec<slm::VerticeDeEje>) -> slm::Eje {
+    // Más anchas que el radio, se cruzarían en la curva.
+    let radios = vertices.iter().map(|v| v.radio).filter(|r| *r > 0.0);
+    let ancho = radios.fold(15.0, |a: f64, r| a.min((0.8 * r).floor().max(1.0)));
+    slm::Eje {
+        nombre,
+        vertices,
+        inicio: 0.0,
+        ecuaciones: Vec::new(),
+        rasante: Vec::new(),
+        bordes: Vec::new(),
+        secciones: slm::Secciones {
+            cada: 20.0,
+            izquierda: ancho,
+            derecha: ancho,
+        },
+        tipo: None,
+        diseno: None,
+        peralte: None,
+        sobreancho: None,
+    }
 }
 
 /// Dice qué eje no se puede armar, y por qué.
@@ -1123,7 +1147,7 @@ impl Trazado {
         }
     }
 
-    pub(crate) fn landxml<'a>(&self, e: &'a slm::Eje, origen: [f64; 2]) -> landxml::Eje<'a> {
+    pub(crate) fn landxml(&self, e: &slm::Eje, origen: [f64; 2]) -> landxml::Eje {
         let absoluto = |[x, y]: [f64; 2]| [origen[1] + y, origen[0] + x];
         let tramos = (self.eje.tramos().iter())
             .filter_map(|t| {
@@ -1165,7 +1189,7 @@ impl Trazado {
             })
             .collect();
         landxml::Eje {
-            nombre: &e.nombre,
+            nombre: e.nombre.clone(),
             inicio: e.inicio,
             largo: self.eje.largo(),
             tramos,
@@ -1410,30 +1434,8 @@ impl Proyecto {
                 v
             })
             .collect();
-        // Más anchas que el radio, las secciones se cruzarían en la curva.
-        let radios = vertices
-            .iter()
-            .map(|v: &slm::VerticeDeEje| v.radio)
-            .filter(|r| *r > 0.0);
-        let ancho = radios.fold(15.0, |a: f64, r| a.min((0.8 * r).floor().max(1.0)));
         let mut v = self.ejes.clone();
-        v.push(slm::Eje {
-            nombre,
-            vertices,
-            inicio: 0.0,
-            ecuaciones: Vec::new(),
-            rasante: Vec::new(),
-            bordes: Vec::new(),
-            secciones: slm::Secciones {
-                cada: 20.0,
-                izquierda: ancho,
-                derecha: ancho,
-            },
-            tipo: None,
-            diseno: None,
-            peralte: None,
-            sobreancho: None,
-        });
+        v.push(eje_nuevo(nombre, vertices));
         self.poner_ejes(v)?;
         Ok(self.ejes.len() - 1)
     }
