@@ -721,9 +721,14 @@ impl Proyecto {
             });
         }
         let caminos: Vec<(String, Vec<Punto>, Vec<[usize; 3]>)> = (self.ejes.iter().zip(&self.trazados))
-            .filter_map(|(e, t)| {
-                let (vertices, caras) = unir(&t.malla().0);
-                (!caras.is_empty()).then(|| (format!("Camino {}", e.nombre), vertices, caras))
+            .flat_map(|(e, t)| {
+                let mut v = vec![(format!("Camino {}", e.nombre), t.malla().0)];
+                v.extend(t.capas(e));
+                v
+            })
+            .filter_map(|(nombre, caras)| {
+                let (vertices, caras) = unir(&caras);
+                (!caras.is_empty()).then_some((nombre, vertices, caras))
             })
             .collect();
         superficies.extend(caminos.iter().map(|(nombre, vertices, caras)| landxml::Superficie {

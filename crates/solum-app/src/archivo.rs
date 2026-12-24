@@ -63,7 +63,7 @@ impl Salidas {
             ],
             Self::LandXml => [
                 "LandXML…",
-                "Puntos, superficies y ejes con su rasante, para otros programas de topografía",
+                "Puntos, superficies, capas y ejes con su rasante y sus secciones, para otros programas",
                 "xml",
                 "",
             ],

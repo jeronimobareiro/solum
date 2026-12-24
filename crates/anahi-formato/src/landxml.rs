@@ -246,6 +246,17 @@ pub struct Eje {
     pub terreno: Vec<[f64; 2]>,
     /// Progresiva, cota y largo de la curva vertical.
     pub rasante: Vec<[f64; 3]>,
+    /// Solo de ida.
+    pub secciones: Vec<Seccion>,
+}
+
+/// Sección transversal. Los puntos van por desvío, positivo a la derecha, y cota.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Seccion {
+    pub progresiva: f64,
+    /// Más de una línea, si el terreno tiene un hueco.
+    pub terreno: Vec<Vec<[f64; 2]>>,
+    pub camino: Vec<[f64; 2]>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -337,6 +348,29 @@ fn escribir_eje(s: &mut String, e: &Eje) {
             s.push_str("</ProfAlign>\n");
         }
         s.push_str("</Profile>\n");
+    }
+    if !e.secciones.is_empty() {
+        s.push_str("<CrossSects>\n");
+        for q in &e.secciones {
+            let _ = writeln!(s, "<CrossSect sta=\"{}\">", q.progresiva);
+            if !q.terreno.is_empty() {
+                s.push_str("<CrossSectSurf name=\"Terreno natural\">");
+                for linea in &q.terreno {
+                    let v: Vec<String> = linea.iter().map(|[d, z]| format!("{d} {z}")).collect();
+                    let _ = write!(s, "<PntList2D>{}</PntList2D>", v.join(" "));
+                }
+                s.push_str("</CrossSectSurf>\n");
+            }
+            if !q.camino.is_empty() {
+                s.push_str("<DesignCrossSectSurf name=\"Camino\">");
+                for [d, z] in &q.camino {
+                    let _ = write!(s, "<CrossSectPnt>{d} {z}</CrossSectPnt>");
+                }
+                s.push_str("</DesignCrossSectSurf>\n");
+            }
+            s.push_str("</CrossSect>\n");
+        }
+        s.push_str("</CrossSects>\n");
     }
     s.push_str("</Alignment>\n");
 }

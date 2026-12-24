@@ -195,6 +195,7 @@ impl Crudo {
                 tramos,
                 ecuaciones,
                 terreno: Vec::new(),
+                secciones: Vec::new(),
                 rasante: self.rasante.iter().map(|q| q.map(|v| v * k)).collect(),
             },
             problema,

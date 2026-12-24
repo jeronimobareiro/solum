@@ -1052,6 +1052,31 @@ impl Trazado {
         (caras, huella)
     }
 
+    /// La superficie de abajo de cada capa del paquete. La última es la subrasante.
+    pub fn capas(&self, e: &slm::Eje) -> Vec<(String, Vec<CaraDeCamino>)> {
+        let Some(tipo) = &e.tipo else { return Vec::new() };
+        let mut paquete = self.malla().0;
+        paquete.retain(|c| c.1);
+        if paquete.is_empty() {
+            return Vec::new();
+        }
+        let mut baja = 0.0;
+        (tipo.capas.iter().enumerate())
+            .map(|(i, c)| {
+                baja += c.espesor;
+                let caras = (paquete.iter())
+                    .map(|(cara, lleva, v)| (*cara, *lleva, v.map(|[x, y, z]| [x, y, z - baja])))
+                    .collect();
+                let nombre = if i + 1 == tipo.capas.len() {
+                    format!("Subrasante {}", e.nombre)
+                } else {
+                    format!("Debajo de {} {}", c.nombre, e.nombre)
+                };
+                (nombre, caras)
+            })
+            .collect()
+    }
+
     /// Terreno y superficie final en el eje, a `s` metros del comienzo.
     pub fn cotas(&self, s: f64) -> Option<[f64; 2]> {
         en_corte(&self.perfil, s)
@@ -1260,6 +1285,15 @@ impl Trazado {
                 .collect(),
             rasante: (self.rasante.iter().flat_map(|r| r.quiebres()))
                 .map(|q| [e.inicio + q.distancia, q.cota, q.largo])
+                .collect(),
+            secciones: (self.secciones.iter())
+                .map(|s| landxml::Seccion {
+                    progresiva: e.inicio + s.distancia,
+                    terreno: (s.cortes.iter())
+                        .map(|c| c.iter().map(|q| [q[0], q[1]]).collect())
+                        .collect(),
+                    camino: (s.camino.iter()).flat_map(Armada::superficie).collect(),
+                })
                 .collect(),
         }
     }
@@ -1846,6 +1880,46 @@ mod pruebas {
         assert_eq!((&q.ejes, q.trazados[0].total), (&p.ejes, p.trazados[0].total));
         e[0].tipo.as_mut().unwrap().banqueta_corte = Some(slm::Banqueta { cada: 0.0, ancho: 1.0 });
         assert!(p.poner_ejes(e).is_err());
+    }
+
+    #[test]
+    fn las_capas_son_superficies_y_suman_su_volumen() {
+        let mut p = con_eje(&[[-60.0, -20.0], [0.0, 10.0], [60.0, -5.0]]);
+        let mut e = p.ejes.clone();
+        e[0].rasante = p.rasante_propuesta(0).unwrap();
+        e[0].inicio = 500.0;
+        let mut tipo = calle();
+        tipo.capas.push(slm::Capa {
+            nombre: "Subbase".to_owned(),
+            espesor: 0.3,
+        });
+        e[0].tipo = Some(tipo);
+        p.poner_ejes(e).unwrap();
+        let (e, t) = (&p.ejes[0], &p.trazados[0]);
+        let camino = t.camino.as_ref().unwrap();
+        let capas = t.capas(e);
+        assert_eq!([&capas[0].0, &capas[1].0], ["Debajo de Base Eje 1", "Subrasante Eje 1"]);
+        // Entre la calzada y la subrasante entra la suma de los materiales.
+        let calzada: Vec<_> = t.malla().0.into_iter().filter(|c| c.1).collect();
+        let techo = |c: &[CaraDeCamino]| -> f64 {
+            (c.iter())
+                .map(|(_, _, v)| {
+                    let doble = (v[1][0] - v[0][0]) * (v[2][1] - v[0][1]) - (v[2][0] - v[0][0]) * (v[1][1] - v[0][1]);
+                    doble.abs() / 2.0 * (v[0][2] + v[1][2] + v[2][2]) / 3.0
+                })
+                .sum()
+        };
+        let entre = techo(&calzada) - techo(&capas[1].1);
+        let materiales: f64 = camino.capas.iter().sum();
+        assert!((entre / materiales - 1.0).abs() < 0.005, "{entre} {materiales}");
+        // Y salen en el LandXML junto con las secciones.
+        let xml = p.landxml(["2026-12-24", "10:00:00"]);
+        assert!(xml.contains("name=\"Subrasante Eje 1\"") && xml.contains("<CrossSect sta=\"500\">"));
+        assert_eq!(xml.matches("<CrossSect ").count(), t.secciones.len());
+        // Los ejes se siguen leyendo igual con las secciones adentro.
+        let mut q = Proyecto::ejemplo().unwrap();
+        assert!(q.traer_ejes(&xml).unwrap().avisos.is_empty());
+        assert!((q.trazados[0].eje.largo() - t.eje.largo()).abs() < 1e-6);
     }
 
     #[test]
