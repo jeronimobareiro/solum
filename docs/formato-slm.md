@@ -16,7 +16,7 @@ Guarda lo que la persona aportó o decidió. Los triángulos, las curvas y los v
 | `fuentes/<sha256>/caras.json` | Solo si el archivo traía una superficie hecha: sus triángulos, por el lugar de cada punto. Con esto `fuentes` pasa a la versión 2. |
 | `terreno.json` | Puntos excluidos, breaklines, contornos, huecos y datos de la superficie. |
 | `comparacion.json` y `comparacion/<sha256>/` | Opcional. Otro levantamiento de la misma obra, con los mismos tres miembros que una fuente. |
-| `explanacion.json` | Plataformas y factores de volumen. Versión 2. |
+| `explanacion.json` | Plataformas y factores de volumen. Versión 2, o 3 si usa franjas o banquetas. |
 
 ## Reglas
 
@@ -28,6 +28,7 @@ Guarda lo que la persona aportó o decidió. Los triángulos, las curvas y los v
 - Una fuente leída de DXF, de una medición de estación o de una nube, o convertida desde otro sistema de coordenadas (`sistema_original`), lleva `fuentes` a la versión 3. Una leída de una grilla de alturas la lleva a la 4.
 - Una breakline puede traer `puntos`: para cada vértice, su lugar en la fuente o `null`. Si ese punto se excluye, la línea lo saltea.
 - Cada plataforma es un polígono: `vertices` trae norte y este de cada esquina y se cierra solo. `factores` trae `esponjamiento` (volumen suelto de cada m³ cortado) y `compactacion` (corte que pide cada m³ de relleno); los dos multiplican.
+- Una plataforma puede traer `franjas`, la obra que la rodea de adentro hacia afuera: `hasta_cota` (`cota` y `talud`), `desnivel` (`sube`, negativo si baja, y `talud`) o `ancho` (`ancho` y `pendiente` tangente). También `banqueta_corte` y `banqueta_relleno`, con `cada` (metros de altura entre una y otra) y `ancho`.
 - La versión 1 de `explanacion` guardaba rectángulos con `norte` y `este` del centro, `largo` (hacia el este) y `ancho`. Se sigue leyendo.
 - Las clases de línea que no se conocen impiden abrir.
 - `terreno.json` puede traer `edicion`, y entonces `terreno` pasa a la versión 2: `agregados` (puntos nuevos), `cotas` (lugar y cota corregida), `desplazamiento` (lo que subió cada punto de la fuente sin cota corregida), `lados` (norte y este de las puntas de cada lado de triángulo elegido a mano), `simplificados` y `error_simplificado`. Los puntos agregados se cuentan después de los de la fuente. Desde la versión 3 puede traer `geoide`: `modelo`, `sha256` del archivo del modelo y `ondulaciones`, lo que se le restó a la cota de cada punto de la fuente.

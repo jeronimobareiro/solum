@@ -163,6 +163,8 @@ pub enum Clase {
     Plataforma,
     PieCorte,
     PieRelleno,
+    /// Borde de una banqueta o de una franja.
+    Banqueta,
     Seccion,
     /// Cada vértice es un punto del levantamiento.
     Punto,

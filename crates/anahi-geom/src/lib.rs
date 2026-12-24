@@ -10,6 +10,7 @@ mod explanacion;
 mod inclinacion;
 mod inglete;
 mod lineas;
+mod perfil;
 mod recortes;
 mod simplificar;
 mod suavizar;
@@ -21,6 +22,7 @@ pub use explanacion::{Abierto, Explanacion, Pieza, Plataforma, Suelo, Talud, Vol
 pub use inclinacion::{Inclinacion, inclinacion, redondear};
 pub use inglete::Distancias;
 pub use lineas::{Cruce, TOLERANCIA_CRUCE, cruce_propio, dentro, paralela};
+pub use perfil::{Banqueta, Franja};
 pub use simplificar::simplificar;
 pub use suavizar::suavizar;
 

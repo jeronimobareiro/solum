@@ -41,6 +41,7 @@ fn plataforma(vertices: Vec<[f64; 2]>) -> Plataforma {
         cota: 0.0,
         talud_corte: 1.5,
         talud_relleno: 1.5,
+        ..Plataforma::default()
     }
 }
 

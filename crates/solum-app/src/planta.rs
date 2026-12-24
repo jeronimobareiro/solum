@@ -975,7 +975,7 @@ fn taludes(g: &Painter, t: &Tema, p: &Proyecto, xy: &impl Fn([f64; 2]) -> Pos2, 
             .map(|s| mezcla(t.panel, color(s == Suelo::Corte), 0.10))
             .to_vec();
         for q in p.explanacion.piezas.iter().filter(|q| q.suelo != Suelo::Natural) {
-            let c = if q.lado.is_none() {
+            let c = if q.obra {
                 mezcla(t.panel, t.acento, 0.07)
             } else {
                 mesas[usize::from(q.suelo == Suelo::Relleno)]
@@ -993,6 +993,28 @@ fn taludes(g: &Painter, t: &Tema, p: &Proyecto, xy: &impl Fn([f64; 2]) -> Pos2, 
             let fin = if i % 2 == 0 { bajo } else { alto.lerp(bajo, 0.45) };
             g.line_segment([alto, fin], Stroke::new(0.9, color(s.corte)));
         }
+    }
+    if con_fondo {
+        // Las rayas marcan lo que tiene talud: banquetas y franjas quedan lisas.
+        let mut lisas = Mesh::default();
+        for q in p.explanacion.piezas.iter().filter(|q| q.suelo != Suelo::Natural) {
+            if q.banqueta || (q.obra && q.lado.is_some()) {
+                let c = mezcla(
+                    t.panel,
+                    if q.obra {
+                        t.acento
+                    } else {
+                        color(q.suelo == Suelo::Corte)
+                    },
+                    0.07,
+                );
+                abanico(&mut lisas, &q.vertices, xy, |_| c);
+            }
+        }
+        g.add(Shape::mesh(lisas));
+    }
+    for l in &p.explanacion.bordes {
+        g.line_segment(l.map(xy), Stroke::new(1.0, t.acento));
     }
     for (l, corte) in &p.pies {
         g.line_segment(l.map(xy), Stroke::new(1.6, color(*corte)));

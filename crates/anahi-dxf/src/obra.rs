@@ -17,6 +17,7 @@ pub const HUECOS: &str = "SOLUM-HUECOS";
 pub const PUNTOS: &str = "SOLUM-PUNTOS";
 pub const PUNTOS_NOMBRE: &str = "SOLUM-PUNTOS-NOMBRE";
 pub const PUNTOS_COTA: &str = "SOLUM-PUNTOS-COTA";
+pub const BANQUETAS: &str = "SOLUM-BANQUETAS";
 pub const PUNTOS_CODIGO: &str = "SOLUM-PUNTOS-CODIGO";
 
 // Los de la ventana de Solum en tema claro, que se distinguen también sobre fondo negro.
@@ -48,6 +49,8 @@ pub struct Obra {
     /// no llega a cerrar contra el terreno, el dibujo no tiene que taparlo.
     pub pie_corte: Vec<Vec<Coordenada>>,
     pub pie_relleno: Vec<Vec<Coordenada>>,
+    /// Bordes de banquetas y franjas, en tramos.
+    pub banquetas: Vec<Vec<Coordenada>>,
     pub breaklines: Vec<Vec<Coordenada>>,
     /// Polígonos que se cierran solos.
     pub contornos: Vec<Vec<Coordenada>>,
@@ -103,6 +106,7 @@ impl Obra {
             (&self.plataformas, PLATAFORMAS, [0xC2, 0x59, 0x34], true),
             (&self.pie_corte, PIE_CORTE, [0xC0, 0x39, 0x2B], false),
             (&self.pie_relleno, PIE_RELLENO, [0x26, 0x79, 0x9E], false),
+            (&self.banquetas, BANQUETAS, [0xC2, 0x59, 0x34], false),
             (&self.breaklines, BREAKLINES, [0x4C, 0xA0, 0x5C], false),
             (&self.contornos, CONTORNOS, [0xA0, 0x60, 0xC0], true),
             (&self.huecos, HUECOS, [0xC0, 0x50, 0x90], true),

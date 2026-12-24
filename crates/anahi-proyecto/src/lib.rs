@@ -9,8 +9,8 @@ use anahi_formato::slm::{
 };
 use anahi_formato::{PuntoLeido, texto};
 use anahi_geom::{
-    Comparacion, Cruce, Estadisticas, Explanacion, Plataforma, Punto, Repetidos, Suelo, Talud, Tin, Volumen, comparar,
-    control, cruce_propio, explanar, paralela, se_superponen, unificar,
+    Banqueta, Comparacion, Cruce, Estadisticas, Explanacion, Franja, Plataforma, Punto, Repetidos, Suelo, Talud, Tin,
+    Volumen, comparar, control, cruce_propio, explanar, paralela, se_superponen, unificar,
 };
 
 pub mod codigos;
@@ -202,6 +202,22 @@ impl Azar {
     }
 }
 
+fn de_franja(f: slm::Franja) -> Franja {
+    match f {
+        slm::Franja::HastaCota { cota, talud } => Franja::HastaCota { cota, talud },
+        slm::Franja::Desnivel { sube, talud } => Franja::Desnivel { sube, talud },
+        slm::Franja::Ancho { ancho, pendiente } => Franja::Ancho { ancho, pendiente },
+    }
+}
+
+fn a_franja(f: Franja) -> slm::Franja {
+    match f {
+        Franja::HastaCota { cota, talud } => slm::Franja::HastaCota { cota, talud },
+        Franja::Desnivel { sube, talud } => slm::Franja::Desnivel { sube, talud },
+        Franja::Ancho { ancho, pendiente } => slm::Franja::Ancho { ancho, pendiente },
+    }
+}
+
 /// Vértices en coordenadas locales.
 type Poligono = Vec<[f64; 2]>;
 
@@ -321,6 +337,7 @@ impl Proyecto {
                 cota: 109.5,
                 talud_corte: 1.0,
                 talud_relleno: 1.5,
+                ..Plataforma::default()
             },
         });
         p.limitar();
@@ -362,6 +379,15 @@ impl Proyecto {
                     cota: f.cota,
                     talud_corte: f.talud_corte,
                     talud_relleno: f.talud_relleno,
+                    franjas: f.franjas.into_iter().map(de_franja).collect(),
+                    banqueta_corte: f.banqueta_corte.map(|b| Banqueta {
+                        cada: b.cada,
+                        ancho: b.ancho,
+                    }),
+                    banqueta_relleno: f.banqueta_relleno.map(|b| Banqueta {
+                        cada: b.cada,
+                        ancho: b.ancho,
+                    }),
                 },
             })
             .collect();
@@ -373,6 +399,10 @@ impl Proyecto {
                     .iter()
                     .all(|t| (0.01..=100.0).contains(t))
                 && f.cota.abs() < 1.0e5
+                && (f.banqueta_corte.iter().chain(&f.banqueta_relleno)).all(|b| b.cada >= 0.1 && b.ancho >= 0.01)
+                && f.franjas.len() <= 100
+                && f.contorno()[0] < 1.0e5
+                && f.cotas().iter().all(|z| z.abs() < 1.0e5)
         });
         let comparado = match d.comparado {
             Some(c) => Some(Comparado {
@@ -429,6 +459,15 @@ impl Proyecto {
                     cota: f.cota,
                     talud_corte: f.talud_corte,
                     talud_relleno: f.talud_relleno,
+                    franjas: f.franjas.iter().copied().map(a_franja).collect(),
+                    banqueta_corte: f.banqueta_corte.map(|b| slm::Banqueta {
+                        cada: b.cada,
+                        ancho: b.ancho,
+                    }),
+                    banqueta_relleno: f.banqueta_relleno.map(|b| slm::Banqueta {
+                        cada: b.cada,
+                        ancho: b.ancho,
+                    }),
                 })
                 .collect(),
             factores: self.factores,
@@ -773,6 +812,7 @@ impl Proyecto {
                 cota: (z * 20.0).round() / 20.0,
                 talud_corte: taludes.0,
                 talud_relleno: taludes.1,
+                ..Plataforma::default()
             },
         });
         self.poner_plataformas(v)?;
@@ -792,6 +832,7 @@ impl Proyecto {
                 cota: 0.0,
                 talud_corte: 1.0,
                 talud_relleno: 1.0,
+                ..Plataforma::default()
             };
             self.tin.cota(c[0], c[1]).is_some() && !self.plataformas.iter().any(|o| se_superponen(&o.forma, &f))
         };
@@ -1460,5 +1501,42 @@ mod pruebas {
         for (a, q) in antes.iter().zip(&p.tin.vertices) {
             assert!((a - q.z).abs() < 1e-3);
         }
+    }
+
+    #[test]
+    fn franjas_y_banquetas_se_guardan_y_salen() {
+        let mut p = Proyecto::ejemplo().unwrap();
+        let sin = p.volumen();
+        let mut v = p.plataformas.clone();
+        v[0].forma.franjas = vec![
+            Franja::Ancho {
+                ancho: 2.0,
+                pendiente: -0.02,
+            },
+            Franja::Desnivel { sube: 0.5, talud: 1.0 },
+            Franja::HastaCota {
+                cota: 110.5,
+                talud: 2.0,
+            },
+        ];
+        v[0].forma.banqueta_corte = Some(Banqueta { cada: 1.0, ancho: 0.8 });
+        p.poner_plataformas(v).unwrap();
+        assert!(p.volumen() != sin && !p.explanacion.bordes.is_empty());
+        let b = slm::escribir(&p.documento()).unwrap();
+        let q = Proyecto::desde(slm::leer(&b).unwrap(), "x").unwrap();
+        assert_eq!(q.plataformas, p.plataformas);
+        assert_eq!(q.volumen(), p.volumen());
+        let r = p.resultados();
+        let f = &r.plataformas[0];
+        assert!((f.franjas[1][1] - (109.5 - 0.04 + 0.5)).abs() < 1e-9 && f.franjas[2][1] == 110.5);
+        assert!(String::from_utf8_lossy(&p.dxf().unwrap()).contains("SOLUM-BANQUETAS"));
+        // El control por grilla da lo mismo.
+        let c = r.control.unwrap();
+        assert!(
+            (c.corte - r.total.corte).abs() < 0.01 * r.total.corte,
+            "{} {}",
+            c.corte,
+            r.total.corte
+        );
     }
 }

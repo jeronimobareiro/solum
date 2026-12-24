@@ -235,6 +235,9 @@ impl Proyecto {
             let clase = if *corte { Clase::PieCorte } else { Clase::PieRelleno };
             trazos.push(self.trazo(clase, [*a, *b], false));
         }
+        for l in &self.explanacion.bordes {
+            trazos.push(self.trazo(Clase::Banqueta, *l, false));
+        }
         let mapa = self.mapa(self.movido, self.alturas, |p, x, y| {
             p.cotas_de(x, y, false).map(|(z, fin)| fin - z)
         });
@@ -511,6 +514,40 @@ fn plataformas(r: &Resultados) -> Capitulo {
         total: None,
         nota: "Los taludes son horizontal:vertical.".to_owned(),
     })];
+    let mut filas: Vec<Vec<Celda>> = Vec::new();
+    for f in &r.plataformas {
+        let mut desde = [0.0, f.cota];
+        for (i, hasta) in f.franjas.iter().enumerate() {
+            let que = format!("Franja {}", i + 1);
+            let ancho = Celda::Numero(hasta[0] - desde[0], 2);
+            filas.push(vec![
+                f.nombre.as_str().into(),
+                que.into(),
+                ancho,
+                Celda::Numero(hasta[1], 3),
+            ]);
+            desde = *hasta;
+        }
+        for (b, donde) in [(f.banqueta_corte, "corte"), (f.banqueta_relleno, "relleno")] {
+            if let Some(b) = b {
+                let que = format!("Banqueta en {donde}, cada {} m de altura", corto(b.cada));
+                filas.push(vec![
+                    f.nombre.as_str().into(),
+                    que.into(),
+                    Celda::Numero(b.ancho, 2),
+                    "".into(),
+                ]);
+            }
+        }
+    }
+    if !filas.is_empty() {
+        bloques.push(Bloque::Tabla(Tabla {
+            titulo: "Franjas y banquetas".to_owned(),
+            columnas: columnas(["Plataforma", "Parte", "Ancho (m)", "Cota final (m)"]),
+            filas,
+            ..Tabla::default()
+        }));
+    }
     bloques.push(Bloque::Tabla(Tabla {
         titulo: "Vértices, para replantear".to_owned(),
         columnas: columnas(["Plataforma", "Vértice", "Norte (m)", "Este (m)"]),

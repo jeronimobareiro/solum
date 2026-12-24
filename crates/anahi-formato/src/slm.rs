@@ -26,7 +26,7 @@ const PROPIOS: [(&str, u32); 5] = [
     ("proyecto", 1),
     ("fuentes", 4),
     ("terreno", 3),
-    ("explanacion", 2),
+    ("explanacion", 3),
     ("comparacion", 4),
 ];
 /// Tope de lo que se descomprime: un archivo hostil de pocos KB puede declarar terabytes.
@@ -81,6 +81,35 @@ pub struct Plataforma {
     /// Horizontal:vertical.
     pub talud_corte: f64,
     pub talud_relleno: f64,
+    /// Lo que sigue, desde la versión 3.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub franjas: Vec<Franja>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub banqueta_corte: Option<Banqueta>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub banqueta_relleno: Option<Banqueta>,
+}
+
+impl Plataforma {
+    fn es_simple(&self) -> bool {
+        self.franjas.is_empty() && self.banqueta_corte.is_none() && self.banqueta_relleno.is_none()
+    }
+}
+
+/// Escalón horizontal cada tantos metros de altura de un talud.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Banqueta {
+    pub cada: f64,
+    pub ancho: f64,
+}
+
+/// Obra que rodea una plataforma antes de los taludes, de adentro hacia afuera.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "tipo", rename_all = "snake_case")]
+pub enum Franja {
+    HastaCota { cota: f64, talud: f64 },
+    Desnivel { sube: f64, talud: f64 },
+    Ancho { ancho: f64, pendiente: f64 },
 }
 
 /// Cómo cambia de volumen la tierra al moverla. Los dos multiplican.
@@ -125,6 +154,9 @@ impl From<Rectangulo> for Plataforma {
             cota: r.cota,
             talud_corte: r.talud_corte,
             talud_relleno: r.talud_relleno,
+            franjas: Vec::new(),
+            banqueta_corte: None,
+            banqueta_relleno: None,
         }
     }
 }
@@ -523,7 +555,13 @@ pub fn escribir(d: &Documento) -> Result<Vec<u8>, String> {
         modulo(version(&d.fuente), &["fuentes.json", "fuentes/"])?,
     );
     modulos.insert("terreno".to_owned(), modulo(version_terreno, &["terreno.json"])?);
-    modulos.insert("explanacion".to_owned(), modulo(2, &["explanacion.json"])?);
+    modulos.insert(
+        "explanacion".to_owned(),
+        modulo(
+            2 + u32::from(!d.plataformas.iter().all(Plataforma::es_simple)),
+            &["explanacion.json"],
+        )?,
+    );
     let comparado = match &d.comparado {
         Some(c) => {
             modulos.insert(
@@ -770,6 +808,12 @@ pub fn leer(datos: &[u8]) -> Result<Documento, String> {
                 && p.vertices.iter().flatten().chain([&p.cota]).all(|v| v.is_finite())
                 && positivo(p.talud_corte)
                 && positivo(p.talud_relleno)
+                && (p.banqueta_corte.iter().chain(&p.banqueta_relleno)).all(|b| positivo(b.cada) && positivo(b.ancho))
+                && p.franjas.iter().all(|f| match *f {
+                    Franja::HastaCota { cota, talud } => cota.is_finite() && positivo(talud),
+                    Franja::Desnivel { sube, talud } => sube.is_finite() && positivo(talud),
+                    Franja::Ancho { ancho, pendiente } => ancho.is_finite() && ancho >= 0.0 && pendiente.is_finite(),
+                })
         })
         && positivo(explanacion.factores.esponjamiento)
         && positivo(explanacion.factores.compactacion);

@@ -5,15 +5,40 @@ use std::collections::VecDeque;
 
 use crate::Tin;
 use crate::explanacion::{Explanacion, Plataforma, Volumen, explanar};
-use crate::inglete::{Distancias, interior};
-use crate::recortes::{caja, doble_area, en_convexo, se_tocan};
+use crate::inglete::{Celda, Distancias, interior};
+use crate::perfil::Perfil;
+use crate::recortes::{caja, dividir, doble_area, en_convexo, se_tocan, vacia};
 
-/// ¿Se pisan dos plataformas? Compartir un lado no es pisarse.
+/// Lo que ocupa una plataforma con sus franjas, en polígonos convexos. `None` si no es un polígono válido.
+fn con_franjas(f: &Plataforma) -> Option<Vec<Vec<[f64; 2]>>> {
+    let [ancho, _] = f.contorno();
+    if ancho == 0.0 {
+        return Some(interior(&f.vertices));
+    }
+    let (c, margen) = (caja(&f.vertices), ancho * f.punta() + 1.0);
+    let d = f.distancias([c[0] - margen, c[1] - margen, c[2] + margen, c[3] + margen])?;
+    let cerca = |k: &Celda| match k.lado {
+        None => k.poligono.clone(),
+        Some(_) => {
+            let [v, _] = dividir(&k.poligono, |p| ancho - k.en(p[0], p[1]));
+            v
+        }
+    };
+    Some(d.celdas.iter().map(cerca).filter(|v| !vacia(v)).collect())
+}
+
+/// ¿Se pisan dos plataformas, con sus franjas? Compartir un lado no es pisarse.
 pub fn se_superponen(a: &Plataforma, b: &Plataforma) -> bool {
-    if !se_tocan(&caja(&a.vertices), &caja(&b.vertices)) {
+    let zona = |f: &Plataforma| {
+        let (c, margen) = (caja(&f.vertices), f.contorno()[0] * f.punta());
+        [c[0] - margen, c[1] - margen, c[2] + margen, c[3] + margen]
+    };
+    if !se_tocan(&zona(a), &zona(b)) {
         return false;
     }
-    let (de_a, de_b) = (interior(&a.vertices), interior(&b.vertices));
+    let (Some(de_a), Some(de_b)) = (con_franjas(a), con_franjas(b)) else {
+        return false;
+    };
     let comun: f64 = de_a
         .iter()
         .flat_map(|t| de_b.iter().map(move |u| doble_area(&en_convexo(t, u)).abs() / 2.0))
@@ -27,12 +52,16 @@ pub fn se_superponen(a: &Plataforma, b: &Plataforma) -> bool {
 /// fórmula, y junta lo que está en contacto con alguna plataforma recorriendo las celdas vecinas.
 /// `zona` es `[x0, y0, x1, y1]`. `None` si algún polígono no es válido.
 pub fn control(tin: &Tin, plataformas: &[Plataforma], zona: [f64; 4], paso: f64) -> Option<Volumen> {
-    let con: Vec<(&Plataforma, Distancias)> = plataformas
+    let e = tin.estadisticas();
+    let cotas = (plataformas.iter().map(Plataforma::cotas))
+        .fold([e.cota_min, e.cota_max], |[a, b], [c, d]| [a.min(c), b.max(d)]);
+    let con: Vec<(&Plataforma, Distancias, Perfil)> = plataformas
         .iter()
         .map(|f| {
             Some((
                 f,
                 f.distancias([zona[0] - paso, zona[1] - paso, zona[2] + paso, zona[3] + paso])?,
+                Perfil::nuevo(f, cotas),
             ))
         })
         .collect::<Option<_>>()?;
@@ -47,20 +76,25 @@ pub fn control(tin: &Tin, plataformas: &[Plataforma], zona: [f64; 4], paso: f64)
             let p = [zona[0] + (i as f64 + 0.5) * paso, zona[1] + (j as f64 + 0.5) * paso];
             let Some(z) = tin.cota(p[0], p[1]) else { continue };
             let k = j * columnas + i;
-            if let Some((f, _)) = con.iter().find(|(f, _)| f.contiene(p)) {
-                dz[k] = f.cota - z;
+            let obra = con.iter().find_map(|(f, d, perfil)| {
+                if f.contiene(p) {
+                    return Some(f.cota);
+                }
+                let d = d.en(p)?;
+                perfil.franja(d).map(|t| t.en(d))
+            });
+            if let Some(fin) = obra {
+                dz[k] = fin - z;
                 visto[k] = true;
                 cola.push_back(k);
                 continue;
             }
             let (techo, piso) = con
                 .iter()
-                .fold((f64::INFINITY, f64::NEG_INFINITY), |(techo, piso), (f, d)| {
-                    let d = d.en(p).unwrap_or(f64::INFINITY);
-                    (
-                        techo.min(f.cota + d / f.talud_corte),
-                        piso.max(f.cota - d / f.talud_relleno),
-                    )
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(techo, piso), (_, d, perfil)| {
+                    let Some(d) = d.en(p) else { return (techo, piso) };
+                    let (t, q) = perfil.taludes(d);
+                    (techo.min(t), piso.max(q))
                 });
             dz[k] = z.max(piso).min(techo) - z;
         }

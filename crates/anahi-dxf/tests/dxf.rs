@@ -21,6 +21,7 @@ fn ejemplo() -> Obra {
     let mut anillo = cuadrado(20.0, 0.2);
     anillo.push(anillo[0]);
     Obra {
+        banquetas: Vec::new(),
         curvas: vec![
             Curva {
                 maestra: true,

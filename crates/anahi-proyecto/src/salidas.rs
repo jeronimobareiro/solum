@@ -98,9 +98,29 @@ pub struct Plataforma {
     pub area: f64,
     pub talud_corte: f64,
     pub talud_relleno: f64,
+    /// Distancia al borde y cota donde termina cada franja.
+    pub franjas: Vec<[f64; 2]>,
+    pub banqueta_corte: Option<Banqueta>,
+    pub banqueta_relleno: Option<Banqueta>,
     /// Norte y este.
     pub vertices: Vec<[f64; 2]>,
     pub volumen: Movimiento,
+}
+
+/// Escalón de `ancho` metros por cada `cada` metros de altura.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Banqueta {
+    pub cada: f64,
+    pub ancho: f64,
+}
+
+impl From<anahi_geom::Banqueta> for Banqueta {
+    fn from(b: anahi_geom::Banqueta) -> Self {
+        Self {
+            cada: b.cada,
+            ancho: b.ancho,
+        }
+    }
 }
 
 /// Volúmenes en m³.
@@ -208,6 +228,9 @@ impl Proyecto {
                     area: o.forma.area(),
                     talud_corte: o.forma.talud_corte,
                     talud_relleno: o.forma.talud_relleno,
+                    franjas: o.forma.perfil()[1..].to_vec(),
+                    banqueta_corte: o.forma.banqueta_corte.map(Banqueta::from),
+                    banqueta_relleno: o.forma.banqueta_relleno.map(Banqueta::from),
                     vertices: o
                         .forma
                         .vertices
@@ -311,6 +334,12 @@ impl Proyecto {
                 .collect(),
             pie_corte: pie(true),
             pie_relleno: pie(false),
+            banquetas: (self.explanacion.bordes.iter())
+                .filter_map(|l| {
+                    let [a, b] = l.map(|[x, y]| Some(en(x, y, self.cotas(x, y)?.1)));
+                    Some(vec![a?, b?])
+                })
+                .collect(),
             breaklines: (crate::quiebres(&self.lineas, &self.trazos).iter())
                 .map(|l| l.iter().map(punto).collect::<Vec<_>>())
                 .filter(|l| l.len() > 1)

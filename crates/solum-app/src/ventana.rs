@@ -31,6 +31,7 @@ use crate::seccion;
 use crate::tematico::{self, Color};
 use crate::trazo::{Que, Trazo};
 use crate::vista3d::{self, Malla, Orbita};
+use anahi_geom::{Banqueta, Franja, Plataforma};
 use anahi_proyecto::sistema;
 use anahi_proyecto::{EQUIDISTANCIAS, Estado, Obra, Proyecto, lado_propuesto, rectangulo, vertices_de};
 
@@ -1987,6 +1988,96 @@ fn comparacion(ui: &mut Ui, t: &Tema, p: &Proyecto) -> Option<Pedido> {
     pedido
 }
 
+/// Prende o apaga las banquetas de un talud y sus medidas.
+fn banqueta(ui: &mut Ui, t: &Tema, nombre: &str, b: &mut Option<Banqueta>) -> bool {
+    let mut hay = b.is_some();
+    let mut cambio = ui.checkbox(&mut hay, nombre).changed();
+    if cambio {
+        *b = hay.then_some(Banqueta { cada: 5.0, ancho: 2.0 });
+    }
+    if let Some(b) = b {
+        cambio |= campo(ui, t, "Cada", &mut b.cada, " m de alto", 0.5..=100.0, 0.1);
+        cambio |= campo(ui, t, "Ancho", &mut b.ancho, " m", 0.1..=100.0, 0.05);
+    }
+    cambio
+}
+
+/// Lista de franjas que rodean la plataforma, de adentro hacia afuera.
+fn franjas(ui: &mut Ui, t: &Tema, f: &mut Plataforma) -> bool {
+    let mut cambio = false;
+    let mut quitar = None;
+    let perfil = f.perfil();
+    let cota = perfil.last().map_or(f.cota, |n| n[1]);
+    for (i, franja) in f.franjas.iter_mut().enumerate() {
+        let tipos = [
+            ("Hasta una cota", Franja::HastaCota { cota, talud: 1.5 }),
+            ("Desnivel", Franja::Desnivel { sube: 1.0, talud: 1.5 }),
+            (
+                "Ancho fijo",
+                Franja::Ancho {
+                    ancho: 2.0,
+                    pendiente: 0.0,
+                },
+            ),
+        ];
+        let igual = |a: &Franja, b: &Franja| std::mem::discriminant(a) == std::mem::discriminant(b);
+        ui.horizontal(|ui| {
+            let nombre = tipos.iter().find(|(_, q)| igual(q, franja)).map_or("", |(n, _)| n);
+            egui::ComboBox::from_id_salt(("franja", i))
+                .width(130.0)
+                .selected_text(nombre)
+                .show_ui(ui, |ui| {
+                    for (n, q) in tipos {
+                        if ui.selectable_label(igual(&q, franja), n).clicked() && !igual(&q, franja) {
+                            (*franja, cambio) = (q, true);
+                        }
+                    }
+                });
+            if ui.button("Quitar").clicked() {
+                quitar = Some(i);
+            }
+        });
+        cambio |= match franja {
+            Franja::HastaCota { cota, talud } => {
+                campo(ui, t, "Cota", cota, " m", -1000.0..=9000.0, 0.05)
+                    | campo(ui, t, "Talud", talud, " : 1", 0.0..=100.0, 0.05)
+            }
+            Franja::Desnivel { sube, talud } => {
+                campo(ui, t, "Sube", sube, " m", -500.0..=500.0, 0.05)
+                    | campo(ui, t, "Talud", talud, " : 1", 0.0..=100.0, 0.05)
+            }
+            Franja::Ancho { ancho, pendiente } => {
+                let mut por_ciento = *pendiente * 100.0;
+                let otro = campo(ui, t, "Pendiente", &mut por_ciento, " %", -100.0..=100.0, 0.1);
+                if otro {
+                    *pendiente = por_ciento / 100.0;
+                }
+                campo(ui, t, "Ancho", ancho, " m", 0.0..=1000.0, 0.05) | otro
+            }
+        };
+        if let Franja::HastaCota { talud, .. } | Franja::Desnivel { talud, .. } = franja {
+            *talud = talud.max(0.01);
+        }
+        ui.add_space(4.0);
+    }
+    if let Some(i) = quitar {
+        f.franjas.remove(i);
+        cambio = true;
+    }
+    if ui
+        .button("Agregar una franja")
+        .on_hover_text("Una banquina, un talud hasta otra cota o el piso de otro nivel. Se construye siempre, haya corte o relleno.")
+        .clicked()
+    {
+        f.franjas.push(Franja::Ancho {
+            ancho: 2.0,
+            pendiente: 0.0,
+        });
+        cambio = true;
+    }
+    cambio
+}
+
 fn editar_plataforma(ui: &mut Ui, t: &Tema, p: &Proyecto, k: usize, rechazo: Option<&str>) -> Option<Pedido> {
     let mut lista = p.plataformas.clone();
     let o = &mut lista[k];
@@ -2037,6 +2128,10 @@ fn editar_plataforma(ui: &mut Ui, t: &Tema, p: &Proyecto, k: usize, rechazo: Opt
     grupo(ui, "Taludes (H:V)");
     cambio |= campo(ui, t, "Corte", &mut f.talud_corte, " : 1", 0.05..=10.0, 0.05);
     cambio |= campo(ui, t, "Relleno", &mut f.talud_relleno, " : 1", 0.05..=10.0, 0.05);
+    cambio |= banqueta(ui, t, "Banquetas en corte", &mut f.banqueta_corte);
+    cambio |= banqueta(ui, t, "Banquetas en relleno", &mut f.banqueta_relleno);
+    grupo(ui, "Alrededor, antes de los taludes");
+    cambio |= franjas(ui, t, f);
     grupo(ui, "Volumen");
     volumenes(ui, t, p, Some(k));
     ui.add_space(4.0);

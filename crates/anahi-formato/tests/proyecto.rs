@@ -81,6 +81,9 @@ fn documento() -> Documento {
             cota: 109.35,
             talud_corte: 1.0,
             talud_relleno: 1.5,
+            franjas: Vec::new(),
+            banqueta_corte: None,
+            banqueta_relleno: None,
         }],
         factores: Factores {
             esponjamiento: 1.25,

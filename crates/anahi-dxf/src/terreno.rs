@@ -38,7 +38,15 @@ pub fn proponer(capa: &str) -> Uso {
     let n = capa.to_uppercase();
     let tiene = |palabras: &[&str]| palabras.iter().any(|p| n.contains(p));
     // Primero lo que Solum exporta y no es terreno medido, y los textos de las curvas.
-    if [obra::PLATAFORMAS, obra::PIE_CORTE, obra::PIE_RELLENO, obra::CURVAS_COTA].contains(&n.as_str()) {
+    if [
+        obra::PLATAFORMAS,
+        obra::PIE_CORTE,
+        obra::PIE_RELLENO,
+        obra::BANQUETAS,
+        obra::CURVAS_COTA,
+    ]
+    .contains(&n.as_str())
+    {
         Uso::Ignorar
     } else if tiene(&["HUECO", "HOLE", "VOID"]) {
         Uso::Hueco

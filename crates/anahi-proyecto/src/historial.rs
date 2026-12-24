@@ -127,6 +127,10 @@ pub fn describir(a: &Estado, b: &Estado) -> String {
             format!("Llevar {} a cota {}", y.nombre, num(g.cota, 2))
         } else if f.vertices != g.vertices {
             format!("Mover o cambiar la forma de {}", y.nombre)
+        } else if f.franjas != g.franjas {
+            format!("Cambiar las franjas de {}", y.nombre)
+        } else if (f.banqueta_corte, f.banqueta_relleno) != (g.banqueta_corte, g.banqueta_relleno) {
+            format!("Cambiar las banquetas de {}", y.nombre)
         } else {
             format!(
                 "Taludes de {}: corte {}:1, relleno {}:1",
