@@ -187,6 +187,19 @@ pub fn dato(ui: &mut Ui, t: &Tema, nombre: &str, valor: &str) {
     });
 }
 
+/// Lo que hay para corregir, arriba de los campos.
+///
+/// Va siempre, aunque no haya nada: si apareciera recién con el primer aviso, egui les cambiaría la identidad
+/// a los campos de abajo y el que se está escribiendo perdería lo que falta.
+pub fn avisos<S: Into<String>>(ui: &mut Ui, t: &Tema, v: impl IntoIterator<Item = S>) {
+    ui.vertical(|ui| {
+        ui.set_max_width(250.0);
+        for a in v {
+            ui.label(eframe::egui::RichText::new(a).color(t.corte));
+        }
+    });
+}
+
 /// Nombre de un campo en su columna de ancho fijo.
 pub fn etiqueta(ui: &mut Ui, t: &Tema, nombre: &str) {
     let (r, _) = ui.allocate_exact_size(vec2(96.0, ui.spacing().interact_size.y), Sense::hover());

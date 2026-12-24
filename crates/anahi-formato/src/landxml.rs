@@ -417,6 +417,9 @@ fn escribir_eje(s: &mut String, e: &Eje) {
 }
 
 /// Escribe un LandXML 1.2 en metros. Los números van con todas sus cifras.
+///
+/// Las redes van con sus lugares en norte y este, y la cota de la tapa de cada cámara.
+#[allow(clippy::too_many_arguments)] // una por parte del archivo
 pub fn escribir<'a>(
     proyecto: &str,
     sistema: &str,
@@ -424,13 +427,14 @@ pub fn escribir<'a>(
     superficies: &[Superficie],
     ejes: &[Eje],
     parcelas: &[Parcela],
+    redes: (&[anahi_redes::Red], &[Vec<Option<f64>>]),
     fecha: [&str; 2],
 ) -> String {
     let mut s = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
          <LandXML xmlns=\"http://www.landxml.org/schema/LandXML-1.2\" version=\"1.2\" date=\"{}\" time=\"{}\">\n\
          <Units><Metric areaUnit=\"squareMeter\" linearUnit=\"meter\" volumeUnit=\"cubicMeter\" \
-         temperatureUnit=\"celsius\" pressureUnit=\"milliBars\"/></Units>\n",
+         temperatureUnit=\"celsius\" pressureUnit=\"milliBars\" diameterUnit=\"millimeter\"/></Units>\n",
         fecha[0], fecha[1]
     );
     // Escribir en un String no falla.
@@ -501,6 +505,9 @@ pub fn escribir<'a>(
     }
     if !parcelas.is_empty() {
         escribir_parcelas(&mut s, parcelas);
+    }
+    if !redes.0.is_empty() {
+        crate::landxml_redes::escribir(&mut s, redes.0, redes.1);
     }
     s.push_str("</LandXML>\n");
     s

@@ -22,7 +22,7 @@ const FORMATO: &str = "solum.proyecto";
 const MIMETYPE: &str = "application/x-solum-proyecto";
 const ESQUEMA: u32 = 1;
 /// Módulos que esta versión entiende y hasta qué versión de cada uno.
-const PROPIOS: [(&str, u32); 7] = [
+const PROPIOS: [(&str, u32); 8] = [
     ("proyecto", 1),
     ("fuentes", 5),
     ("terreno", 3),
@@ -30,6 +30,7 @@ const PROPIOS: [(&str, u32); 7] = [
     ("comparacion", 5),
     ("ejes", 1),
     ("lotes", 1),
+    ("redes", 1),
 ];
 /// Tope de lo que se descomprime: un archivo hostil de pocos KB puede declarar terabytes.
 const TOPE: u64 = 1 << 30;
@@ -633,6 +634,12 @@ pub struct Lote {
     pub vertices: Vec<usize>,
 }
 
+/// Redes de tuberías. Los lugares de las cámaras van en norte y este.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Redes {
+    pub redes: Vec<anahi_redes::Red>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Documento {
     /// Sistema de coordenadas, como lo eligió la persona.
@@ -648,6 +655,7 @@ pub struct Documento {
     pub factores: Factores,
     pub ejes: Vec<Eje>,
     pub lotes: Lotes,
+    pub redes: Redes,
     pub comparado: Option<Comparado>,
     pub ajeno: Ajeno,
 }
@@ -883,8 +891,8 @@ pub fn escribir(d: &Documento) -> Result<Vec<u8>, String> {
         serde_json::to_value(Modulo {
             version,
             miembros: miembros.iter().map(|m| (*m).to_owned()).collect(),
-            // Sin la comparación, los ejes o los lotes, el proyecto se entiende igual.
-            requerido: !["comparacion.json", "ejes.json", "lotes.json"]
+            // Sin la comparación, los ejes, los lotes o las redes, el proyecto se entiende igual.
+            requerido: !["comparacion.json", "ejes.json", "lotes.json", "redes.json"]
                 .iter()
                 .any(|m| miembros.contains(m)),
         })
@@ -938,6 +946,9 @@ pub fn escribir(d: &Documento) -> Result<Vec<u8>, String> {
     if !d.lotes.lotes.is_empty() {
         modulos.insert("lotes".to_owned(), modulo(1, &["lotes.json"])?);
     }
+    if !d.redes.redes.is_empty() {
+        modulos.insert("redes".to_owned(), modulo(1, &["redes.json"])?);
+    }
     let manifiesto = Manifiesto {
         formato: FORMATO.to_owned(),
         schema_version: ESQUEMA,
@@ -970,6 +981,9 @@ pub fn escribir(d: &Documento) -> Result<Vec<u8>, String> {
     }
     if !d.lotes.lotes.is_empty() {
         miembros.push(("lotes.json".to_owned(), json(serde_json::to_vec_pretty(&d.lotes))?));
+    }
+    if !d.redes.redes.is_empty() {
+        miembros.push(("redes.json".to_owned(), json(serde_json::to_vec_pretty(&d.redes))?));
     }
     if let Some((datos, suyos)) = comparado {
         miembros.push(("comparacion.json".to_owned(), datos));
@@ -1072,7 +1086,7 @@ pub fn leer(datos: &[u8]) -> Result<Documento, String> {
     }
     let mut ajeno = Ajeno::default();
     let mut version_explanacion = 1;
-    let (mut hay_comparado, mut hay_ejes, mut hay_lotes) = (false, false, false);
+    let (mut hay_comparado, mut hay_ejes, mut hay_lotes, mut hay_redes) = (false, false, false, false);
     for (nombre, v) in manifiesto.modulos {
         let modulo: Modulo =
             serde_json::from_value(v.clone()).map_err(|e| format!("El módulo «{nombre}» está dañado: {e}"))?;
@@ -1080,6 +1094,7 @@ pub fn leer(datos: &[u8]) -> Result<Documento, String> {
             hay_comparado |= nombre == "comparacion";
             hay_ejes |= nombre == "ejes";
             hay_lotes |= nombre == "lotes";
+            hay_redes |= nombre == "redes";
             if nombre == "explanacion" {
                 version_explanacion = modulo.version;
             }
@@ -1217,6 +1232,11 @@ pub fn leer(datos: &[u8]) -> Result<Documento, String> {
     } else {
         Lotes::default()
     };
+    let redes: Redes = if hay_redes {
+        sacar_json(&mut m, "redes.json")?
+    } else {
+        Redes::default()
+    };
     ajeno.miembros = m.into_iter().collect();
     Ok(Documento {
         sistema: proyecto.sistema,
@@ -1230,6 +1250,7 @@ pub fn leer(datos: &[u8]) -> Result<Documento, String> {
         factores: explanacion.factores,
         ejes,
         lotes,
+        redes,
         comparado,
         ajeno,
     })

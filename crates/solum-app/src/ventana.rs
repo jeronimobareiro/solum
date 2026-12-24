@@ -22,14 +22,18 @@ use crate::archivo::{Accion, Archivo, Salidas};
 use crate::calculos::Calculos;
 use crate::camino;
 use crate::codigos::{Biblioteca, Propuesta};
-use crate::controles::{dato, etapa, etiqueta, fila, grupo, grupo_sobre, icono, pestana, separador, titulo_grupo};
+use crate::controles::{
+    avisos, dato, etapa, etiqueta, fila, grupo, grupo_sobre, icono, pestana, separador, titulo_grupo,
+};
 use crate::estilo::{self, Tema, con_signo, corto, media, num, semi};
 use crate::iconos;
 use crate::importar::{self, Importar, Salida};
 use crate::lotes;
 use crate::masas;
 use crate::perfil;
+use crate::perfil_red;
 use crate::planta::{self, Camara, Clic, Encima, Mostrar};
+use crate::redes::{self, Elegido};
 use crate::retoques::Retoques;
 use crate::seccion;
 use crate::secciones;
@@ -41,14 +45,23 @@ use anahi_proyecto::lotes::Lotes;
 use anahi_proyecto::sistema;
 use anahi_proyecto::{EQUIDISTANCIAS, Estado, Obra, Proyecto, lado_propuesto, rectangulo, vertices_de};
 
-const ETAPAS: [&str; 6] = ["Terreno", "Explanación", "Caminos", "Lotes", "Volúmenes", "Memoria"];
+const ETAPAS: [&str; 7] = [
+    "Terreno",
+    "Explanación",
+    "Caminos",
+    "Lotes",
+    "Redes",
+    "Volúmenes",
+    "Memoria",
+];
 const CAMINOS: usize = 2;
 const LOTEAR: usize = 3;
-const VOLUMENES: usize = 4;
+const REDES: usize = 4;
+const VOLUMENES: usize = 5;
 const TRAER_EJES: &str =
     "Los ejes y las rasantes que exporta otro programa. Tienen que estar en el mismo sistema de coordenadas.";
-/// Las tres de los caminos, solo con un eje; la última, solo con lotes.
-const TABLAS: [&str; 7] = [
+/// Las tres de los caminos, solo con un eje; las que siguen, solo con lotes y con redes.
+const TABLAS: [&str; 9] = [
     "Puntos",
     "Sección A–A′",
     "Volúmenes",
@@ -56,13 +69,17 @@ const TABLAS: [&str; 7] = [
     "Secciones",
     "Masas",
     "Lotes",
+    "Tubos",
+    "Perfil de la red",
 ];
 const PERFIL: usize = 3;
 const SECCIONES: usize = 4;
 const MASAS: usize = 5;
 const LOTES: usize = 6;
+const TUBOS: usize = 7;
+const PERFIL_RED: usize = 8;
 /// Tabla con que abre cada etapa.
-const DE_ENTRADA: [usize; 6] = [0, 1, PERFIL, LOTES, 2, 2];
+const DE_ENTRADA: [usize; 7] = [0, 1, PERFIL, LOTES, PERFIL_RED, 2, 2];
 
 /// Lo elegido en el árbol o en la planta; decide qué muestra Propiedades.
 #[derive(Clone, Copy, PartialEq)]
@@ -77,6 +94,8 @@ enum Eleccion {
     Plataforma(usize),
     Eje(usize),
     Lote(usize),
+    /// Una red; qué parte, lo dice su panel.
+    Red(usize),
     Diferencias,
     Comparacion,
     Memoria,
@@ -99,8 +118,9 @@ fn capas(etapa: usize, con_ejes: bool) -> Mostrar {
         plataforma: etapa > 0,
         ejes: etapa != 0 || con_ejes,
         lotes: true,
+        redes: true,
         secciones: etapa == CAMINOS,
-        mapa: etapa > LOTEAR,
+        mapa: etapa >= VOLUMENES,
         comparacion: false,
     }
 }
@@ -111,13 +131,16 @@ fn eleccion(etapa: usize) -> Eleccion {
         Eleccion::Plataforma(0),
         Eleccion::Eje(0),
         Eleccion::Lote(0),
+        Eleccion::Red(0),
         Eleccion::Diferencias,
         Eleccion::Memoria,
-    ][etapa.min(5)]
+    ][etapa.min(6)]
 }
 
 /// De qué se dibujó la malla: versión del terreno, de los ejes, y si van el diseño y los caminos.
 type ClaveDeMalla = (u64, u64, bool, bool);
+/// De qué salió el perfil de una red: versiones del terreno y de los ejes, las redes, y cuál red y tubo.
+type ClaveDePerfil = (u64, u64, Arc<Vec<anahi_redes::Red>>, [usize; 2]);
 
 pub struct Ventana {
     p: Proyecto,
@@ -167,6 +190,8 @@ pub struct Ventana {
     leyenda: Option<((u64, Color), Arc<Leyenda>)>,
     calculos: Calculos,
     lotes: lotes::Panel,
+    redes: redes::Panel,
+    perfil_de_red: Option<(ClaveDePerfil, anahi_proyecto::redes::Perfil)>,
     /// Lo que dibuja el panel de cálculos.
     trazos: Vec<Vec<[f64; 2]>>,
 }
@@ -192,7 +217,7 @@ impl Ventana {
             aviso: None,
             oscuro: o.oscuro,
             etapa: o.etapa,
-            tabla: DE_ENTRADA[o.etapa.min(5)],
+            tabla: DE_ENTRADA[o.etapa.min(6)],
             eje: 0,
             seccion_de_eje: None,
             vista_perfil: None,
@@ -226,6 +251,8 @@ impl Ventana {
             leyenda: None,
             calculos: Calculos::nuevo(),
             lotes: lotes::Panel::default(),
+            redes: redes::Panel::default(),
+            perfil_de_red: None,
             trazos: Vec::new(),
             medicion: o.medir.map(|n| Medicion {
                 cuadros: n,
@@ -342,6 +369,7 @@ impl Ventana {
     fn mostrar_proyecto(&mut self, p: Proyecto) {
         // Lo que se estaba escribiendo era de la otra obra.
         self.lotes = lotes::Panel::default();
+        self.redes = redes::Panel::default();
         self.p = p;
         self.limpiar_filtro();
         (self.eje, self.seccion_de_eje, self.vista_perfil) = (0, None, None);
@@ -469,6 +497,7 @@ impl Ventana {
         if matches!(self.eleccion, Eleccion::Lote(k) if k >= self.p.lotes.nombres.len()) {
             self.eleccion = Eleccion::Lote(0);
         }
+        self.corregir_red();
         true
     }
 
@@ -502,6 +531,75 @@ impl Ventana {
             }
             self.eleccion = Eleccion::Lote(elegido);
         }
+    }
+
+    /// La red elegida, su cámara o su tubo pueden dejar de existir.
+    fn corregir_red(&mut self) {
+        let Eleccion::Red(k) = self.eleccion else { return };
+        let k = k.min(self.p.redes.len().saturating_sub(1));
+        self.eleccion = Eleccion::Red(k);
+        let hay = |v: fn(&anahi_redes::Red) -> usize| self.p.redes.get(k).map_or(0, v);
+        self.redes.elegido = match self.redes.elegido {
+            Elegido::Camara(c) if c >= hay(|r| r.camaras.len()) => Elegido::Nada,
+            Elegido::Tubo(i) if i >= hay(|r| r.tubos.len()) => Elegido::Nada,
+            e => e,
+        };
+    }
+
+    /// Lo mismo que [`Self::cambiar_plataformas`], con las redes. Una red sin tubos se va.
+    fn cambiar_redes(&mut self, mut v: Vec<anahi_redes::Red>, elegido: Elegido) {
+        v.retain(|r| !r.tubos.is_empty());
+        self.rechazo = self.p.poner_redes(v).err();
+        if self.rechazo.is_none() {
+            self.redes.elegido = elegido;
+        }
+        self.corregir_red();
+    }
+
+    fn elegir_red(&mut self, k: usize, e: Elegido) {
+        self.eleccion = Eleccion::Red(k);
+        (self.redes.elegido, self.rechazo) = (e, None);
+        if !matches!(self.tabla, TUBOS | PERFIL_RED) {
+            self.tabla = PERFIL_RED;
+        }
+    }
+
+    /// Suma lo dibujado a la red elegida, o a una nueva.
+    fn trazar_red(&mut self, z: Trazo) {
+        let mut v = Vec::clone(&self.p.redes);
+        let k = match (self.eleccion, self.redes.nueva) {
+            (Eleccion::Red(k), None) if k < v.len() => k,
+            (_, clase) => {
+                v.push(self.p.red_nueva(clase.unwrap_or_default()));
+                v.len() - 1
+            }
+        };
+        let lugares: Vec<_> = z.marcas.iter().map(|(q, _)| *q).collect();
+        match self.p.trazar_red(&mut v[k], &lugares, self.redes.medida) {
+            Ok(tubos) => {
+                self.redes.nueva = None;
+                self.elegir_red(k, Elegido::Nada);
+                let primero = tubos.first().map_or(Elegido::Nada, |i| Elegido::Tubo(*i));
+                self.cambiar_redes(v, primero);
+                // Los ramales son varios: la herramienta queda lista para el próximo.
+                self.trazo = Some(Trazo::nuevo(Que::Red));
+            }
+            Err(e) => {
+                self.aviso = Some(("No se pudo trazar la red", e));
+                self.trazo = Some(z);
+            }
+        }
+    }
+
+    /// Con Supr, el tubo o la cámara elegida.
+    fn borrar_de_red(&mut self, k: usize) {
+        let mut v = Vec::clone(&self.p.redes);
+        match self.redes.elegido {
+            Elegido::Camara(c) => v[k].borrar_camara(c),
+            Elegido::Tubo(i) => v[k].borrar_tubo(i),
+            Elegido::Nada => return,
+        }
+        self.cambiar_redes(v, Elegido::Nada);
     }
 
     fn borrar_lote(&mut self, k: usize) {
@@ -552,6 +650,7 @@ impl Ventana {
             Que::Plataforma => self.ver.plataforma = true,
             Que::Eje => self.ver.ejes = true,
             Que::Lote | Que::Division => self.ver.lotes = true,
+            Que::Red => self.ver.redes = true,
             Que::Lado => self.ver.triangulos = true,
             Que::Punto | Que::Comienzo => self.ver.puntos = true,
             Que::Zona | Que::Suavizar | Que::Gota | Que::Cuenca => {}
@@ -592,6 +691,10 @@ impl Ventana {
                         self.trazo = Some(z);
                     }
                 }
+                return;
+            }
+            Que::Red => {
+                self.trazar_red(z);
                 return;
             }
             Que::Lote => {
@@ -810,7 +913,7 @@ impl Ventana {
 
     fn ir_a(&mut self, etapa: usize) {
         self.etapa = etapa;
-        self.tabla = DE_ENTRADA[etapa.min(5)];
+        self.tabla = DE_ENTRADA[etapa.min(6)];
         self.eleccion = eleccion(etapa);
         if etapa == CAMINOS {
             self.eleccion = Eleccion::Eje(self.eje);
@@ -876,7 +979,7 @@ impl eframe::App for Ventana {
         }
         if matches!(
             self.eleccion,
-            Eleccion::Linea(_) | Eleccion::Plataforma(_) | Eleccion::Eje(_) | Eleccion::Lote(_)
+            Eleccion::Linea(_) | Eleccion::Plataforma(_) | Eleccion::Eje(_) | Eleccion::Lote(_) | Eleccion::Red(_)
         ) && libre
             && self.aviso.is_none()
             && self.archivo.pendiente.is_none()
@@ -887,6 +990,7 @@ impl eframe::App for Ventana {
                 Eleccion::Plataforma(k) if k < self.p.plataformas.len() => self.borrar_plataforma(k),
                 Eleccion::Eje(k) if k < self.p.ejes.len() => self.borrar_eje(k),
                 Eleccion::Lote(k) if k < self.p.lotes.nombres.len() => self.borrar_lote(k),
+                Eleccion::Red(k) if k < self.p.redes.len() => self.borrar_de_red(k),
                 _ => {}
             }
         }
@@ -914,7 +1018,7 @@ impl eframe::App for Ventana {
                     .show(ui, |ui| self.arbol(ui));
             });
         // El perfil pide más alto que una tabla, y cada uno recuerda el suyo.
-        let (nombre, alto) = if (PERFIL..LOTES).contains(&self.tabla) {
+        let (nombre, alto) = if (PERFIL..LOTES).contains(&self.tabla) || self.tabla == PERFIL_RED {
             ("perfil", 330.0)
         } else {
             ("tablas", 210.0)
@@ -1009,7 +1113,7 @@ impl Ventana {
             });
         });
         // Etapas centradas en la ventana, no en el espacio que sobra.
-        let ancho = 452.0;
+        let ancho = 512.0;
         let centro = Rect::from_center_size(pos2(r.center().x, r.center().y), vec2(ancho, 34.0));
         ui.scope_builder(
             egui::UiBuilder::new()
@@ -1077,6 +1181,7 @@ impl Ventana {
         let (mut tabla, mut elegir) = (None, false);
         let (mut agregar, mut comparar, mut trazar, mut traer) = (false, false, false, false);
         let mut delinear = false;
+        let (mut entubar, mut traer_redes, mut elegida) = (false, false, None);
         let tenia_mapa = v.mapa;
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             Frame::new().inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
@@ -1199,6 +1304,22 @@ impl Ventana {
                 delinear = fila(ui, t, "lotes", "Lotes", &cuantos, elegidos, capa).clicked();
             }
             ui.add_space(6.0);
+            titulo_grupo(ui, t, "Redes");
+            for (k, r) in p.redes.iter().enumerate() {
+                let largo: f64 = (0..r.tubos.len()).map(|i| r.largo(i)).sum();
+                let capa = (k == 0).then_some((&mut v.redes, planta));
+                let largo = format!("{} m", num(largo, 0));
+                if fila(ui, t, "redes", &r.nombre, &largo, *e == Eleccion::Red(k), capa).clicked() {
+                    elegida = Some(k);
+                }
+            }
+            entubar = fila(ui, t, "redes", "Trazar una red", "", false, None)
+                .on_hover_text("Cloacal o pluvial, por gravedad")
+                .clicked();
+            traer_redes = fila(ui, t, "abrir", "Traer de un LandXML…", "", false, None)
+                .on_hover_text(redes::TRAER)
+                .clicked();
+            ui.add_space(6.0);
             titulo_grupo(ui, t, "Otro levantamiento");
             if let Some(c) = &p.comparado {
                 let elegida = *e == Eleccion::Comparacion;
@@ -1240,6 +1361,17 @@ impl Ventana {
         if traer {
             self.traer_ejes();
         }
+        if let Some(k) = elegida {
+            self.elegir_red(k, Elegido::Nada);
+        }
+        if entubar {
+            self.ir_a(REDES);
+            self.redes.nueva = Some(self.redes.nueva.unwrap_or_default());
+            self.empezar(Que::Red);
+        }
+        if traer_redes {
+            self.traer_redes();
+        }
         if agregar {
             self.agregar_plataforma();
         }
@@ -1265,6 +1397,26 @@ impl Ventana {
                 }
             }
             Err(e) => self.aviso = Some(("No se pudieron traer los ejes", e)),
+        }
+    }
+
+    fn traer_redes(&mut self) {
+        let Some(ruta) = archivo::elegir_redes() else { return };
+        let traidas = std::fs::read(&ruta)
+            .map_err(|e| format!("No pude leer {}: {e}", ruta.display()))
+            .and_then(|d| self.p.traer_redes(&anahi_formato::decodificar(&d)));
+        match traidas {
+            Ok((v, avisos)) => {
+                let primera = self.p.redes.len();
+                self.ir_a(REDES);
+                self.cambiar_redes(v, Elegido::Nada);
+                self.eleccion = Eleccion::Red(primera);
+                self.corregir_red();
+                if !avisos.is_empty() {
+                    self.aviso = Some(("Redes traídas, con algo para revisar", avisos.join("\n")));
+                }
+            }
+            Err(e) => self.aviso = Some(("No se pudieron traer las redes", e)),
         }
     }
 
@@ -1341,6 +1493,7 @@ impl Ventana {
             },
             Eleccion::Eje(k) => (self.p.ejes.get(k)).map_or_else(|| "Caminos".to_owned(), |e| e.nombre.clone()),
             Eleccion::Lote(k) => (self.p.lotes.nombres.get(k)).map_or_else(|| "Lotes".to_owned(), Clone::clone),
+            Eleccion::Red(k) => (self.p.redes.get(k)).map_or_else(|| "Redes".to_owned(), |r| r.nombre.clone()),
             Eleccion::Diferencias => "Corte y relleno".to_owned(),
             Eleccion::Comparacion => "Movido entre levantamientos".to_owned(),
             Eleccion::Memoria => "Memoria".to_owned(),
@@ -1562,6 +1715,15 @@ impl Ventana {
                             .map(Pedido::Lote);
                             self.trazos = self.lotes.titulo.as_ref().map_or_else(Vec::new, |q| q.vista(p));
                         }
+                        Eleccion::Red(k) => {
+                            let rechazo = rechazo.as_deref();
+                            pedido = if k < p.redes.len() {
+                                redes::editar(ui, t, p, k, &mut self.redes, rechazo)
+                            } else {
+                                redes::empezar(ui, t, &mut self.redes, rechazo)
+                            }
+                            .map(Pedido::Red);
+                        }
                         Eleccion::Comparacion => pedido = comparacion(ui, t, p),
                         Eleccion::Memoria => pedido = memoria(ui, t, p),
                         Eleccion::Codigos => {
@@ -1654,6 +1816,14 @@ impl Ventana {
             }
             Some(Pedido::Lote(lotes::Pedido::Traer)) => self.traer_parcelas(),
             Some(Pedido::Lote(lotes::Pedido::Dibujar(que))) => self.empezar(que),
+            Some(Pedido::Red(redes::Pedido::Poner(v, e))) => self.cambiar_redes(v, e),
+            Some(Pedido::Red(redes::Pedido::Rechazo(e))) => self.rechazo = Some(e),
+            Some(Pedido::Red(redes::Pedido::Traer)) => self.traer_redes(),
+            Some(Pedido::Red(redes::Pedido::Elegir(e))) => self.redes.elegido = e,
+            Some(Pedido::Red(redes::Pedido::Trazar(nueva))) => {
+                self.redes.nueva = nueva;
+                self.empezar(Que::Red);
+            }
             Some(Pedido::BorrarPlataforma(k)) => self.borrar_plataforma(k),
             Some(Pedido::Terminar) => {
                 let ctx = ui.ctx().clone();
@@ -1699,12 +1869,14 @@ impl Ventana {
                     ui.spacing_mut().item_spacing.x = 20.0;
                     let con_eje = self.etapa == CAMINOS || !self.p.ejes.is_empty();
                     let con_lotes = !self.p.lotes.vacio();
-                    if self.tabla == LOTES && !con_lotes {
+                    let con_redes = self.etapa == REDES || !self.p.redes.is_empty();
+                    if (self.tabla == LOTES && !con_lotes) || (self.tabla > LOTES && !con_redes) {
                         self.tabla = 0;
                     }
                     for (i, n) in TABLAS.iter().enumerate() {
                         let va = match i {
                             LOTES => con_lotes,
+                            TUBOS.. => con_redes,
                             PERFIL.. => con_eje,
                             _ => true,
                         };
@@ -1727,6 +1899,9 @@ impl Ventana {
                                 self.p.ejes.get(self.eje).map_or_else(String::new, |e| e.nombre.clone())
                             }
                             LOTES => format!("{} m² en total", num(self.p.lotes.red.total(), 2)),
+                            TUBOS | PERFIL_RED => {
+                                (self.p.redes.get(self.red())).map_or_else(String::new, |r| r.nombre.clone())
+                            }
                             _ if self.p.plataformas.is_empty() => String::new(),
                             _ => "Volumen exacto entre superficies".to_owned(),
                         };
@@ -1743,6 +1918,8 @@ impl Ventana {
             SECCIONES => self.secciones_de_eje(ui),
             MASAS => self.masas_de_eje(ui),
             LOTES => self.tabla_lotes(ui),
+            TUBOS => self.tabla_tubos(ui),
+            PERFIL_RED => self.perfil_de_red(ui),
             0 => self.tabla_puntos(ui),
             1 => {
                 let [a, b] = self.seccion;
@@ -1754,11 +1931,12 @@ impl Ventana {
                     (v.plataforma || v.mapa, ["Terreno natural", "Superficie final"])
                 };
                 let m = self.p.seccion(self.seccion, v.comparacion);
+                let tubos = self.p.tubos_cortados(self.seccion);
                 let puntas = seccion::Puntas {
                     nombres: ["A", "A′"],
                     desde: 0.0,
                 };
-                self.marca = seccion::mostrar(ui, t, &m, largo, diseno, nombres, &puntas);
+                self.marca = seccion::mostrar(ui, t, &m, largo, diseno, nombres, &puntas, (&self.p, &tubos));
             }
             _ => self.tabla_volumenes(ui),
         }
@@ -1940,6 +2118,106 @@ impl Ventana {
         }
     }
 
+    /// La red de las tablas: la elegida, o la primera.
+    fn red(&self) -> usize {
+        match self.eleccion {
+            Eleccion::Red(k) => k,
+            _ => 0,
+        }
+    }
+
+    fn sin_red(ui: &mut Ui, t: &Tema) {
+        ui.add_space(10.0);
+        ui.label(RichText::new("   Trazá una red en la planta para ver sus tubos y su perfil.").color(t.texto_2));
+        // Sin esto el panel se achica hasta el texto.
+        ui.allocate_space(ui.available_size());
+    }
+
+    fn tabla_tubos(&mut self, ui: &mut Ui) {
+        let (t, k, p) = (self.t(), self.red(), &self.p);
+        let Some(r) = p.redes.get(k) else {
+            return Self::sin_red(ui, t);
+        };
+        let elegido = match (self.eleccion, self.redes.elegido) {
+            (Eleccion::Red(_), Elegido::Tubo(i)) => Some(i),
+            _ => None,
+        };
+        let columnas = [
+            "Tubo",
+            "Medida",
+            "Largo (m)",
+            "Pendiente (%)",
+            "Sale (m)",
+            "Llega (m)",
+            "Tapada (m)",
+            "Llenado (%)",
+            "Agua (m/s)",
+        ];
+        let clic = tabla(ui, t, &columnas, r.tubos.len(), elegido, None, |i| {
+            let (u, q) = (&r.tubos[i], &p.control_de_redes.revisiones[k].tramos[i]);
+            let flujo = |f: fn(&anahi_redes::Flujo) -> String| q.flujo.as_ref().map_or_else(String::new, f);
+            vec![
+                redes::nombre_de_tubo(r, i),
+                u.medida.nombre(),
+                num(q.largo, 2),
+                num(q.pendiente * 100.0, 2),
+                num(u.cotas[0], 2),
+                num(u.cotas[1], 2),
+                (q.tapadas).map_or_else(String::new, |[a, b]| format!("{} a {}", num(a, 2), num(b, 2))),
+                flujo(|f| num(f.llenado * 100.0, 0)),
+                flujo(|f| num(f.velocidad, 2)),
+                redes::mayuscula(&redes::faltas(p, k, i).join("; ")),
+            ]
+        });
+        if let Some(i) = clic {
+            self.elegir_red(k, Elegido::Tubo(i));
+        }
+    }
+
+    fn perfil_de_red(&mut self, ui: &mut Ui) {
+        let (t, k) = (self.t(), self.red());
+        let Some(r) = self.p.redes.get(k).filter(|r| !r.tubos.is_empty()) else {
+            return Self::sin_red(ui, t);
+        };
+        // Sin nada elegido, el recorrido más largo.
+        let tubo = match self.redes.elegido {
+            Elegido::Tubo(i) => Some(i),
+            Elegido::Camara(c) => r.salen(c).next().or_else(|| r.llegan(c).next()),
+            Elegido::Nada => None,
+        };
+        let elegido = tubo.filter(|i| *i < r.tubos.len());
+        let clave = (
+            self.p.version,
+            self.p.version_ejes,
+            self.p.redes.clone(),
+            [k, elegido.map_or(0, |i| i + 1)],
+        );
+        let vigente =
+            |(c, _): &(ClaveDePerfil, _)| (c.0, c.1, c.3) == (clave.0, clave.1, clave.3) && Arc::ptr_eq(&c.2, &clave.2);
+        if !self.perfil_de_red.as_ref().is_some_and(vigente) {
+            let perfil = self.p.perfil_de_red(k, elegido.unwrap_or_else(|| r.principal()));
+            self.perfil_de_red = Some((clave, perfil));
+        }
+        let Some((_, perfil)) = &self.perfil_de_red else { return };
+        if let Some(e) = perfil_red::mostrar(ui, t, &self.p, k, perfil, self.redes.elegido) {
+            self.elegir_red(k, e);
+        }
+    }
+
+    /// Mueve o saca una cámara desde la planta.
+    fn editar_red(&mut self, k: usize, ev: &planta::Eventos) {
+        let mut v = Vec::clone(&self.p.redes);
+        let Some(r) = v.get_mut(k) else { return };
+        if let Some((a, (lugar, _))) = ev.vertice {
+            let Some(c) = r.camaras.get_mut(a.vertice) else { return };
+            c.lugar = lugar;
+            self.cambiar_redes(v, Elegido::Camara(a.vertice));
+        } else if let Some(c) = ev.borrar {
+            r.borrar_camara(c);
+            self.cambiar_redes(v, Elegido::Nada);
+        }
+    }
+
     fn elegir_lote(&mut self, k: usize) {
         if self.eleccion != Eleccion::Lote(k) {
             self.eleccion = Eleccion::Lote(k);
@@ -2014,6 +2292,12 @@ impl Ventana {
                     }
                     _ => None,
                 },
+                red: match self.eleccion {
+                    Eleccion::Red(k) if self.trazo.is_none() && k < self.p.redes.len() && visibles.redes => {
+                        Some((k, self.redes.elegido))
+                    }
+                    _ => None,
+                },
                 en_eje: (
                     self.eje,
                     self.marca_eje,
@@ -2049,6 +2333,8 @@ impl Ventana {
                 self.editar_eje(k, &ev);
             } else if let Eleccion::Lote(k) = self.eleccion {
                 self.editar_lote(k, &ev);
+            } else if let Eleccion::Red(k) = self.eleccion {
+                self.editar_red(k, &ev);
             }
             if ev.seccion_lista {
                 self.trazando = false;
@@ -2068,6 +2354,9 @@ impl Ventana {
                 Some(Clic::Lado(i)) => self.lotes.lado = Some(i),
                 Some(Clic::Linea(i)) => self.eleccion = Eleccion::Linea(i),
                 Some(Clic::Eje(k)) => self.eleccion = Eleccion::Eje(k),
+                Some(Clic::Red(k, e)) => self.elegir_red(k, e),
+                // Lo mismo con una red: tocar al lado la muestra entera.
+                Some(_) if self.etapa == REDES => self.redes.elegido = Elegido::Nada,
                 // Trabajando con un camino, tocar al lado no lo suelta.
                 Some(_) if self.etapa == CAMINOS && !self.p.ejes.is_empty() => {}
                 Some(Clic::Lote(k)) if self.etapa == LOTEAR || matches!(self.eleccion, Eleccion::Lote(_)) => {
@@ -2157,7 +2446,7 @@ impl Ventana {
         let con_final = !self.p.plataformas.is_empty();
         let n = trazado.secciones.len();
         let k = self.seccion_de_eje.unwrap_or(0).min(n - 1);
-        let elegida = secciones::mostrar(ui, t, trazado, e.secciones, con_final, k);
+        let elegida = secciones::mostrar(ui, t, &self.p, trazado, e.secciones, con_final, k);
         self.seccion_de_eje = Some(elegida.unwrap_or(k));
     }
 
@@ -2295,6 +2584,13 @@ impl Ventana {
                             }
                         }
                     }
+                    if self.etapa == REDES {
+                        let activo = self.trazo.as_ref().is_some_and(|z| z.que == Que::Red);
+                        if icono(ui, t, "redes", "Trazar tubos", activo, 28.0).clicked() {
+                            self.redes.nueva = None;
+                            self.empezar(Que::Red);
+                        }
+                    }
                     if self.etapa == 0 {
                         for (clave, nombre, clase) in [
                             ("breakline", "Dibujar una breakline", Clase::Breakline),
@@ -2324,7 +2620,7 @@ impl Ventana {
             let g = ui.painter();
             let gal = g.layout_no_wrap(texto, media(12.0), t.texto);
             let c = Rect::from_min_size(
-                r.min + vec2([262.0, 202.0, 202.0, 232.0, 170.0][self.etapa.min(4)], 17.0),
+                r.min + vec2([262.0, 202.0, 202.0, 232.0, 202.0, 170.0][self.etapa.min(5)], 17.0),
                 gal.size() + vec2(20.0, 12.0),
             );
             g.rect(c, 6.0, t.panel, Stroke::new(1.0, t.acento), egui::StrokeKind::Inside);
@@ -2418,7 +2714,7 @@ pub fn numero(v: &mut f64, paso: f64) -> DragValue<'_> {
         .custom_parser(|s| texto::numero(s.trim(), true).or_else(|| s.trim().parse().ok()))
 }
 
-fn campo(
+pub fn campo(
     ui: &mut Ui,
     t: &Tema,
     nombre: &str,
@@ -2704,9 +3000,7 @@ fn editar_plataforma(ui: &mut Ui, t: &Tema, p: &Proyecto, k: usize, rechazo: Opt
         ui.add_space(4.0);
         ui.label(RichText::new(s).font(media(12.0)).color(t.texto_3));
     };
-    if let Some(r) = rechazo {
-        ui.label(RichText::new(r).color(t.corte));
-    }
+    avisos(ui, t, rechazo);
     let mut cambio = ui
         .horizontal(|ui| {
             etiqueta(ui, t, "Nombre");
@@ -2803,6 +3097,7 @@ fn editar_plataforma(ui: &mut Ui, t: &Tema, p: &Proyecto, k: usize, rechazo: Opt
 }
 
 /// Tabla de filas iguales. Devuelve la fila tocada.
+/// Una tabla. Si una fila trae un valor de más, va al final como nota de lo que hay para corregir.
 pub fn tabla(
     ui: &mut Ui,
     t: &Tema,
@@ -2825,7 +3120,13 @@ pub fn tabla(
     // Ancho de lectura: columnas estiradas a toda la pantalla separan cada dato de su nombre.
     // Si no entran, se angostan antes de quedar afuera.
     let aire = 8.0;
-    let cada = (ancho - 130.0) / columnas.len().saturating_sub(1).max(1) as f32 - aire;
+    // La nota se lee entera o casi.
+    let nota = if filas > 0 && celda(0).len() > columnas.len() {
+        280.0
+    } else {
+        0.0
+    };
+    let cada = (ancho - nota - 130.0) / columnas.len().saturating_sub(1).max(1) as f32 - aire;
     for i in 0..columnas.len() {
         let ancho = if i == 0 { 90.0 } else { cada.clamp(70.0, 150.0) };
         tb = tb.column(Column::initial(ancho).at_least(60.0));
@@ -2844,13 +3145,23 @@ pub fn tabla(
             b.rows(24.0, filas, |mut f| {
                 let i = f.index();
                 f.set_selected(elegida == Some(i));
-                for valor in celda(i) {
+                let mut valores = celda(i);
+                let nota = (valores.len() > columnas.len()).then(|| valores.pop()).flatten();
+                for valor in valores {
                     f.col(|ui| {
                         ui.add_space(10.0);
                         ui.add(egui::Label::new(valor).selectable(false));
                     });
                 }
-                f.col(|_| {});
+                f.col(|ui| {
+                    if let Some(nota) = nota {
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            ui.add_space(18.0);
+                            let nota = RichText::new(nota).color(t.corte);
+                            ui.add(egui::Label::new(nota).selectable(false).truncate());
+                        });
+                    }
+                });
                 if f.response().clicked() {
                     clic = Some(i);
                 }
@@ -2874,6 +3185,7 @@ enum Pedido {
     Terminar,
     Camino(camino::Pedido),
     Lote(lotes::Pedido),
+    Red(redes::Pedido),
     QuitarComparado,
     Filtrar,
     Limpiar,

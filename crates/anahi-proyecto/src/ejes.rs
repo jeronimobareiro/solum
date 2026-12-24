@@ -1500,6 +1500,7 @@ impl Proyecto {
         } else {
             self.recorrer_ejes();
         }
+        self.controlar_redes();
         Ok(())
     }
 

@@ -9,7 +9,7 @@ use anahi_proyecto::Proyecto;
 use anahi_proyecto::ejes::Trazado;
 use anahi_proyecto::norma::{self, Categoria, Relieve};
 
-use crate::controles::{dato, etiqueta};
+use crate::controles::{avisos, dato, etiqueta};
 use crate::estilo::{Tema, letra, media, num, semi};
 use crate::planta::mezcla;
 use crate::ventana::numero;
@@ -68,9 +68,11 @@ pub fn editar(ui: &mut Ui, t: &Tema, p: &Proyecto, k: usize, rechazo: Option<&st
     let nota = |ui: &mut Ui, s: &str| {
         parrafo(ui, s, t.texto_3);
     };
-    for r in rechazo.into_iter().chain(trazado.avisos.iter().map(String::as_str)) {
-        parrafo(ui, r, t.corte);
-    }
+    avisos(
+        ui,
+        t,
+        rechazo.into_iter().chain(trazado.avisos.iter().map(String::as_str)),
+    );
     let mut cambio = ui
         .horizontal(|ui| {
             etiqueta(ui, t, "Nombre");
@@ -585,15 +587,11 @@ fn limites(ui: &mut Ui, t: &Tema, e: &mut slm::Eje, trazado: &Trazado) -> bool {
         return false;
     };
     let faltas: Vec<_> = trazado.faltas().collect();
-    for c in faltas.iter().take(8) {
-        ui.label(RichText::new(trazado.explicar(c)).color(t.corte));
-    }
-    if faltas.len() > 8 {
-        ui.label(RichText::new(format!("Y {} más, en la memoria.", faltas.len() - 8)).color(t.corte));
-    }
-    if faltas.is_empty() && !trazado.controles.is_empty() {
-        ui.label(RichText::new("Cumple todos los límites.").color(t.texto_2));
-    }
+    let demas = (faltas.len() > 8).then(|| format!("Y {} más, en la memoria.", faltas.len() - 8));
+    avisos(ui, t, faltas.iter().take(8).map(|c| trazado.explicar(c)).chain(demas));
+    let cumple = faltas.is_empty() && !trazado.controles.is_empty();
+    let texto = if cumple { "Cumple todos los límites." } else { "" };
+    ui.label(RichText::new(texto).color(t.texto_2));
     let antes = d.clone();
     campo(ui, t, "De diseño", &mut d.velocidad, " km/h", 0.0..=200.0);
     limite(ui, t, "Radio mínimo", &mut d.radio, [radio, 1.0], " m");

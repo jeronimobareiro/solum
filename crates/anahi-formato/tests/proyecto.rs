@@ -92,6 +92,7 @@ fn documento() -> Documento {
         },
         ejes: Vec::new(),
         lotes: Default::default(),
+        redes: Default::default(),
         comparado: None,
         ajeno: Ajeno::default(),
     }
@@ -163,16 +164,16 @@ fn conserva_los_modulos_que_no_conoce() {
     let b = escribir(&documento()).unwrap();
     let con = |requerido: &str| {
         let m = format!(
-            "\"modulos\": {{ \"redes\": {{\"version\": 3, \"miembros\": [\"redes.json\"], \"requerido\": {requerido}}},"
+            "\"modulos\": {{ \"riego\": {{\"version\": 3, \"miembros\": [\"riego.json\"], \"requerido\": {requerido}}},"
         );
         let b = editar(&b, "solum.json", "\"modulos\": {", &m);
-        cambiar(&b, |_, d| Some(d), &[("redes.json", b"{\"a\": 1}")])
+        cambiar(&b, |_, d| Some(d), &[("riego.json", b"{\"a\": 1}")])
     };
     let d = leer(&con("false")).unwrap();
     let otra_vez = leer(&escribir(&d).unwrap()).unwrap();
     assert_eq!(otra_vez, d);
     assert_ne!(d.ajeno, Ajeno::default());
-    assert!(leer(&con("true")).unwrap_err().contains("redes"));
+    assert!(leer(&con("true")).unwrap_err().contains("riego"));
 }
 
 #[test]

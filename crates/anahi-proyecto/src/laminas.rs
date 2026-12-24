@@ -367,6 +367,12 @@ impl Proyecto {
             let mut puntas = b.map(|i| self.lotes.red.vertices[i]).into_iter();
             poner(h, Clase::Lote, &mut puntas);
         }
+        for r in self.redes.iter() {
+            for t in &r.tubos {
+                let mut puntas = [t.desde, t.hasta].map(|c| r.camaras[c].lugar).into_iter();
+                poner(h, Clase::Tubo, &mut puntas);
+            }
+        }
         for t in &self.trazados {
             for (cara, a, b) in t.lineas() {
                 let clase = match cara {
@@ -408,6 +414,11 @@ impl Proyecto {
                     (l.tam, l.negrita, l.halo, l.pluma) = (1.9, i == 0, true, Pluma::De(Clase::Lote));
                 }
             }
+        }
+        for c in self.redes.iter().flat_map(|r| &r.camaras) {
+            let en = v.papel(c.lugar);
+            let l = h.texto([en[0], en[1] - 1.2], 0.5, c.nombre.clone());
+            (l.tam, l.halo, l.pluma) = (1.9, true, Pluma::De(Clase::Tubo));
         }
         clases
     }

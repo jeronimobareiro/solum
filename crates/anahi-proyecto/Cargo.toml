@@ -21,6 +21,7 @@ anahi-grilla = { path = "../anahi-grilla" }
 anahi-memoria = { path = "../anahi-memoria" }
 anahi-nube = { path = "../anahi-nube" }
 anahi-parcelas = { path = "../anahi-parcelas" }
+anahi-redes = { path = "../anahi-redes" }
 serde = { version = "1.0.230", features = ["derive"] }
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 

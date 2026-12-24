@@ -25,10 +25,15 @@ pub const PROGRESIVAS: &str = "SOLUM-PROGRESIVAS";
 pub const LOTES: &str = "SOLUM-LOTES";
 pub const LOTES_NOMBRE: &str = "SOLUM-LOTES-NOMBRE";
 
+pub const REDES: &str = "SOLUM-REDES";
+pub const REDES_CAMARAS: &str = "SOLUM-REDES-CAMARAS";
+pub const REDES_TEXTO: &str = "SOLUM-REDES-TEXTO";
+
 // Los de la ventana de Solum en tema claro, que se distinguen también sobre fondo negro.
 const MAESTRA: [u8; 3] = [0xB4, 0x53, 0x2F];
 const GRIS: [u8; 3] = [0x8C; 3];
 const LOTE: [u8; 3] = [0x8E, 0x6B, 0xBF];
+const RED: [u8; 3] = [0x2A, 0x9D, 0x8A];
 
 /// Curva de nivel: todos los tramos que tiene una misma cota.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -51,6 +56,13 @@ pub struct Lote {
     pub centro: Coordenada,
     pub nombre: String,
     pub superficie: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Tubo {
+    /// Fondo del tubo, en el sentido del agua.
+    pub puntas: [Coordenada; 2],
+    pub texto: String,
 }
 
 /// Todo lo que se puede exportar. Lo que queda vacío no crea su capa.
@@ -76,6 +88,9 @@ pub struct Obra {
     pub puntos: Vec<Punto>,
     /// Cada uno entero: el lindero entre dos vecinos sale dos veces.
     pub lotes: Vec<Lote>,
+    pub tubos: Vec<Tubo>,
+    /// Fondo de cada cámara y sus renglones.
+    pub camaras: Vec<(Coordenada, Vec<String>)>,
     /// Altura de los textos, en metros. Cero o menos exporta sin textos.
     pub altura_texto: f64,
 }
@@ -156,6 +171,27 @@ impl Obra {
                     let capa = d.capa(LOTES_NOMBRE, LOTE)?;
                     d.texto(capa, lugar, h, texto);
                 }
+            }
+        }
+        for t in &self.tubos {
+            let capa = d.capa(REDES, RED)?;
+            d.polilinea(capa, t.puntas.to_vec(), false);
+            if con_textos {
+                let [a, b] = t.puntas;
+                let medio = |a: f64, b: f64| f64::midpoint(a, b);
+                let lugar = Coordenada::nueva(medio(a.norte, b.norte), medio(a.este, b.este), medio(a.cota, b.cota));
+                let capa = d.capa(REDES_TEXTO, RED)?;
+                d.texto(capa, lugar, self.altura_texto, &t.texto);
+            }
+        }
+        for (lugar, renglones) in &self.camaras {
+            let capa = d.capa(REDES_CAMARAS, RED)?;
+            d.punto(capa, *lugar);
+            for (i, texto) in renglones.iter().enumerate().filter(|_| con_textos) {
+                let h = self.altura_texto;
+                let capa = d.capa(REDES_TEXTO, RED)?;
+                let lugar = Coordenada::nueva(lugar.norte + (0.5 - 1.3 * i as f64) * h, lugar.este + h, lugar.cota);
+                d.texto(capa, lugar, h, texto);
             }
         }
         for p in &self.puntos {

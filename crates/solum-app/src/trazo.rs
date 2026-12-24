@@ -15,6 +15,8 @@ pub enum Que {
     Division,
     /// Primer vértice de un terreno que se carga por rumbos y distancias, con un clic.
     Comienzo,
+    /// Tubos de una red, de cámara en cámara.
+    Red,
     /// Zona para filtrar puntos: no queda en el proyecto.
     Zona,
     /// Zona del terreno que se suaviza.
@@ -46,7 +48,10 @@ impl Trazo {
     }
 
     pub fn cerrado(&self) -> bool {
-        !matches!(self.que, Que::Linea(Clase::Breakline) | Que::Eje | Que::Division)
+        !matches!(
+            self.que,
+            Que::Linea(Clase::Breakline) | Que::Eje | Que::Division | Que::Red
+        )
     }
 
     pub fn completo(&self) -> bool {
@@ -76,6 +81,7 @@ impl Trazo {
             Que::Lote => "Marcá los vértices del terreno",
             Que::Comienzo => "Tocá dónde empieza el primer lado",
             Que::Division => "Marcá dos lugares: el lote se corta por esa recta",
+            Que::Red => "Marcá las cámaras en el sentido del agua",
             Que::Zona => "Marcá la zona de los puntos que buscás",
             Que::Suavizar => "Marcá la zona que querés suavizar",
             Que::Punto => "Tocá dónde va el punto nuevo",

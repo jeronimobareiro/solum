@@ -304,7 +304,7 @@ fn relleno(
     g.add(Shape::mesh(malla));
 }
 
-fn cotas_al_costado(g: &Painter, t: &Tema, area: Rect, medio: f64, ez: f64, y: &impl Fn(f64) -> f32) {
+pub fn cotas_al_costado(g: &Painter, t: &Tema, area: Rect, medio: f64, ez: f64, y: &impl Fn(f64) -> f32) {
     let paso = redondo(28.0 / ez);
     let visible = f64::from(area.height()) / 2.0 / ez;
     let mut z = ((medio - visible) / paso).ceil() * paso;

@@ -48,6 +48,7 @@ impl Proyecto {
         }
         capitulos.extend(self.de_caminos(&r));
         capitulos.extend(self.de_lotes(&r));
+        capitulos.extend(self.de_redes(&r));
         if let Some(c) = self.de_comparacion(&r) {
             capitulos.push(c);
         }
@@ -66,6 +67,17 @@ impl Proyecto {
             capitulos.push(self.lista_de_puntos());
         }
         let mut avisos = r.avisos.clone();
+        avisos.extend(r.redes.iter().flat_map(|q| {
+            (q.tubos.iter().filter(|t| !t.faltas.is_empty())).map(|t| {
+                format!(
+                    "{}, tramo {} a {}: {}.",
+                    q.nombre,
+                    t.desde,
+                    t.hasta,
+                    t.faltas.join("; ")
+                )
+            })
+        }));
         avisos.extend((r.caminos.iter()).flat_map(|c| c.avisos.iter().map(|a| format!("{}: {a}", c.nombre))));
         if self.ejemplo {
             avisos.insert(
@@ -92,6 +104,8 @@ impl Proyecto {
                 "Memoria de movimiento de tierras"
             } else if !r.lotes.is_empty() {
                 "Memoria del loteo"
+            } else if !r.redes.is_empty() {
+                "Memoria de las redes"
             } else {
                 "Memoria del terreno"
             }
@@ -441,6 +455,138 @@ impl Proyecto {
                         .to_owned(),
                 }),
             ],
+        })
+    }
+
+    fn de_redes(&self, r: &Resultados) -> Option<Capitulo> {
+        if r.redes.is_empty() {
+            return None;
+        }
+        let trazos = (self.redes.iter())
+            .flat_map(|q| {
+                q.tubos
+                    .iter()
+                    .map(move |t| [t.desde, t.hasta].map(|c| q.camaras[c].lugar))
+            })
+            .map(|v| self.trazo(Clase::Tubo, v.to_vec(), false))
+            .collect();
+        let rotulos = (r.redes.iter().flat_map(|q| &q.camaras))
+            .map(|c| Rotulo {
+                clase: Clase::Tubo,
+                en: [c.este, c.norte],
+                texto: c.nombre.as_str().into(),
+                giro: 0.0,
+            })
+            .collect();
+        let mut bloques = vec![Bloque::Planta(Planta {
+            titulo: "Redes en planta".to_owned(),
+            mapa: None,
+            trazos,
+            rotulos,
+        })];
+        let numero = |v: Option<f64>, d: usize| v.map_or_else(|| "".into(), |v| Celda::Numero(v, d));
+        for (q, red) in r.redes.iter().zip(self.redes.iter()) {
+            let c = &red.criterios;
+            bloques.push(Bloque::Tabla(Tabla {
+                titulo: format!("{}: tubos", q.nombre),
+                columnas: columnas([
+                    "Tramo",
+                    "Tubo",
+                    "Largo (m)",
+                    "Pend. (%)",
+                    "Sale (m)",
+                    "Llega (m)",
+                    "Tapada mín. (m)",
+                    "Zanja (m³)",
+                ]),
+                filas: (q.tubos.iter())
+                    .map(|t| {
+                        vec![
+                            format!("{} a {}", t.desde, t.hasta).as_str().into(),
+                            t.medida.as_str().into(),
+                            Celda::Numero(t.largo, 2),
+                            Celda::Numero(t.pendiente * 100.0, 2),
+                            Celda::Numero(t.cotas[0], 2),
+                            Celda::Numero(t.cotas[1], 2),
+                            numero(t.tapadas.map(|v| v[0]), 2),
+                            Celda::Numero(t.zanja, 1),
+                        ]
+                    })
+                    .collect(),
+                total: Some(vec![
+                    "Total".into(),
+                    "".into(),
+                    Celda::Numero(q.largo, 2),
+                    "".into(),
+                    "".into(),
+                    "".into(),
+                    "".into(),
+                    Celda::Numero(q.zanja, 1),
+                ]),
+                nota: format!(
+                    "Las cotas son las del fondo del tubo por adentro. La zanja va con paredes verticales, a {} m de cada \
+                     lado del tubo y hasta el terreno terminado; no está sumada al movimiento de tierras. Límites \
+                     elegidos para esta red: pendiente de {} a {} %, tapada de {} a {} m, hasta {} m entre cámaras y \
+                     caída de hasta {} m.",
+                    num(c.sobreancho, 2),
+                    num(c.pendiente_minima * 100.0, 2),
+                    num(c.pendiente_maxima * 100.0, 2),
+                    num(c.tapada_minima, 2),
+                    num(c.tapada_maxima, 2),
+                    num(c.entre_camaras, 0),
+                    num(c.caida_maxima, 2),
+                ),
+            }));
+            if q.tubos.iter().any(|t| t.llenado.is_some()) {
+                bloques.push(Bloque::Tabla(Tabla {
+                    titulo: format!("{}: escurrimiento", q.nombre),
+                    columnas: columnas(["Tramo", "Caudal (l/s)", "Llenado (%)", "Velocidad (m/s)"]),
+                    filas: (q.tubos.iter())
+                        .map(|t| {
+                            vec![
+                                format!("{} a {}", t.desde, t.hasta).as_str().into(),
+                                Celda::Numero(t.caudal, 2),
+                                numero(t.llenado.map(|v| v * 100.0), 0),
+                                numero(t.velocidad, 2),
+                            ]
+                        })
+                        .collect(),
+                    total: None,
+                    nota: format!(
+                        "Escurrimiento uniforme por la fórmula de Manning, con n = {}. Los caudales los cargó quien proyecta.",
+                        num(c.rugosidad, 3)
+                    ),
+                }));
+            }
+            bloques.push(Bloque::Tabla(Tabla {
+                titulo: format!("{}: cámaras", q.nombre),
+                columnas: columnas([
+                    "Cámara",
+                    "Norte (m)",
+                    "Este (m)",
+                    "Tapa (m)",
+                    "Fondo (m)",
+                    "Profundidad (m)",
+                ]),
+                filas: (q.camaras.iter())
+                    .map(|c| {
+                        vec![
+                            c.nombre.as_str().into(),
+                            Celda::Numero(c.norte, 3),
+                            Celda::Numero(c.este, 3),
+                            numero(c.tapa, 2),
+                            numero(c.fondo, 2),
+                            numero(c.profundidad, 2),
+                        ]
+                    })
+                    .collect(),
+                total: None,
+                nota: String::new(),
+            }));
+        }
+        Some(Capitulo {
+            titulo: "Redes".to_owned(),
+            bloques,
         })
     }
 

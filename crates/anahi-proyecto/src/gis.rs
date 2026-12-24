@@ -455,6 +455,63 @@ impl Proyecto {
                         .collect(),
                 )
             },
+            capa(
+                "Tubos",
+                &[
+                    "red",
+                    "desde",
+                    "hasta",
+                    "tubo",
+                    "largo",
+                    "pendiente",
+                    "fondo_sale",
+                    "fondo_lleg",
+                    "caudal_ls",
+                ],
+                (0..self.redes.len())
+                    .flat_map(|k| {
+                        let (r, resumen) = (&self.redes[k], self.resumen_de_red(k));
+                        (r.tubos.iter().zip(resumen.tubos))
+                            .map(|(q, s)| {
+                                let punta = |c: usize, z: f64| {
+                                    let [x, y] = r.camaras[c].lugar;
+                                    en(x, y, z)
+                                };
+                                let linea = vec![punta(q.desde, q.cotas[0]), punta(q.hasta, q.cotas[1])];
+                                let datos = vec![
+                                    t(&r.nombre),
+                                    t(&s.desde),
+                                    t(&s.hasta),
+                                    t(&s.medida),
+                                    n(s.largo),
+                                    n(s.pendiente),
+                                    n(q.cotas[0]),
+                                    n(q.cotas[1]),
+                                    n(s.caudal),
+                                ];
+                                (Geometria::Lineas(vec![linea]), datos)
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .collect(),
+            ),
+            capa(
+                "Cámaras",
+                &["nombre", "red", "tapa", "fondo", "profundida"],
+                (0..self.redes.len())
+                    .flat_map(|k| {
+                        let r = self.resumen_de_red(k);
+                        let o = |v: Option<f64>| v.map_or(Valor::Nada, Valor::Numero);
+                        (r.camaras.into_iter())
+                            .map(|c| {
+                                let lugar = [c.este, c.norte, c.fondo.unwrap_or(0.0)];
+                                let datos = vec![t(&c.nombre), t(&r.nombre), o(c.tapa), o(c.fondo), o(c.profundidad)];
+                                (Geometria::Puntos(vec![lugar]), datos)
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .collect(),
+            ),
         ];
         v.into_iter().filter(|c| !c.rasgos.is_empty()).collect()
     }

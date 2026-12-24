@@ -17,6 +17,7 @@ use crate::agua::Marcado;
 use crate::camino;
 use crate::estilo::{Tema, con_signo, corto, letra, media, num, semi};
 use crate::lotes;
+use crate::redes::{self, Elegido};
 use crate::tematico::{self, Color};
 use crate::trazo::{Marca, Que, Trazo};
 use anahi_proyecto::{Proyecto, extremos};
@@ -74,6 +75,8 @@ pub struct Mostrar {
     /// Ejes de camino.
     pub ejes: bool,
     pub lotes: bool,
+    /// Redes de tuberías.
+    pub redes: bool,
     /// Dónde se corta cada sección.
     pub secciones: bool,
     pub mapa: bool,
@@ -89,6 +92,8 @@ pub enum Clic {
     Lote(usize),
     /// Lado del lote elegido.
     Lado(usize),
+    /// Red, y qué se tocó de ella.
+    Red(usize, Elegido),
     Vacio,
 }
 
@@ -117,6 +122,7 @@ pub struct Encima<'a> {
     pub eje: Option<usize>,
     /// Lote elegido y, si hay, su lado elegido.
     pub lote: Option<(usize, Option<usize>)>,
+    pub red: Option<(usize, Elegido)>,
     /// Distancia que se señala en el perfil o la sección que se mira, en el eje de la vista.
     pub en_eje: (usize, Option<f64>, Option<usize>),
     pub trazo: Option<&'a mut Trazo>,
@@ -150,6 +156,10 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, p: &Proyecto, cam: &mut Camara, ver: &Most
             let n = v.len();
             Some((v.into_iter().enumerate().collect(), Some(n)))
         }
+        _ if let Some((k, _)) = encima.red => {
+            let v = p.redes[k].camaras.iter().map(|c| c.lugar);
+            Some((v.enumerate().collect(), None))
+        }
         _ if let Some(k) = encima.eje => Some((vertices_de_eje(p, k), None)),
         (Some(i), _) => Some((trazo_de(p, i), cierre(p, i))),
         (_, Some(k)) if ver.plataforma => {
@@ -174,13 +184,12 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, p: &Proyecto, cam: &mut Camara, ver: &Most
                     nuevo: false,
                 });
             }
-            medios(r, cam, l, *cierre)
-                .into_iter()
-                .find(|(_, q)| cerca(*q))
-                .map(|(i, _)| Agarre {
-                    vertice: i,
-                    nuevo: true,
-                })
+            // Una red no se quiebra: se parte trazando otro tubo desde el lugar.
+            let mut medios = medios(r, cam, l, *cierre).into_iter().filter(|_| encima.red.is_none());
+            medios.find(|(_, q)| cerca(*q)).map(|(i, _)| Agarre {
+                vertice: i,
+                nuevo: true,
+            })
         });
         cam.moviendo = ver.plataforma
             && encima.plataforma.is_some()
@@ -420,6 +429,19 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, p: &Proyecto, cam: &mut Camara, ver: &Most
             manijas(&g, r, t, cam, &lugares, None, suelta.is_none());
         }
     }
+    if ver.redes {
+        let vista = redes::Vista {
+            g: &g,
+            r,
+            t,
+            escala: cam.escala,
+            elegida: encima.red,
+            movida: suelta
+                .filter(|_| encima.red.is_some())
+                .map(|(a, (q, _))| (a.vertice, q)),
+        };
+        redes::dibujar(&vista, p, &xy, &mut ocupado);
+    }
     if let Some(c) = movida {
         let e = p.extension;
         let zona = [p.esquina[0], p.esquina[1], p.esquina[0] + e[0], p.esquina[1] + e[1]];
@@ -488,6 +510,19 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, p: &Proyecto, cam: &mut Camara, ver: &Most
             let linea = |t: &anahi_proyecto::ejes::Trazado| t.linea.iter().map(|q| xy(*q)).collect::<Vec<_>>();
             (p.trazados.iter()).position(|t| linea(t).windows(2).any(|w| a_segmento(m, w[0], w[1]) < 6.0))
         };
+        let red = || {
+            let camara = p.redes.iter().enumerate().find_map(|(k, q)| {
+                let c = q.camaras.iter().position(|c| xy(c.lugar).distance(m) < 9.0)?;
+                Some(Clic::Red(k, Elegido::Camara(c)))
+            });
+            let tubo = || {
+                p.redes.iter().enumerate().find_map(|(k, q)| {
+                    let (i, d) = q.tubo_cerca(cam.a_mundo(r, m))?;
+                    (d * cam.escala < 7.0).then_some(Clic::Red(k, Elegido::Tubo(i)))
+                })
+            };
+            camara.or_else(tubo).filter(|_| ver.redes)
+        };
         let lote = || p.lotes.red.en(cam.a_mundo(r, m)).filter(|_| ver.lotes);
         // Con un lote elegido se está trabajando con los lotes: van antes que los puntos de sus esquinas.
         let del_lote = encima.lote.and_then(|(k, _)| {
@@ -495,17 +530,24 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, p: &Proyecto, cam: &mut Camara, ver: &Most
             let lado = lados.iter().position(|l| a_segmento(m, xy(l.desde), xy(l.hasta)) < 6.0);
             lado.map(Clic::Lado).or_else(|| lote().map(Clic::Lote))
         });
-        ev.clic = del_lote.or(Some(match cerca {
-            Some((i, _)) => Clic::Punto(i),
-            None if ver.ejes
-                && let Some(k) = eje() =>
-            {
-                Clic::Eje(k)
-            }
-            None if let Some(i) = linea() => Clic::Linea(i),
-            None if let Some(k) = sobre_plataforma(cam.a_mundo(r, m)).filter(|_| ver.plataforma) => Clic::Plataforma(k),
-            None => lote().map_or(Clic::Vacio, Clic::Lote),
-        }));
+        // Lo mismo con una red elegida.
+        let de_la_red = encima.red.and_then(|_| red());
+        ev.clic = de_la_red.or(del_lote).or_else(|| {
+            Some(match cerca {
+                Some((i, _)) => Clic::Punto(i),
+                None if ver.ejes
+                    && let Some(k) = eje() =>
+                {
+                    Clic::Eje(k)
+                }
+                None if let Some(c) = red() => c,
+                None if let Some(i) = linea() => Clic::Linea(i),
+                None if let Some(k) = sobre_plataforma(cam.a_mundo(r, m)).filter(|_| ver.plataforma) => {
+                    Clic::Plataforma(k)
+                }
+                None => lote().map_or(Clic::Vacio, Clic::Lote),
+            })
+        });
     }
     ev
 }
@@ -590,6 +632,11 @@ fn iman(p: &Proyecto, cam: &Camara, r: Rect, ver: &Mostrar, m: Pos2) -> Marca {
         .map(|(i, q)| ([q.x, q.y], Some(i)))
         .chain(vertices.map(|(_, q)| ([q.x, q.y], None)))
         .chain(p.lotes.red.vertices.iter().filter(|_| ver.lotes).map(|q| (*q, None)))
+        .chain(
+            (p.redes.iter().flat_map(|q| &q.camaras))
+                .filter(|_| ver.redes)
+                .map(|c| (c.lugar, None)),
+        )
         .map(|c| (d(c.0), c))
         .filter(|(d, _)| *d < 10.0)
         .min_by(|a, b| a.0.total_cmp(&b.0))
@@ -619,7 +666,18 @@ fn dibujar(
     if z.de_un_clic() {
         return un_clic(ui, g, t, p, cam, ver, resp, z);
     }
-    let puntero = resp.hover_pos().map(|m| (m, iman(p, cam, r, ver, m)));
+    // Un ramal se une al tubo que toca, no solo a sus cámaras.
+    let tubo = |m: Pos2| {
+        let q = cam.a_mundo(r, m);
+        let cerca = |k: &anahi_redes::Red| k.sobre_tubo(q).filter(|(_, d)| d * cam.escala < 8.0);
+        (p.redes.iter().filter_map(cerca)).min_by(|a, b| a.1.total_cmp(&b.1))
+    };
+    let puntero = resp.hover_pos().map(|m| {
+        let (q, punto) = iman(p, cam, r, ver, m);
+        let suelto = z.que == Que::Red && punto.is_none() && q == cam.a_mundo(r, m);
+        let sobre = tubo(m).filter(|_| suelto && ver.redes);
+        (m, sobre.map_or((q, punto), |(q, _)| (q, None)))
+    });
     // Una breakline lleva cota en cada vértice: afuera del terreno solo puede ir en un punto.
     let vale = |(q, punto): Marca| z.que != Que::Linea(Clase::Breakline) || p.vertice(q, punto).is_some();
     if let Some((m, marca)) = puntero {
@@ -658,6 +716,19 @@ fn dibujar(
         ));
     }
     g.add(Shape::line(v.clone(), Stroke::new(2.2, t.acento)));
+    // Los tubos se compran por metro y las cámaras tienen un máximo entre sí.
+    if z.que == Que::Red
+        && let (Some((_, (q, _))), Some((a, _))) = (puntero, z.marcas.last())
+    {
+        let largo = (q[0] - a[0]).hypot(q[1] - a[1]);
+        placa(
+            g,
+            t,
+            xy(q) + vec2(0.0, -18.0),
+            &format!("{} m", num(largo, 2)),
+            t.acento_texto,
+        );
+    }
     for q in &v[..firmes] {
         g.circle(*q, 3.5, t.panel, Stroke::new(1.5, t.acento));
     }

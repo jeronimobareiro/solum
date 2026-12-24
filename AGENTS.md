@@ -31,6 +31,7 @@ Solum: topografía, superficies y movimiento de tierras. Todo en Rust. El núcle
 | `anahi-codigos` | Líneas a partir de los códigos de campo |
 | `anahi-cogo` | Distancias, rumbos, intersecciones y cotas entre puntos |
 | `anahi-eje` | Ejes de camino: planta, progresivas, rasante, volumen por secciones y sección tipo |
+| `anahi-redes` | Redes por gravedad: tubos, cámaras, cotas propuestas, hidráulica y choques |
 | `anahi-coord` | UTM en WGS 84 y SIRGAS 2000, conversión y factor de cuadrícula |
 | `anahi-memoria` | Los PDF de la memoria y de las láminas |
 | `anahi-proyecto` | Un proyecto abierto: junta lo anterior, recalcula y lleva el historial |

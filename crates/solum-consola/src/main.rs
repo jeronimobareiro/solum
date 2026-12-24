@@ -24,6 +24,7 @@ solum: los cálculos de Solum sin abrir la ventana
   solum obra.slm --shp capas.zip    las mismas capas en SHP, para un programa GIS
   solum obra.slm --geojson obra.geojson  lo mismo, en latitud y longitud
   solum obra.slm --lotes lotes.csv  superficie, rumbos y distancias de cada lote
+  solum obra.slm --redes redes.csv  tubos y cámaras, con lo que hay para corregir
 
 Se pueden pedir varias salidas a la vez. El proyecto nunca se modifica.
 Termina con 0 si todo salió bien, 1 si algo falló y 2 si la orden está mal escrita.
@@ -42,6 +43,7 @@ struct Orden {
     puntos: Option<PathBuf>,
     volumenes: Option<PathBuf>,
     lotes: Option<PathBuf>,
+    redes: Option<PathBuf>,
 }
 
 fn leer_orden(args: impl Iterator<Item = std::ffi::OsString>) -> Result<Orden, String> {
@@ -65,6 +67,7 @@ fn leer_orden(args: impl Iterator<Item = std::ffi::OsString>) -> Result<Orden, S
             "--puntos" => o.puntos = Some(ruta()?),
             "--volumenes" => o.volumenes = Some(ruta()?),
             "--lotes" => o.lotes = Some(ruta()?),
+            "--redes" => o.redes = Some(ruta()?),
             otra if otra.starts_with("--") => return Err(format!("No conozco la opción {otra}.")),
             _ if !o.proyecto.as_os_str().is_empty() => return Err("Se abre un proyecto por vez.".to_owned()),
             _ => o.proyecto = PathBuf::from(&a),
@@ -96,6 +99,7 @@ fn hacer(o: &Orden) -> Result<String, String> {
     escribir(&o.puntos, &|| Ok(p.csv_puntos().into_bytes()))?;
     escribir(&o.volumenes, &|| Ok(p.csv_volumenes().into_bytes()))?;
     escribir(&o.lotes, &|| Ok(p.csv_lotes().into_bytes()))?;
+    escribir(&o.redes, &|| Ok(p.csv_redes().into_bytes()))?;
     escribir(&o.laminas, &|| {
         anahi_memoria::lamina::escribir(&p.laminas(fecha::local())?, &letras()?)
     })?;
@@ -196,6 +200,22 @@ fn resumen(r: &Resultados) -> String {
         }
         let total: f64 = r.lotes.iter().map(|l| l.area).sum();
         s += &format!("{:<20}{:>14}\n", "Total", num(total, 2));
+    }
+    if !r.redes.is_empty() {
+        s += &format!(
+            "\n{:<20}{:>12}{:>12}{:>12}{:>14}\n",
+            "Red", "Tubos", "Cámaras", "Largo m", "Zanja m³"
+        );
+        for q in &r.redes {
+            s += &format!(
+                "{:<20}{:>12}{:>12}{:>12}{:>14}\n",
+                q.nombre,
+                num(q.tubos.len() as f64, 0),
+                num(q.camaras.len() as f64, 0),
+                num(q.largo, 2),
+                num(q.zanja, 1)
+            );
+        }
     }
     for a in &r.avisos {
         s += &format!("\nAviso: {a}\n");

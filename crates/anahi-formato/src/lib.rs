@@ -8,6 +8,7 @@ pub mod filtro;
 pub mod landxml;
 pub mod landxml_ejes;
 pub mod landxml_parcelas;
+pub mod landxml_redes;
 pub mod slm;
 pub mod texto;
 

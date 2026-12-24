@@ -35,6 +35,7 @@ pub struct Resultados {
     pub caminos: Vec<Camino>,
     pub obra: Option<Obra>,
     pub lotes: Vec<Lote>,
+    pub redes: Vec<crate::redes::Resumen>,
     pub avisos: Vec<String>,
 }
 
@@ -426,6 +427,7 @@ impl Proyecto {
                     linderos: self.lotes.linderos(k, self.origen),
                 })
                 .collect(),
+            redes: (0..self.redes.len()).map(|k| self.resumen_de_red(k)).collect(),
             avisos: self.avisos(None),
         }
     }
@@ -566,6 +568,32 @@ impl Proyecto {
                     }
                 })
                 .collect(),
+            tubos: (self.redes.iter())
+                .flat_map(|r| {
+                    r.tubos.iter().enumerate().map(move |(i, t)| obra::Tubo {
+                        puntas: [(t.desde, t.cotas[0]), (t.hasta, t.cotas[1])].map(|(c, z)| {
+                            let [x, y] = r.camaras[c].lugar;
+                            en(x, y, z)
+                        }),
+                        texto: format!(
+                            "{} L={} i={} %",
+                            t.medida.nombre(),
+                            num(r.largo(i), 2),
+                            num(r.pendiente(i) * 100.0, 2)
+                        ),
+                    })
+                })
+                .collect(),
+            camaras: (0..self.redes.len())
+                .flat_map(|k| self.resumen_de_red(k).camaras)
+                .map(|c| {
+                    let fondo = c.fondo.unwrap_or(0.0);
+                    let mut v = vec![c.nombre];
+                    v.extend(c.tapa.map(|z| format!("Tapa {}", num(z, 2))));
+                    v.push(format!("Fondo {}", num(fondo, 2)));
+                    (Coordenada::nueva(c.norte, c.este, fondo), v)
+                })
+                .collect(),
             altura_texto: self.altura_de_texto(),
         }
         .dibujo()?
@@ -672,6 +700,43 @@ impl Proyecto {
         s
     }
 
+    /// Un renglón por tubo.
+    pub fn csv_redes(&self) -> String {
+        let celda = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
+        let dato = |v: Option<f64>| v.map_or_else(String::new, |v| v.to_string());
+        let mut s = "Red,Desde,Hasta,Tubo,Diámetro interior,Largo,Pendiente,Fondo al salir,Fondo al llegar,\
+                     Tapa desde,Tapa hasta,Tapada mínima,Tapada máxima,Zanja,Caudal (l/s),Llenado,Velocidad,Para corregir\n"
+            .to_owned();
+        for (k, red) in self.redes.iter().enumerate() {
+            let r = self.resumen_de_red(k);
+            for (t, q) in r.tubos.iter().zip(&red.tubos) {
+                let _ = writeln!(
+                    s,
+                    "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+                    celda(&r.nombre),
+                    celda(&t.desde),
+                    celda(&t.hasta),
+                    celda(&t.medida),
+                    t.diametro_interior,
+                    t.largo,
+                    t.pendiente,
+                    t.cotas[0],
+                    t.cotas[1],
+                    dato(r.camaras[q.desde].tapa),
+                    dato(r.camaras[q.hasta].tapa),
+                    dato(t.tapadas.map(|v| v[0])),
+                    dato(t.tapadas.map(|v| v[1])),
+                    t.zanja,
+                    t.caudal,
+                    dato(t.llenado),
+                    dato(t.velocidad),
+                    celda(&t.faltas.join("; "))
+                );
+            }
+        }
+        s
+    }
+
     /// Triángulos de la superficie final, en coordenadas locales.
     pub fn malla_final(&self) -> (Vec<Punto>, Vec<[usize; 3]>) {
         let mut vertices: Vec<Punto> = Vec::new();
@@ -727,6 +792,7 @@ impl Proyecto {
             &[superficie],
             &[],
             &[],
+            (&[], &[]),
             fecha,
         );
         let l = landxml::leer(&texto)?;
@@ -815,6 +881,9 @@ impl Proyecto {
                 }
             })
             .collect();
+        let tapas: Vec<Vec<Option<f64>>> = (0..self.redes.len())
+            .map(|k| self.resumen_de_red(k).camaras.iter().map(|c| c.tapa).collect())
+            .collect();
         landxml::escribir(
             &self.nombre,
             &self.sistema,
@@ -822,6 +891,7 @@ impl Proyecto {
             &superficies,
             &ejes,
             &parcelas,
+            (&crate::redes::a_archivo(&self.redes, self.origen).redes, &tapas),
             fecha,
         )
     }

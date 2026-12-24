@@ -4,8 +4,8 @@
 use eframe::egui::{Align, Layout, RichText, Ui, UiBuilder, vec2};
 
 use anahi_formato::slm;
-use anahi_proyecto::Muestra;
 use anahi_proyecto::ejes::{Seccion, Trazado};
+use anahi_proyecto::{Muestra, Proyecto};
 
 use crate::estilo::{Tema, num, semi};
 use crate::seccion::{self, Puntas};
@@ -26,6 +26,7 @@ fn muestras(s: &Seccion, izquierda: f64) -> Vec<Muestra> {
 pub fn mostrar(
     ui: &mut Ui,
     t: &Tema,
+    p: &Proyecto,
     trazado: &Trazado,
     ancho: slm::Secciones,
     con_final: bool,
@@ -64,7 +65,10 @@ pub fn mostrar(
         };
         let nombres = ["Terreno", "Final"];
         let largo = ancho.izquierda + ancho.derecha;
-        seccion::mostrar(ui, t, &m, largo, con_final, nombres, &puntas);
+        let tubos = trazado.eje.en(s.distancia).map_or_else(Vec::new, |l| {
+            p.tubos_cortados([l.al_costado(-ancho.izquierda), l.al_costado(ancho.derecha)])
+        });
+        seccion::mostrar(ui, t, &m, largo, con_final, nombres, &puntas, (p, &tubos));
     });
     ui.scope_builder(
         UiBuilder::new()

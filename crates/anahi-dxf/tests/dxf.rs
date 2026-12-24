@@ -22,6 +22,8 @@ fn ejemplo() -> Obra {
     anillo.push(anillo[0]);
     Obra {
         banquetas: Vec::new(),
+        camaras: Vec::new(),
+        tubos: Vec::new(),
         ejes: Vec::new(),
         lotes: Vec::new(),
         bordes: Vec::new(),

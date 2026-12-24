@@ -29,11 +29,12 @@ pub enum Salidas {
     Puntos,
     Volumenes,
     Lotes,
+    Redes,
     Json,
 }
 
 impl Salidas {
-    pub const TODAS: [Self; 10] = [
+    pub const TODAS: [Self; 11] = [
         Self::Memoria,
         Self::Laminas,
         Self::Dxf,
@@ -43,6 +44,7 @@ impl Salidas {
         Self::Puntos,
         Self::Volumenes,
         Self::Lotes,
+        Self::Redes,
         Self::Json,
     ];
 
@@ -63,19 +65,19 @@ impl Salidas {
             ],
             Self::Dxf => [
                 "Plano en DXF…",
-                "Curvas, triángulos, plataformas, taludes, ejes, lotes, líneas y puntos, en capas separadas",
+                "Curvas, triángulos, plataformas, taludes, ejes, lotes, redes, líneas y puntos, en capas separadas",
                 "dxf",
                 "",
             ],
             Self::LandXml => [
                 "LandXML…",
-                "Puntos, superficies, capas, lotes y ejes con su rasante y sus secciones, para otros programas",
+                "Puntos, superficies, capas, lotes, redes y ejes con su rasante y sus secciones, para otros programas",
                 "xml",
                 "",
             ],
             Self::Shp => [
                 "SHP para GIS…",
-                "Puntos, curvas, líneas, plataformas, ejes y lotes, una capa por archivo y todas en un ZIP",
+                "Puntos, curvas, líneas, plataformas, ejes, lotes y redes, una capa por archivo y todas en un ZIP",
                 "zip",
                 " SHP",
             ],
@@ -97,6 +99,12 @@ impl Salidas {
                 "Superficie, rumbos y distancias de cada lote, sin redondear",
                 "csv",
                 " lotes",
+            ],
+            Self::Redes => [
+                "Redes en CSV…",
+                "Cotas, pendiente, tapada, zanja y caudal de cada tubo, sin redondear",
+                "csv",
+                " redes",
             ],
             Self::Json => [
                 "Resultados en JSON…",
@@ -138,6 +146,8 @@ impl Salidas {
             Self::Volumenes => csv(p.csv_volumenes()),
             Self::Lotes if p.lotes.vacio() => return Err("El proyecto no tiene lotes.".to_owned()),
             Self::Lotes => csv(p.csv_lotes()),
+            Self::Redes if p.redes.is_empty() => return Err("El proyecto no tiene redes.".to_owned()),
+            Self::Redes => csv(p.csv_redes()),
             Self::Json => serde_json::to_vec_pretty(&p.resultados()).map_err(|e| e.to_string())?,
         })
     }
@@ -205,6 +215,14 @@ pub fn elegir_ejes() -> Option<PathBuf> {
         .pick_file()
 }
 
+pub fn elegir_redes() -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .set_title("Traer redes")
+        .add_filter("LandXML", &["xml", "landxml"])
+        .add_filter("Todos los archivos", &["*"])
+        .pick_file()
+}
+
 pub fn elegir_parcelas() -> Option<PathBuf> {
     rfd::FileDialog::new()
         .set_title("Traer lotes")
@@ -255,6 +273,7 @@ mod pruebas {
             factores: Default::default(),
             ejes: Vec::new(),
             lotes: Default::default(),
+            redes: Default::default(),
             comparado: None,
             sistema: String::new(),
             caratula: Default::default(),

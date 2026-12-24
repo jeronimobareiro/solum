@@ -172,6 +172,8 @@ pub enum Clase {
     BordeDeCamino,
     /// Lindero de un lote.
     Lote,
+    /// Eje de un tubo.
+    Tubo,
     Seccion,
     /// Cada vértice es un punto del levantamiento.
     Punto,

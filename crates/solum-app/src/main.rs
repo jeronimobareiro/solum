@@ -22,7 +22,9 @@ mod importar_nube;
 mod lotes;
 mod masas;
 mod perfil;
+mod perfil_red;
 mod planta;
+mod redes;
 mod retoques;
 mod seccion;
 mod secciones;
@@ -61,10 +63,18 @@ fn opciones() -> Opciones {
             "--tema" => o.oscuro = v == "oscuro",
             "--vista" => o.en_3d = v == "3d",
             "--etapa" => {
-                o.etapa = ["terreno", "explanacion", "caminos", "lotes", "volumenes", "memoria"]
-                    .iter()
-                    .position(|e| *e == v)
-                    .unwrap_or(0)
+                o.etapa = [
+                    "terreno",
+                    "explanacion",
+                    "caminos",
+                    "lotes",
+                    "redes",
+                    "volumenes",
+                    "memoria",
+                ]
+                .iter()
+                .position(|e| *e == v)
+                .unwrap_or(0)
             }
             "--comparar" => o.comparar = Some(v.into()),
             "--importar" => o.importar = Some(v.into()),

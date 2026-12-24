@@ -25,11 +25,13 @@ pub mod lotes;
 pub mod memoria;
 pub mod norma;
 pub mod numeros;
+pub mod redes;
 pub mod salidas;
 pub mod sistema;
 pub mod titulo;
 pub mod traer_ejes;
 
+use anahi_redes::Red;
 use lotes::Lotes;
 use numeros::num;
 
@@ -104,6 +106,7 @@ pub struct Estado {
     pub ejes: Vec<slm::Eje>,
     /// Compartidos: el estado se compara en cada cuadro.
     pub lotes: Arc<Lotes>,
+    pub redes: Arc<Vec<Red>>,
     pub comparado: Option<Comparado>,
     /// Nombre del sistema de coordenadas. Cambiarlo no mueve nada.
     pub sistema: String,
@@ -187,6 +190,10 @@ pub struct Proyecto {
     /// Como se guardan, y ya calculados en el mismo orden.
     pub ejes: Vec<slm::Eje>,
     pub lotes: Arc<Lotes>,
+    /// En coordenadas locales.
+    pub redes: Arc<Vec<Red>>,
+    /// Lo que cumple y lo que no, con el terreno terminado de ahora.
+    pub control_de_redes: redes::Control,
     pub trazados: Vec<ejes::Trazado>,
     pub comparado: Option<Comparado>,
     otro: Option<Tin>,
@@ -437,6 +444,7 @@ impl Proyecto {
             None => None,
         };
         let lotes = Lotes::de_archivo(d.lotes, p.origen)?;
+        let redes = redes::de_archivo(d.redes, p.origen)?;
         let curvas = (p.cota_max - p.cota_min) / d.superficie.equidistancia;
         if !sensata || curvas > 5000.0 {
             return Err("El proyecto trae medidas fuera de lo razonable.".to_owned());
@@ -451,6 +459,7 @@ impl Proyecto {
             factores: d.factores,
             ejes: d.ejes,
             lotes: Arc::new(lotes),
+            redes: Arc::new(redes),
             comparado,
             sistema: d.sistema,
             caratula: d.caratula,
@@ -503,6 +512,7 @@ impl Proyecto {
             factores: self.factores,
             ejes: self.ejes.clone(),
             lotes: self.lotes.a_archivo(self.origen),
+            redes: redes::a_archivo(&self.redes, self.origen),
             comparado: self.comparado.as_ref().map(|c| slm::Comparado {
                 fuente: Fuente::clone(&c.fuente),
                 excluidos: c.excluidos.clone(),
@@ -523,6 +533,7 @@ impl Proyecto {
             factores: self.factores,
             ejes: self.ejes.clone(),
             lotes: self.lotes.clone(),
+            redes: self.redes.clone(),
             comparado: self.comparado.clone(),
             sistema: self.sistema.clone(),
             caratula: self.caratula.clone(),
@@ -535,6 +546,9 @@ impl Proyecto {
         ejes::revisar(&e.ejes, self.origen)?;
         if e.lotes != self.lotes {
             e.lotes.revisar()?;
+        }
+        if e.redes != self.redes {
+            redes::revisar(&e.redes)?;
         }
         let otro = match &e.comparado {
             Some(c) if self.comparado.as_ref() != Some(c) => Some(self.levantar(c)?),
@@ -564,6 +578,7 @@ impl Proyecto {
         self.factores = e.factores;
         self.ejes = e.ejes;
         self.lotes = e.lotes;
+        self.redes = e.redes;
         (self.comparado, self.otro) = (e.comparado, otro);
         self.limitar();
         Ok(())
@@ -737,6 +752,8 @@ impl Proyecto {
             control: None,
             ejes: Vec::new(),
             lotes: Arc::default(),
+            redes: Arc::default(),
+            control_de_redes: redes::Control::default(),
             trazados: Vec::new(),
             comparado: None,
             otro: None,
@@ -954,6 +971,7 @@ impl Proyecto {
             }
         }
         self.recorrer_ejes();
+        self.controlar_redes();
         Ok(())
     }
 

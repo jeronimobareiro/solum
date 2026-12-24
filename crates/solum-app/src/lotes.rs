@@ -12,7 +12,7 @@ use anahi_parcelas::{self as parcelas, Reparto};
 use anahi_proyecto::lotes::Lotes;
 use anahi_proyecto::{Proyecto, titulo};
 
-use crate::controles::{dato, etiqueta};
+use crate::controles::{avisos, dato, etiqueta};
 use crate::estilo::{Tema, letra, media, num, semi};
 use crate::trazo::Que;
 use crate::ventana::numero;
@@ -105,7 +105,7 @@ impl Default for Panel {
     }
 }
 
-fn parrafo(ui: &mut Ui, texto: impl Into<String>, color: Color32) {
+pub fn parrafo(ui: &mut Ui, texto: impl Into<String>, color: Color32) {
     ui.scope(|ui| {
         ui.set_max_width(250.0);
         ui.label(RichText::new(texto).color(color));
@@ -127,9 +127,7 @@ pub fn empezar(ui: &mut Ui, t: &Tema, p: &Proyecto, panel: &mut Panel, rechazo: 
         return cargar(ui, t, p, panel, rechazo);
     }
     let mut pedido = None;
-    if let Some(r) = rechazo {
-        parrafo(ui, r, t.corte);
-    }
+    avisos(ui, t, rechazo);
     parrafo(ui, "Todavía no hay ningún terreno para dividir.", t.texto_2);
     if ui.button("Dibujar el terreno").clicked() {
         pedido = Some(Pedido::Dibujar(Que::Lote));
@@ -162,9 +160,7 @@ fn boton_de_titulo(ui: &mut Ui, p: &Proyecto, panel: &mut Panel) {
 fn cargar(ui: &mut Ui, t: &Tema, p: &Proyecto, panel: &mut Panel, rechazo: Option<&str>) -> Option<Pedido> {
     let q = panel.titulo.as_mut()?;
     let mut pedido = None;
-    if let Some(r) = rechazo {
-        parrafo(ui, r, t.corte);
-    }
+    avisos(ui, t, rechazo);
     parrafo(ui, "Escribí o pegá un lado por renglón:", t.texto_2);
     let ejemplo = "N 45°30'20\" E  35,20\nS 44°29'40\" E  80,00\n…";
     ui.add(
@@ -301,9 +297,7 @@ pub fn editar(
         ui.add_space(6.0);
         ui.label(RichText::new(s).font(media(12.0)).color(t.texto_3));
     };
-    if let Some(r) = rechazo {
-        parrafo(ui, r, t.corte);
-    }
+    avisos(ui, t, rechazo);
     let mut nombre = p.lotes.nombres[k].clone();
     ui.horizontal(|ui| {
         etiqueta(ui, t, "Nombre");

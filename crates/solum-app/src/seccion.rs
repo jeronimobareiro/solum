@@ -5,7 +5,9 @@ use eframe::egui::{Align2, Color32, Mesh, Pos2, Rect, Sense, Shape, Stroke, Ui, 
 
 use crate::estilo::{Tema, con_signo, letra, media, num};
 use crate::planta::mezcla;
-use anahi_proyecto::Muestra;
+use crate::redes;
+use anahi_proyecto::redes::Cruce;
+use anahi_proyecto::{Muestra, Proyecto};
 
 /// Exageraciones verticales posibles; se usa la mayor que entra y se declara.
 pub const EXAGERACIONES: [f64; 7] = [20.0, 10.0, 5.0, 2.0, 1.5, 1.0, 0.5];
@@ -16,7 +18,8 @@ pub struct Puntas {
     pub desde: f64,
 }
 
-/// Dibuja la sección y devuelve la distancia señalada con el ratón.
+/// Dibuja la sección y devuelve la distancia señalada con el ratón. `tubos` son los que la cruzan.
+#[allow(clippy::too_many_arguments)]
 pub fn mostrar(
     ui: &mut Ui,
     t: &Tema,
@@ -25,6 +28,7 @@ pub fn mostrar(
     con_diseno: bool,
     nombres: [&str; 2],
     puntas: &Puntas,
+    (p, tubos): (&Proyecto, &[Cruce]),
 ) -> Option<f64> {
     let (r, resp) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
     let g = ui.painter_at(r);
@@ -46,6 +50,7 @@ pub fn mostrar(
         let fin = if con_diseno { q.fin } else { q.terreno };
         (a.min(q.terreno).min(fin), b.max(q.terreno).max(fin))
     });
+    let (z0, z1) = (tubos.iter()).fold((z0, z1), |(a, b), c| (a.min(c.cota - c.radio), b.max(c.cota + c.radio)));
     let ex = f64::from(area.width()) / largo;
     let alto = f64::from(area.height());
     let k = EXAGERACIONES
@@ -111,6 +116,10 @@ pub fn mostrar(
         g.extend(Shape::dashed_line(&natural, Stroke::new(1.4, t.texto_2), 7.0, 3.0));
     } else {
         g.add(Shape::line(natural, PathStroke::new(1.8, t.texto_2)));
+    }
+    for c in tubos {
+        let radios = [(c.radio * ex) as f32, (c.radio * ez) as f32];
+        redes::corte(&g, t, p, c, en(c.distancia, c.cota), radios);
     }
     // Al lado del nombre de la primera punta.
     let corrida = 18.0 + 7.0 * puntas.nombres[0].chars().count() as f32;

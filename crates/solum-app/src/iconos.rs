@@ -82,6 +82,11 @@ const SOLUM: &[(&str, f32, &str)] = &[
         24.0,
         r##"<path d="M3 5h18v14H3z"/><path d="M3 12h18M9 5v14M15 5v14"/>"##,
     ),
+    (
+        "redes",
+        24.0,
+        r##"<circle cx="5" cy="6" r="2.4"/><circle cx="19" cy="18" r="2.4"/><circle cx="7" cy="18" r="2.4"/><path d="M6.8 7.6l10.4 8.8M9.4 18h7.2"/><path d="M13.4 10.4l.4 3.3-3.3.2"/>"##,
+    ),
     ("plataforma", 24.0, r##"<path d="M7 8h10l4 9H3z"/>"##),
     (
         "talud",
