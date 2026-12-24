@@ -24,6 +24,17 @@ pub struct Regla {
     pub bajo: Option<[f64; 2]>,
     /// Escalón horizontal: cada cuánta altura, y su ancho.
     pub banqueta: Option<[f64; 2]>,
+    pub muro: Option<Muro>,
+}
+
+/// Un muro donde el talud no entra, con la altura justa. En corte va al borde del camino y el talud sigue
+/// arriba; en relleno va al pie del talud.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Muro {
+    /// Hasta qué distancia del eje se puede llegar.
+    pub limite: f64,
+    /// Inclinación de su cara, horizontal por vertical. Nunca cero: sería un escalón.
+    pub cara: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -50,6 +61,7 @@ pub enum Cara {
     CorteAlto(usize),
     RellenoAlto(usize),
     Banqueta(usize),
+    Muro,
 }
 
 /// Quiebre de la sección. `cara` es lo que hay entre este y el anterior.
@@ -166,7 +178,10 @@ fn lado(partes: &[Parte], t: &Tipo, rasante: f64, peralte: Option<f64>, terreno:
         (Cara::Relleno, -1.0 / t.talud_relleno)
     };
     let regla = if suelo > z0 { t.regla_corte } else { t.regla_relleno };
-    let cierra = talud(&mut v, terreno, cara, pendiente, regla);
+    let cierra = match regla.muro {
+        Some(m) => con_muro(&mut v, terreno, cara, pendiente, regla, m),
+        None => talud(&mut v, terreno, cara, pendiente, regla),
+    };
     (v, cierra)
 }
 
@@ -217,6 +232,82 @@ fn talud(v: &mut Vec<Nudo>, terreno: &[[f64; 2]], cara: Cara, pendiente: f64, re
         v.push(nudo([d, z], Cara::Banqueta(k)));
     }
     false
+}
+
+/// Como [`talud`], con un muro si no entra. Si no hay terreno donde apoyarlo, queda el talud solo.
+fn con_muro(v: &mut Vec<Nudo>, terreno: &[[f64; 2]], cara: Cara, pendiente: f64, regla: Regla, m: Muro) -> bool {
+    let Some(borde) = v.last().copied() else { return false };
+    let mut libre = v.clone();
+    let cierra = talud(&mut libre, terreno, cara, pendiente, regla);
+    let entra = |v: &[Nudo]| v.last().is_some_and(|n| n.distancia <= m.limite + 1e-9);
+    if cierra && entra(&libre) {
+        *v = libre;
+        return true;
+    }
+    let muro = |[distancia, cota]: [f64; 2]| Nudo {
+        distancia,
+        cota,
+        cara: Cara::Muro,
+    };
+    // Desde el borde del camino hasta el terreno, sin talud.
+    let entero = llegar(terreno, borde.distancia, borde.cota, pendiente.signum() / m.cara);
+    let armado = if cara == Cara::Corte {
+        entero.map(|arriba| {
+            let probar = |alto: f64| {
+                let mut w = v.clone();
+                w.push(muro([borde.distancia + alto * m.cara, borde.cota + alto]));
+                let regla = Regla { bajo: None, ..regla };
+                (talud(&mut w, terreno, cara, pendiente, regla) && entra(&w)).then_some(w)
+            };
+            let (mut poco, mut basta) = (0.0, arriba[1] - borde.cota);
+            let mut mejor = [v.as_slice(), &[muro(arriba)]].concat();
+            for _ in 0..50 {
+                let medio = f64::midpoint(poco, basta);
+                match probar(medio) {
+                    Some(w) => (basta, mejor) = (medio, w),
+                    None => poco = medio,
+                }
+            }
+            mejor
+        })
+    } else {
+        // El talud baja hasta la cara de un muro que se apoya en el límite.
+        let pie = cota(terreno, m.limite).map(|z| [m.limite, z]);
+        let afuera = |n: &Nudo, pie: [f64; 2]| n.distancia - pie[0] + (n.cota - pie[1]) * m.cara;
+        match pie {
+            Some(pie) if afuera(&borde, pie) < 0.0 => {
+                if let Some(u) = libre.last().copied().filter(|_| !cierra) {
+                    libre.push(Nudo {
+                        distancia: u.distancia + 1e4,
+                        cota: u.cota + 1e4 * pendiente,
+                        cara,
+                    });
+                }
+                let desde = v.len();
+                (desde..libre.len()).find(|i| afuera(&libre[*i], pie) >= 0.0).map(|i| {
+                    let (a, b) = (libre[i - 1], libre[i]);
+                    let (p, q) = (afuera(&a, pie), afuera(&b, pie));
+                    let k = p / (p - q);
+                    let altos = (libre[desde..i].iter()).filter(|n| matches!(n.cara, Cara::RellenoAlto(_)));
+                    let corte = Nudo {
+                        distancia: a.distancia + k * (b.distancia - a.distancia),
+                        cota: a.cota + k * (b.cota - a.cota),
+                        // Ahí ya no llega al terreno.
+                        cara: if b.cara == cara {
+                            Cara::RellenoAlto(altos.count())
+                        } else {
+                            b.cara
+                        },
+                    };
+                    [&libre[..i], &[corte, muro(pie)]].concat()
+                })
+            }
+            _ => entero.map(|pie| [v.as_slice(), &[muro(pie)]].concat()),
+        }
+    };
+    let hay = armado.is_some();
+    *v = armado.unwrap_or(libre);
+    hay || cierra
 }
 
 /// Apoya la sección tipo en el terreno, con la calzada a la pendiente de `peralte` de cada lado. El desvío del terreno es positivo a la derecha.

@@ -76,6 +76,7 @@ pub struct Camino {
     pub corte: f64,
     pub relleno: f64,
     pub capas: Vec<Capa>,
+    pub muros: Vec<Muro>,
     pub avisos: Vec<String>,
 }
 
@@ -180,6 +181,19 @@ pub struct Acarreo {
     /// Lo que viaja más que la distancia libre, y su momento por encima de ella.
     pub volumen_largo: f64,
     pub momento_largo: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Muro {
+    pub lado: &'static str,
+    /// «Corte» o «Relleno».
+    pub sostiene: &'static str,
+    pub desde: String,
+    pub hasta: String,
+    pub largo: f64,
+    pub alto_maximo: f64,
+    /// De la cara, vista de frente.
+    pub superficie: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]

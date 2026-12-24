@@ -285,9 +285,21 @@ pub struct SeccionTipo {
     pub banqueta_corte: Option<Banqueta>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub banqueta_relleno: Option<Banqueta>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub muro_corte: Option<Muro>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub muro_relleno: Option<Muro>,
     /// De arriba hacia abajo.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub capas: Vec<Capa>,
+}
+
+/// Muro donde el talud pasaría de una distancia al eje.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Muro {
+    pub limite: f64,
+    /// Horizontal:vertical.
+    pub cara: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

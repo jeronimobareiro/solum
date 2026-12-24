@@ -17,7 +17,7 @@ mod sobreancho;
 mod visibilidad;
 
 pub use controles::{Control, Limites, Regla, controlar};
-pub use corredor::{Armada, Cara, Nudo, Parte, Regla as ReglaDeTalud, Tipo, armar};
+pub use corredor::{Armada, Cara, Muro, Nudo, Parte, Regla as ReglaDeTalud, Tipo, armar};
 pub use masas::{Acarreo, Masas, Resto};
 pub use peralte::{CurvaPeraltada, Giro, Peralte, Transicion, curvas};
 pub use planta::{Clase, Eje, Error, Lugar, Tramo, Vertice};

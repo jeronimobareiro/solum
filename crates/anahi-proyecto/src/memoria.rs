@@ -358,6 +358,7 @@ impl Proyecto {
         for (e, t) in self.ejes.iter().zip(&self.trazados) {
             for (clase, a, b) in t.lineas() {
                 let clase = match clase {
+                    Cara::Muro => Clase::Muro,
                     Cara::Corte => Clase::PieCorte,
                     Cara::Relleno => Clase::PieRelleno,
                     Cara::Parte(_) => Clase::BordeDeCamino,
@@ -1091,6 +1092,47 @@ fn camino(c: &Camino, e: &slm::Eje) -> Vec<Bloque> {
             nota: "Volumen colocado y compactado.".to_owned(),
         }));
     }
+    if !c.muros.is_empty() {
+        let largo = c.muros.iter().map(|m| m.largo).sum();
+        let superficie = c.muros.iter().map(|m| m.superficie).sum();
+        bloques.push(Bloque::Tabla(Tabla {
+            titulo: "Muros".to_owned(),
+            columnas: columnas([
+                "Lado",
+                "Sostiene",
+                "Desde",
+                "Hasta",
+                "Largo (m)",
+                "Alto máx. (m)",
+                "Cara (m²)",
+            ]),
+            filas: (c.muros.iter())
+                .map(|m| {
+                    vec![
+                        m.lado.into(),
+                        m.sostiene.into(),
+                        m.desde.as_str().into(),
+                        m.hasta.as_str().into(),
+                        Celda::Numero(m.largo, 2),
+                        Celda::Numero(m.alto_maximo, 2),
+                        Celda::Numero(m.superficie, 1),
+                    ]
+                })
+                .collect(),
+            total: Some(vec![
+                "Total".into(),
+                "".into(),
+                "".into(),
+                "".into(),
+                Celda::Numero(largo, 2),
+                "".into(),
+                Celda::Numero(superficie, 1),
+            ]),
+            nota: "Solo la forma: alto desde el terreno o desde el borde del camino, sin el cimiento. La estabilidad, \
+                   el drenaje y el espesor de cada muro se calculan aparte, y su volumen no está descontado."
+                .to_owned(),
+        }));
+    }
     bloques
 }
 
@@ -1112,6 +1154,15 @@ fn reglas(t: &slm::SeccionTipo) -> String {
                 " En {que}, una banqueta de {} m cada {} m de alto.",
                 corto(b.ancho),
                 corto(b.cada)
+            );
+        }
+    }
+    for (que, m) in [("corte", t.muro_corte), ("relleno", t.muro_relleno)] {
+        if let Some(m) = m {
+            s += &format!(
+                " Donde el talud de {que} pasaría de {} m del eje va un muro, con su cara a {}:1.",
+                corto(m.limite),
+                corto(m.cara)
             );
         }
     }

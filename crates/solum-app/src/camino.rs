@@ -311,6 +311,19 @@ fn reglas_de_talud(
     cambio
 }
 
+fn muro(ui: &mut Ui, t: &Tema, que: &str, m: &mut Option<slm::Muro>) -> bool {
+    let mut hay = m.is_some();
+    let mut cambio = ui.checkbox(&mut hay, format!("Muro en {que}")).changed();
+    if cambio {
+        *m = hay.then_some(slm::Muro { limite: 8.0, cara: 0.1 });
+    }
+    if let Some(m) = m {
+        cambio |= campo(ui, t, "Hasta", &mut m.limite, " m del eje", 0.0..=1000.0);
+        cambio |= campo(ui, t, "Cara", &mut m.cara, " : 1", 0.01..=1.0);
+    }
+    cambio
+}
+
 /// Un límite que se puede dejar sin controlar.
 fn limite(
     ui: &mut Ui,
@@ -698,6 +711,25 @@ fn seccion_tipo(ui: &mut Ui, t: &Tema, e: &mut slm::Eje, trazado: &Trazado) -> b
         let (bajo, banqueta) = (&mut s.relleno_bajo, &mut s.banqueta_relleno);
         cambio |= reglas_de_talud(ui, t, "relleno", s.talud_relleno, bajo, banqueta);
     });
+    ui.collapsing("Muros", |ui| {
+        let nota = "Donde el talud no entra en el ancho disponible, Solum pone un muro con la altura justa.";
+        parrafo(ui, nota, t.texto_3);
+        cambio |= muro(ui, t, "corte", &mut s.muro_corte);
+        cambio |= muro(ui, t, "relleno", &mut s.muro_relleno);
+        for m in trazado.muros() {
+            let texto = format!(
+                "{}, en {}: de {} a {}, {} m de largo, hasta {} m de alto y {} m² de cara.",
+                if m.derecha { "Derecha" } else { "Izquierda" },
+                if m.corte { "corte" } else { "relleno" },
+                trazado.escrita(m.desde, 0),
+                trazado.escrita(m.hasta, 0),
+                num(m.largo, 1),
+                num(m.alto, 2),
+                num(m.superficie, 1)
+            );
+            parrafo(ui, texto, t.texto_2);
+        }
+    });
     ui.label(RichText::new("Capas del paquete, de arriba hacia abajo").color(t.texto_2));
     let mut quitar = None;
     for (i, c) in s.capas.iter_mut().enumerate() {
@@ -918,6 +950,7 @@ fn construido(g: &Painter, t: &Tema, trazado: &Trazado, xy: &impl Fn([f64; 2]) -
             Cara::Corte | Cara::CorteAlto(_) => mezcla(t.panel, t.corte, 0.14),
             Cara::Relleno | Cara::RellenoAlto(_) => mezcla(t.panel, t.relleno, 0.14),
             Cara::Banqueta(_) => mezcla(t.panel, t.texto_3, 0.08),
+            Cara::Muro => t.texto_2,
             Cara::Parte(_) if paquete => mezcla(t.panel, t.texto_3, 0.35),
             Cara::Parte(_) => mezcla(t.panel, t.texto_3, 0.16),
         };
@@ -930,6 +963,7 @@ fn construido(g: &Painter, t: &Tema, trazado: &Trazado, xy: &impl Fn([f64; 2]) -
     g.add(Shape::mesh(fondo));
     for (cara, a, b) in trazado.lineas() {
         let s = match cara {
+            Cara::Muro => Stroke::new(3.0, t.texto),
             Cara::Corte => Stroke::new(1.6, t.corte),
             Cara::Relleno => Stroke::new(1.6, t.relleno),
             Cara::Parte(_) => Stroke::new(0.9, t.texto_2),

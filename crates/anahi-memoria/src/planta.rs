@@ -36,6 +36,7 @@ impl Clase {
             Self::Banqueta => "Banqueta o franja",
             Self::Eje => "Eje",
             Self::BordeDeCamino => "Borde del camino",
+            Self::Muro => "Muro",
             Self::Lote => "Lindero",
             Self::RedCloacal => "Red cloacal",
             Self::RedPluvial => "Red pluvial",
@@ -62,6 +63,7 @@ impl Clase {
             Self::Banqueta => (0xC25934, 0.5, None),
             Self::Eje => (0xC25934, 1.0, None),
             Self::BordeDeCamino => (0x55504D, 0.5, None),
+            Self::Muro => (0x1F1713, 2.0, None),
             Self::Lote => (0x6A4C93, 1.0, None),
             // Con rayas distintas, para que se reconozcan también en blanco y negro.
             Self::RedCloacal => (0x6F4B9B, 1.4, None),

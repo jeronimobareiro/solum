@@ -170,6 +170,7 @@ pub enum Clase {
     Eje,
     /// Borde de calzada, banquina o cuneta.
     BordeDeCamino,
+    Muro,
     /// Lindero de un lote.
     Lote,
     /// Eje de los tubos de cada red.

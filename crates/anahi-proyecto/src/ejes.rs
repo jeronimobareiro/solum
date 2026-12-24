@@ -2,7 +2,7 @@
 //! Ejes del proyecto: planta, rasante, perfil del terreno, secciones y su volumen.
 
 use anahi_eje::{
-    Areas, Armada, Cara, Clase, Control, Ecuacion, Eje, Giro, Limites, Masas, Nudo, Parte, Peralte, Progresivas,
+    Areas, Armada, Cara, Clase, Control, Ecuacion, Eje, Giro, Limites, Masas, Muro, Nudo, Parte, Peralte, Progresivas,
     Quiebre, Rasante, Regla, ReglaDeTalud, Sobreancho, Tipo, Vertice, Volumen, areas, armar, controlar, despeje, texto,
     volumen,
 };
@@ -44,6 +44,22 @@ pub struct Camino {
     pub avisos: Vec<String>,
     /// Dónde se junta con otro camino que está a otra cota: distancia, y la cota del otro.
     pub desniveles: Vec<(f64, f64)>,
+}
+
+/// Un muro seguido, con sus distancias sobre el eje.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TramoDeMuro {
+    pub derecha: bool,
+    /// Si sostiene un corte o un relleno.
+    pub corte: bool,
+    pub desde: f64,
+    pub hasta: f64,
+    /// En planta, por el muro.
+    pub largo: f64,
+    /// El mayor.
+    pub alto: f64,
+    /// De la cara, vista de frente.
+    pub superficie: f64,
 }
 
 /// Triángulo del camino: qué es, si lleva paquete y sus vértices.
@@ -391,6 +407,8 @@ pub(crate) fn base(e: &slm::Eje, origen: [f64; 2]) -> Result<Base, String> {
             && ([t.corte_bajo, t.relleno_bajo].iter().flatten()).all(|b| (0.0..=1000.0).contains(&b.hasta))
             && ([t.banqueta_corte, t.banqueta_relleno].iter().flatten())
                 .all(|b| (0.1..=1000.0).contains(&b.cada) && (0.0..=1000.0).contains(&b.ancho))
+            && ([t.muro_corte, t.muro_relleno].iter().flatten())
+                .all(|m| (0.0..=1000.0).contains(&m.limite) && (0.01..=1.0).contains(&m.cara))
             && t.izquierda.iter().chain(&t.derecha).all(|p| p.pendiente.abs() <= 10.0)
             && t.izquierda.len().max(t.derecha.len()) <= 50;
         if !sensata {
@@ -639,9 +657,13 @@ fn trazar(c: &Cortador, e: &slm::Eje, b: Base) -> Trazado {
 }
 
 fn tipo(t: &slm::SeccionTipo) -> Tipo {
-    let regla = |bajo: Option<slm::TaludBajo>, banqueta: Option<slm::Banqueta>| ReglaDeTalud {
+    let regla = |bajo: Option<slm::TaludBajo>, banqueta: Option<slm::Banqueta>, muro: Option<slm::Muro>| ReglaDeTalud {
         bajo: bajo.map(|b| [b.hasta, b.talud]),
         banqueta: banqueta.map(|b| [b.cada, b.ancho]),
+        muro: muro.map(|m| Muro {
+            limite: m.limite,
+            cara: m.cara,
+        }),
     };
     let partes = |v: &[slm::Parte]| {
         (v.iter())
@@ -658,8 +680,8 @@ fn tipo(t: &slm::SeccionTipo) -> Tipo {
         lados: [partes(&t.izquierda), partes(&t.derecha)],
         talud_corte: t.talud_corte,
         talud_relleno: t.talud_relleno,
-        regla_corte: regla(t.corte_bajo, t.banqueta_corte),
-        regla_relleno: regla(t.relleno_bajo, t.banqueta_relleno),
+        regla_corte: regla(t.corte_bajo, t.banqueta_corte, t.muro_corte),
+        regla_relleno: regla(t.relleno_bajo, t.banqueta_relleno, t.muro_relleno),
         espesor: t.capas.iter().map(|c| c.espesor).sum(),
     }
 }
@@ -1003,6 +1025,57 @@ impl Trazado {
         salida
     }
 
+    /// Los muros, de punta a punta. Entre una sección que tiene y una que no, el alto va parejo hasta cero.
+    pub fn muros(&self) -> Vec<TramoDeMuro> {
+        let pares = self.pares();
+        let mut salida: Vec<TramoDeMuro> = Vec::new();
+        for (derecha, corte) in [(false, true), (false, false), (true, true), (true, false)] {
+            let i = usize::from(derecha);
+            let primero = salida.len();
+            // Alto, y el pie o el borde del que sale.
+            let muro = |(s, a): &(f64, Armada)| {
+                let w = a.lados[i].windows(2).find(|w| w[1].cara == Cara::Muro);
+                let alto = w.map_or(0.0, |w| w[1].cota - w[0].cota);
+                let base = w.map(|w| w[0].distancia).or(a.lados[i].last().map(|n| n.distancia));
+                let lugar = self.eje.en(*s)?.al_costado(base? * if derecha { 1.0 } else { -1.0 });
+                Some((if corte { alto } else { -alto }.max(0.0), lugar))
+            };
+            for [a, b] in &pares {
+                let (Some((h0, p)), Some((h1, q))) = (muro(a), muro(b)) else {
+                    continue;
+                };
+                if h0.max(h1) <= 0.0 {
+                    continue;
+                }
+                // Donde el muro empieza, su otra punta es la del que ya hay.
+                let largo = if h0.min(h1) > 0.0 {
+                    (q[0] - p[0]).hypot(q[1] - p[1])
+                } else {
+                    b.0 - a.0
+                };
+                let sigue = salida.len() > primero && salida.last().is_some_and(|m| (m.hasta - a.0).abs() < 1e-9);
+                if !sigue {
+                    salida.push(TramoDeMuro {
+                        derecha,
+                        corte,
+                        desde: a.0,
+                        hasta: b.0,
+                        largo: 0.0,
+                        alto: 0.0,
+                        superficie: 0.0,
+                    });
+                }
+                if let Some(m) = salida.last_mut() {
+                    m.hasta = b.0;
+                    m.largo += largo;
+                    m.alto = m.alto.max(h0).max(h1);
+                    m.superficie += largo * f64::midpoint(h0, h1);
+                }
+            }
+        }
+        salida
+    }
+
     /// Superficie del camino en triángulos, y el terreno que ocupa.
     pub fn malla(&self) -> (Vec<CaraDeCamino>, Vec<[[f64; 2]; 3]>) {
         let (mut caras, mut huella) = (Vec::new(), Vec::new());
@@ -1227,6 +1300,17 @@ impl Trazado {
                     nombre: c.nombre.clone(),
                     espesor: c.espesor,
                     volumen: *v,
+                })
+                .collect(),
+            muros: (self.muros().iter())
+                .map(|m| salidas::Muro {
+                    lado: if m.derecha { "Derecha" } else { "Izquierda" },
+                    sostiene: if m.corte { "Corte" } else { "Relleno" },
+                    desde: self.escrita(m.desde, 2),
+                    hasta: self.escrita(m.hasta, 2),
+                    largo: m.largo,
+                    alto_maximo: m.alto,
+                    superficie: m.superficie,
                 })
                 .collect(),
             avisos,
@@ -1880,6 +1964,61 @@ mod pruebas {
         let q = Proyecto::desde(slm::leer(&slm::escribir(&p.documento()).unwrap()).unwrap(), "x").unwrap();
         assert_eq!((&q.ejes, q.trazados[0].total), (&p.ejes, p.trazados[0].total));
         e[0].tipo.as_mut().unwrap().banqueta_corte = Some(slm::Banqueta { cada: 0.0, ancho: 1.0 });
+        assert!(p.poner_ejes(e).is_err());
+    }
+
+    /// Terraplén parejo de 3 m con el talud cortado a 6 m del eje: el muro es el mismo de punta a punta.
+    #[test]
+    fn los_muros_del_camino() {
+        let mut p = con_eje(&[[-60.0, -20.0], [0.0, 10.0], [60.0, -5.0]]);
+        let mut e = p.ejes.clone();
+        e[0].rasante = p.rasante_propuesta(0).unwrap();
+        for q in &mut e[0].rasante {
+            q.cota += 4.0;
+        }
+        e[0].secciones.izquierda = 25.0;
+        e[0].secciones.derecha = 25.0;
+        let mut t = calle();
+        e[0].tipo = Some(t.clone());
+        p.poner_ejes(e.clone()).unwrap();
+        let sin = p.trazados[0].camino.as_ref().unwrap().total.prismoidal;
+        assert!(p.trazados[0].muros().is_empty());
+        t.muro_relleno = Some(slm::Muro { limite: 6.0, cara: 0.1 });
+        e[0].tipo = Some(t);
+        p.poner_ejes(e.clone()).unwrap();
+        let camino = p.trazados[0].camino.as_ref().unwrap();
+        let v = camino.total.prismoidal;
+        assert!(v[1] < sin[1], "{v:?} {sin:?}");
+        for (_, a) in &camino.tramos {
+            for n in a
+                .lados
+                .iter()
+                .filter_map(|l| l.last())
+                .filter(|n| n.cara != Cara::Corte)
+            {
+                assert!(n.distancia <= 6.0 + 1e-6, "{n:?}");
+            }
+        }
+        // Lo que dicen los tramos es la cara de los triángulos, vista de frente.
+        let muros = p.trazados[0].muros();
+        assert!(
+            muros.iter().all(|m| !m.corte && m.alto > 1.0 && m.largo > 10.0),
+            "{muros:?}"
+        );
+        let (caras, _) = p.trazados[0].malla();
+        let neto = neto_por_malla(&p, &caras);
+        assert!((neto - (v[0] - v[1])).abs() < 0.03 * (v[0] + v[1]), "{neto} {v:?}");
+        let frente: f64 = (caras.iter().filter(|c| c.0 == Cara::Muro))
+            .map(|(_, _, [a, b, c])| {
+                let (u, w) = ([0, 1, 2].map(|k| b[k] - a[k]), [0, 1, 2].map(|k| c[k] - a[k]));
+                (u[1] * w[2] - u[2] * w[1]).hypot(u[2] * w[0] - u[0] * w[2]) / 2.0
+            })
+            .sum();
+        let suma: f64 = muros.iter().map(|m| m.superficie).sum();
+        assert!((frente - suma).abs() < 0.03 * suma, "{frente} {suma}");
+        let q = Proyecto::desde(slm::leer(&slm::escribir(&p.documento()).unwrap()).unwrap(), "x").unwrap();
+        assert_eq!((&q.ejes, q.trazados[0].muros()), (&p.ejes, muros));
+        e[0].tipo.as_mut().unwrap().muro_relleno = Some(slm::Muro { limite: 6.0, cara: 0.0 });
         assert!(p.poner_ejes(e).is_err());
     }
 

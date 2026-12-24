@@ -386,6 +386,7 @@ impl Proyecto {
         for t in &self.trazados {
             for (cara, a, b) in t.lineas() {
                 let clase = match cara {
+                    Cara::Muro => Clase::Muro,
                     Cara::Corte => Clase::PieCorte,
                     Cara::Relleno => Clase::PieRelleno,
                     Cara::Parte(_) => Clase::BordeDeCamino,

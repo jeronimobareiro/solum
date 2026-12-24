@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #![allow(clippy::unwrap_used)]
 
-use anahi_eje::{Areas, Cara, Parte, ReglaDeTalud, Tipo, armar, volumen};
+use anahi_eje::{Areas, Cara, Muro, Parte, ReglaDeTalud, Tipo, armar, volumen};
 
 fn cerca(a: f64, b: f64, tol: f64) {
     assert!((a - b).abs() < tol, "{a} no es {b}");
@@ -93,7 +93,7 @@ fn banquetas_en_taludes_altos() {
     let llano = [[-80.0, 10.0], [80.0, 10.0]];
     let regla = ReglaDeTalud {
         banqueta: Some([5.0, 2.0]),
-        bajo: None,
+        ..ReglaDeTalud::default()
     };
     let t = Tipo {
         regla_corte: regla,
@@ -139,7 +139,7 @@ fn el_talud_puede_terminar_en_la_banqueta() {
     let t = Tipo {
         regla_corte: ReglaDeTalud {
             banqueta: Some([5.0, 2.0]),
-            bajo: None,
+            ..ReglaDeTalud::default()
         },
         ..tipo()
     };
@@ -156,8 +156,8 @@ fn el_talud_puede_terminar_en_la_banqueta() {
 fn un_talud_bajo_puede_ser_mas_tendido() {
     let t = Tipo {
         regla_relleno: ReglaDeTalud {
-            banqueta: None,
             bajo: Some([2.0, 3.0]),
+            ..ReglaDeTalud::default()
         },
         ..tipo()
     };
@@ -168,4 +168,81 @@ fn un_talud_bajo_puede_ser_mas_tendido() {
     // Con 1,93 m usa 3:1, y con 2,43 m vuelve a 1,5:1.
     cerca(pie(12.0), 3.5 + 3.0 * 1.93, 1e-9);
     cerca(pie(12.5), 3.5 + 1.5 * 2.43, 1e-9);
+}
+
+fn con_muro(limite: f64) -> Tipo {
+    let regla = ReglaDeTalud {
+        muro: Some(Muro { limite, cara: 0.1 }),
+        ..ReglaDeTalud::default()
+    };
+    Tipo {
+        regla_corte: regla,
+        regla_relleno: regla,
+        ..tipo()
+    }
+}
+
+#[test]
+fn un_muro_al_pie_del_terraplen() {
+    // 5,93 m de alto y 4 m de ancho para bajarlos: el talud solo pediría 8,895 m.
+    let llano = [[-80.0, 10.0], [80.0, 10.0]];
+    let s = armar(&con_muro(7.5), 16.0, None, &llano);
+    let v = &s.lados[1];
+    assert_eq!((v[2].cara, v[3].cara), (Cara::RellenoAlto(0), Cara::Muro));
+    // Talud y cara juntos: 1,5 · (5,93 − h) + 0,1 · h = 4.
+    let h = (1.5 * 5.93 - 4.0) / 1.4;
+    cerca(v[2].cota - 10.0, h, 1e-9);
+    cerca(v[3].distancia, 7.5, 1e-9);
+    cerca(v[3].cota, 10.0, 1e-9);
+    let ancho = 1.5 * (5.93 - h);
+    let lado = 3.5 * (6.0 + 5.93) / 2.0 + ancho * (5.93 + h) / 2.0 + 0.1 * h * h / 2.0;
+    cerca(s.areas.relleno, 2.0 * lado, 1e-9);
+    assert_eq!(s.cierra, [true, true]);
+}
+
+#[test]
+fn un_muro_al_borde_de_la_trinchera() {
+    // Desde el fondo de la cuneta, a 4,5 m, hay que subir 6,57 m y hay 3 m de ancho.
+    let llano = [[-80.0, 10.0], [80.0, 10.0]];
+    let s = armar(&con_muro(7.5), 4.0, None, &llano);
+    let v = &s.lados[0];
+    assert_eq!((v[3].cara, v[4].cara), (Cara::Muro, Cara::Corte));
+    // 0,1 · h + 1 · (6,57 − h) = 3.
+    let h = (6.57 - 3.0) / 0.9;
+    cerca(v[3].cota - v[2].cota, h, 1e-8);
+    cerca(v[4].distancia, 7.5, 1e-8);
+    cerca(v[4].cota, 10.0, 1e-9);
+}
+
+#[test]
+fn el_muro_va_solo_si_hace_falta() {
+    let llano = [[-80.0, 10.0], [80.0, 10.0]];
+    // Donde el talud entra, la sección es la de siempre.
+    for z in [4.0, 16.0] {
+        assert_eq!(armar(&con_muro(20.0), z, None, &llano), armar(&tipo(), z, None, &llano));
+        // Sin lugar para nada de talud, el muro es entero.
+        let s = armar(&con_muro(0.0), z, None, &llano);
+        let n = s.lados[0].len();
+        let (a, b) = (s.lados[0][n - 2], s.lados[0][n - 1]);
+        assert_eq!((b.cara, s.cierra), (Cara::Muro, [true, true]));
+        cerca(b.cota, 10.0, 1e-9);
+        cerca(b.distancia - a.distancia, 0.1 * (b.cota - a.cota).abs(), 1e-9);
+    }
+}
+
+#[test]
+fn el_muro_del_terraplen_corta_en_la_banqueta() {
+    let llano = [[-80.0, 10.0], [80.0, 10.0]];
+    let mut t = con_muro(12.5);
+    t.regla_relleno.banqueta = Some([5.0, 2.0]);
+    let s = armar(&t, 22.0, None, &llano);
+    let caras: Vec<Cara> = s.lados[1].iter().skip(2).map(|n| n.cara).collect();
+    assert_eq!(caras, [Cara::RellenoAlto(0), Cara::Banqueta(0), Cara::Muro]);
+    let pie = s.lados[1].last().unwrap();
+    cerca(pie.distancia, 12.5, 1e-9);
+    cerca(s.lados[1][3].cota, 16.93, 1e-9);
+    // Sin terreno hasta el pie del talud, el muro igual cierra.
+    let corto = [[-12.0, 10.0], [12.0, 10.0]];
+    assert_eq!(armar(&tipo(), 22.0, None, &corto).cierra, [false; 2]);
+    assert_eq!(armar(&con_muro(9.0), 22.0, None, &corto).cierra, [true; 2]);
 }
