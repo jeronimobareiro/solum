@@ -22,7 +22,7 @@ pub use explanacion::{Abierto, Explanacion, Pieza, Plataforma, Suelo, Talud, Vol
 pub use inclinacion::{Inclinacion, inclinacion, redondear};
 pub use inglete::Distancias;
 pub use lineas::{Cruce, TOLERANCIA_CRUCE, cruce_propio, dentro, paralela};
-pub use perfil::{Banqueta, Franja};
+pub use perfil::{Banqueta, Caida, Franja};
 pub use simplificar::simplificar;
 pub use suavizar::suavizar;
 

@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 
 use anahi_dxf::{Coordenada, obra};
 use anahi_formato::landxml;
-use anahi_formato::slm::{Clase, Origen, Tipo};
+use anahi_formato::slm::{self, Clase, Origen, Tipo};
 use anahi_geom::{Punto, Volumen};
 use serde::Serialize;
 
@@ -102,8 +102,10 @@ pub struct Plataforma {
     pub franjas: Vec<[f64; 2]>,
     pub banqueta_corte: Option<Banqueta>,
     pub banqueta_relleno: Option<Banqueta>,
-    /// Norte y este.
-    pub vertices: Vec<[f64; 2]>,
+    /// Tangente, y grados desde el norte hacia donde baja.
+    pub caida: Option<[f64; 2]>,
+    /// Norte, este y cota.
+    pub vertices: Vec<[f64; 3]>,
     pub volumen: Movimiento,
 }
 
@@ -235,8 +237,9 @@ impl Proyecto {
                         .forma
                         .vertices
                         .iter()
-                        .map(|[x, y]| [self.origen[1] + y, self.origen[0] + x])
+                        .map(|[x, y]| [self.origen[1] + y, self.origen[0] + x, o.forma.cota_en([*x, *y])])
                         .collect(),
+                    caida: o.forma.caida.map(|c| [c.pendiente, c.acimut]),
                     volumen: self.movimiento(self.explanacion.volumenes.get(k).copied().unwrap_or_default()),
                 })
                 .collect(),
@@ -330,7 +333,13 @@ impl Proyecto {
                 .map(|c| c.map(|i| punto(&self.tin.vertices[i])))
                 .collect(),
             plataformas: (self.plataformas.iter())
-                .map(|o| o.forma.vertices.iter().map(|[x, y]| en(*x, *y, o.forma.cota)).collect())
+                .map(|o| {
+                    o.forma
+                        .vertices
+                        .iter()
+                        .map(|[x, y]| en(*x, *y, o.forma.cota_en([*x, *y])))
+                        .collect()
+                })
                 .collect(),
             pie_corte: pie(true),
             pie_relleno: pie(false),
@@ -457,6 +466,35 @@ impl Proyecto {
         (vertices, caras)
     }
 
+    /// Proyecto nuevo que tiene como terreno la superficie final de este: el diseño unido al terreno natural.
+    pub fn desde_superficie_final(&self, fecha: [&str; 2]) -> Result<Self, String> {
+        let (vertices, caras) = self.malla_final();
+        let vertices = (vertices.iter())
+            .map(|p| [self.origen[1] + p.y, self.origen[0] + p.x, p.z])
+            .collect();
+        let nombre = format!("{} terminado", self.nombre);
+        let superficie = landxml::Superficie {
+            nombre: "Superficie final",
+            vertices,
+            caras,
+        };
+        // Pasa por un archivo, como si viniera de otro programa: así el proyecto guarda de dónde salió.
+        let texto = landxml::escribir(&nombre, &self.sistema, std::iter::empty(), &[superficie], fecha);
+        let l = landxml::leer(&texto)?;
+        let fuente = slm::Fuente {
+            archivo: format!("{nombre}.xml"),
+            original: texto.into_bytes(),
+            origen: Origen::LandXml,
+            sistema_original: None,
+            puntos: l.puntos.into(),
+            caras: l.superficie.map_or_else(Vec::new, |s| s.caras),
+        };
+        let mut p = Self::importado(fuente, Vec::new(), Vec::new(), self.repetidos, &self.sistema)?;
+        p.nombre = nombre;
+        p.caratula = self.caratula.clone();
+        Ok(p)
+    }
+
     /// Puntos en uso, el terreno natural y, si hay plataformas, la superficie final.
     ///
     /// `fecha` es `AAAA-MM-DD` y `HH:MM:SS`.
@@ -506,7 +544,6 @@ impl Proyecto {
 mod pruebas {
     use std::sync::Arc;
 
-    use anahi_formato::slm;
     use anahi_formato::texto;
     use anahi_geom::{Repetidos, Tin};
 
@@ -522,6 +559,31 @@ mod pruebas {
         })
         .unwrap();
         p
+    }
+
+    #[test]
+    fn la_superficie_final_sirve_de_terreno() {
+        let p = proyecto();
+        let q = p.desde_superficie_final(["2026-12-23", "19:00:00"]).unwrap();
+        assert!((q.resumen.area - p.resumen.area).abs() < 1e-3);
+        let (mut afuera, mut adentro) = (0, 0);
+        for i in 0..150 {
+            for j in 0..75 {
+                let (x, y) = (p.esquina[0] + f64::from(i) + 0.37, p.esquina[1] + f64::from(j) + 0.41);
+                let Some((z, fin)) = p.cotas(x, y) else { continue };
+                let [e, n] = [x + p.origen[0] - q.origen[0], y + p.origen[1] - q.origen[1]];
+                let nueva = q.tin.cota(e, n).unwrap();
+                assert!((nueva - fin).abs() < 1e-6, "{x} {y}: {nueva} {fin}");
+                // Fuera del diseño, el terreno queda idéntico.
+                if fin == z { afuera += 1 } else { adentro += 1 }
+            }
+        }
+        assert!(afuera > 5000 && adentro > 900, "{afuera} {adentro}");
+        // Comparar el terreno con esa superficie da el mismo movimiento.
+        let c = anahi_geom::comparar(&p.tin, &q.tin);
+        if p.origen == q.origen {
+            assert!((c.volumen.corte - p.volumen().corte).abs() < 1e-3);
+        }
     }
 
     #[test]

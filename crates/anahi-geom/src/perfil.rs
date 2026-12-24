@@ -23,6 +23,15 @@ pub enum Franja {
     Ancho { ancho: f64, pendiente: f64 },
 }
 
+/// Pendiente de una plataforma, para que el agua no quede encima.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Caida {
+    /// Tangente: 0,02 es 2 %.
+    pub pendiente: f64,
+    /// Hacia dónde baja, en grados desde el norte y en el sentido del reloj.
+    pub acimut: f64,
+}
+
 /// Un talud que busca el terreno: a la distancia `d` subió o bajó `en(d)`.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Ladera {
@@ -116,6 +125,8 @@ impl Ladera {
 pub(crate) struct Perfil {
     /// Distancia y cota donde termina cada franja. La primera entrada es el borde.
     nudos: Vec<[f64; 2]>,
+    /// Lo que la plataforma se aparta de su cota: `x·[0] + y·[1] + [2]`. Franjas y taludes la siguen.
+    plano: [f64; 3],
     pub corte: Ladera,
     pub relleno: Ladera,
 }
@@ -127,9 +138,15 @@ impl Perfil {
         let z = nudos[nudos.len() - 1][1];
         Self {
             nudos,
+            plano: plano(f),
             corte: Ladera::nueva(f.talud_corte, f.banqueta_corte, cotas[1] - z),
             relleno: Ladera::nueva(f.talud_relleno, f.banqueta_relleno, z - cotas[0]),
         }
+    }
+
+    /// Lo que hay que sumar en ese lugar a las cotas del perfil.
+    pub fn desvio(&self, x: f64, y: f64) -> f64 {
+        self.plano[0] * x + self.plano[1] * y + self.plano[2]
     }
 
     /// Hasta dónde llega la obra y con qué cota.
@@ -175,6 +192,28 @@ impl Perfil {
         v.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
         v
     }
+}
+
+/// Plano de la caída, que vale cero en el centro de la plataforma.
+pub(crate) fn plano(f: &Plataforma) -> [f64; 3] {
+    let Some(c) = f.caida else { return [0.0; 3] };
+    let (s, k) = c.acimut.to_radians().sin_cos();
+    let (gx, gy) = (-c.pendiente * s, -c.pendiente * k);
+    let [x, y] = f.centro();
+    [gx, gy, -gx * x - gy * y]
+}
+
+/// Las cotas de todo, abiertas lo que pueda apartarse una plataforma inclinada en esa zona.
+pub(crate) fn con_caida(cotas: [f64; 2], plataformas: &[Plataforma], zona: [f64; 4]) -> [f64; 2] {
+    let peor = |f: &Plataforma| {
+        let p = plano(f);
+        let esquinas = [(0, 1), (2, 1), (0, 3), (2, 3)];
+        (esquinas.iter())
+            .map(|(i, j)| (p[0] * zona[*i] + p[1] * zona[*j] + p[2]).abs())
+            .fold(0.0, f64::max)
+    };
+    let mas = 2.0 * plataformas.iter().map(peor).fold(0.0, f64::max);
+    [cotas[0] - mas, cotas[1] + mas]
 }
 
 /// Distancia y cota donde empieza la primera franja y donde termina cada una. Las que no tienen ancho no cuentan.

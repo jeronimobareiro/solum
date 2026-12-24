@@ -31,7 +31,7 @@ use crate::seccion;
 use crate::tematico::{self, Color};
 use crate::trazo::{Que, Trazo};
 use crate::vista3d::{self, Malla, Orbita};
-use anahi_geom::{Banqueta, Franja, Plataforma};
+use anahi_geom::{Banqueta, Caida, Franja, Plataforma};
 use anahi_proyecto::sistema;
 use anahi_proyecto::{EQUIDISTANCIAS, Estado, Obra, Proyecto, lado_propuesto, rectangulo, vertices_de};
 
@@ -370,6 +370,16 @@ impl Ventana {
             Accion::Importar(ruta) => {
                 if let Some(r) = ruta.or_else(importar::elegir_archivo) {
                     self.abrir_puntos(&r);
+                }
+            }
+            Accion::Terminar => {
+                let [dia, hora] = anahi_proyecto::fecha::ahora();
+                match self.p.desde_superficie_final([&dia, &hora]) {
+                    Ok(p) => {
+                        self.archivo = Archivo::sin_guardar(p.estado());
+                        self.mostrar_proyecto(p);
+                    }
+                    Err(e) => self.aviso = Some(("No se pudo usar la superficie final", e)),
                 }
             }
         }
@@ -1300,6 +1310,12 @@ impl Ventana {
                             grupo(ui, "Altura máxima");
                             dato(ui, t, "Corte", &format!("{} m", num(p.alturas[0], 2)));
                             dato(ui, t, "Relleno", &format!("{} m", num(p.alturas[1], 2)));
+                            grupo(ui, "Superficie final");
+                            if ui.button("Usarla como terreno").clicked() {
+                                pedido = Some(Pedido::Terminar);
+                            }
+                            let nota = "Abre un proyecto nuevo donde el diseño ya es parte del terreno, para seguir con otra etapa.";
+                            ui.label(RichText::new(nota).color(t.texto_3));
                         }
                     }
                 });
@@ -1346,6 +1362,10 @@ impl Ventana {
             }
             Some(Pedido::Plataformas(v)) => self.cambiar_plataformas(v),
             Some(Pedido::BorrarPlataforma(k)) => self.borrar_plataforma(k),
+            Some(Pedido::Terminar) => {
+                let ctx = ui.ctx().clone();
+                self.pedir(&ctx, Accion::Terminar);
+            }
             Some(Pedido::Comparar) => self.comparar(),
             Some(Pedido::QuitarComparado) => {
                 self.cambiar(Estado {
@@ -2103,6 +2123,24 @@ fn editar_plataforma(ui: &mut Ui, t: &Tema, p: &Proyecto, k: usize, rechazo: Opt
     let f = &mut o.forma;
     let cotas = p.cota_min - 50.0..=p.cota_max + 50.0;
     cambio |= campo(ui, t, "Cota", &mut f.cota, " m", cotas, 0.05);
+    let mut inclinada = f.caida.is_some();
+    if ui.checkbox(&mut inclinada, "Con caída").changed() {
+        f.caida = inclinada.then_some(Caida {
+            pendiente: 0.02,
+            acimut: 180.0,
+        });
+        cambio = true;
+    }
+    if let Some(c) = &mut f.caida {
+        let mut por_ciento = c.pendiente * 100.0;
+        if campo(ui, t, "Pendiente", &mut por_ciento, " %", 0.0..=50.0, 0.1) {
+            c.pendiente = por_ciento / 100.0;
+            cambio = true;
+        }
+        cambio |= campo(ui, t, "Baja hacia", &mut c.acimut, "° del norte", 0.0..=360.0, 1.0);
+        let nota = "La cota es la del centro. Las franjas y los taludes acompañan la inclinación.";
+        ui.label(RichText::new(nota).color(t.texto_3));
+    }
     let ayuda = "Mueve esta plataforma hasta que el corte de toda la obra alcance justo para el relleno.";
     if ui.button("Cota de equilibrio").on_hover_text(ayuda).clicked() {
         pedido = Some(Pedido::Equilibrar(k));
@@ -2229,6 +2267,7 @@ enum Pedido {
     BorrarPlataforma(usize),
     Equilibrar(usize),
     Comparar,
+    Terminar,
     QuitarComparado,
     Filtrar,
     Limpiar,

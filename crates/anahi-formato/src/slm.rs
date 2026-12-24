@@ -82,6 +82,8 @@ pub struct Plataforma {
     pub talud_corte: f64,
     pub talud_relleno: f64,
     /// Lo que sigue, desde la versión 3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caida: Option<Caida>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub franjas: Vec<Franja>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -92,8 +94,18 @@ pub struct Plataforma {
 
 impl Plataforma {
     fn es_simple(&self) -> bool {
-        self.franjas.is_empty() && self.banqueta_corte.is_none() && self.banqueta_relleno.is_none()
+        self.caida.is_none()
+            && self.franjas.is_empty()
+            && self.banqueta_corte.is_none()
+            && self.banqueta_relleno.is_none()
     }
+}
+
+/// Pendiente de una plataforma: tangente, y hacia dónde baja, en grados desde el norte.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Caida {
+    pub pendiente: f64,
+    pub acimut: f64,
 }
 
 /// Escalón horizontal cada tantos metros de altura de un talud.
@@ -154,6 +166,7 @@ impl From<Rectangulo> for Plataforma {
             cota: r.cota,
             talud_corte: r.talud_corte,
             talud_relleno: r.talud_relleno,
+            caida: None,
             franjas: Vec::new(),
             banqueta_corte: None,
             banqueta_relleno: None,
@@ -808,6 +821,7 @@ pub fn leer(datos: &[u8]) -> Result<Documento, String> {
                 && p.vertices.iter().flatten().chain([&p.cota]).all(|v| v.is_finite())
                 && positivo(p.talud_corte)
                 && positivo(p.talud_relleno)
+                && (p.caida.iter()).all(|c| c.acimut.is_finite() && (0.0..=1.0).contains(&c.pendiente))
                 && (p.banqueta_corte.iter().chain(&p.banqueta_relleno)).all(|b| positivo(b.cada) && positivo(b.ancho))
                 && p.franjas.iter().all(|f| match *f {
                     Franja::HastaCota { cota, talud } => cota.is_finite() && positivo(talud),

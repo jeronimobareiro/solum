@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use crate::Tin;
 use crate::explanacion::{Explanacion, Plataforma, Volumen, explanar};
 use crate::inglete::{Celda, Distancias, interior};
-use crate::perfil::Perfil;
+use crate::perfil::{Perfil, con_caida};
 use crate::recortes::{caja, dividir, doble_area, en_convexo, se_tocan, vacia};
 
 /// Lo que ocupa una plataforma con sus franjas, en polígonos convexos. `None` si no es un polígono válido.
@@ -55,6 +55,7 @@ pub fn control(tin: &Tin, plataformas: &[Plataforma], zona: [f64; 4], paso: f64)
     let e = tin.estadisticas();
     let cotas = (plataformas.iter().map(Plataforma::cotas))
         .fold([e.cota_min, e.cota_max], |[a, b], [c, d]| [a.min(c), b.max(d)]);
+    let cotas = con_caida(cotas, plataformas, zona);
     let con: Vec<(&Plataforma, Distancias, Perfil)> = plataformas
         .iter()
         .map(|f| {
@@ -78,10 +79,10 @@ pub fn control(tin: &Tin, plataformas: &[Plataforma], zona: [f64; 4], paso: f64)
             let k = j * columnas + i;
             let obra = con.iter().find_map(|(f, d, perfil)| {
                 if f.contiene(p) {
-                    return Some(f.cota);
+                    return Some(f.cota_en(p));
                 }
                 let d = d.en(p)?;
-                perfil.franja(d).map(|t| t.en(d))
+                perfil.franja(d).map(|t| t.en(d) + perfil.desvio(p[0], p[1]))
             });
             if let Some(fin) = obra {
                 dz[k] = fin - z;
@@ -94,6 +95,7 @@ pub fn control(tin: &Tin, plataformas: &[Plataforma], zona: [f64; 4], paso: f64)
                 .fold((f64::INFINITY, f64::NEG_INFINITY), |(techo, piso), (_, d, perfil)| {
                     let Some(d) = d.en(p) else { return (techo, piso) };
                     let (t, q) = perfil.taludes(d);
+                    let (t, q) = (t + perfil.desvio(p[0], p[1]), q + perfil.desvio(p[0], p[1]));
                     (techo.min(t), piso.max(q))
                 });
             dz[k] = z.max(piso).min(techo) - z;

@@ -517,6 +517,10 @@ fn plataformas(r: &Resultados) -> Capitulo {
     let mut filas: Vec<Vec<Celda>> = Vec::new();
     for f in &r.plataformas {
         let mut desde = [0.0, f.cota];
+        if let Some([pendiente, acimut]) = f.caida {
+            let que = format!("Caída de {} % hacia los {}°", corto(pendiente * 100.0), corto(acimut));
+            filas.push(vec![f.nombre.as_str().into(), que.into(), "".into(), "".into()]);
+        }
         for (i, hasta) in f.franjas.iter().enumerate() {
             let que = format!("Franja {}", i + 1);
             let ancho = Celda::Numero(hasta[0] - desde[0], 2);
@@ -542,7 +546,7 @@ fn plataformas(r: &Resultados) -> Capitulo {
     }
     if !filas.is_empty() {
         bloques.push(Bloque::Tabla(Tabla {
-            titulo: "Franjas y banquetas".to_owned(),
+            titulo: "Caída, franjas y banquetas".to_owned(),
             columnas: columnas(["Plataforma", "Parte", "Ancho (m)", "Cota final (m)"]),
             filas,
             ..Tabla::default()
@@ -550,15 +554,16 @@ fn plataformas(r: &Resultados) -> Capitulo {
     }
     bloques.push(Bloque::Tabla(Tabla {
         titulo: "Vértices, para replantear".to_owned(),
-        columnas: columnas(["Plataforma", "Vértice", "Norte (m)", "Este (m)"]),
+        columnas: columnas(["Plataforma", "Vértice", "Norte (m)", "Este (m)", "Cota (m)"]),
         filas: (r.plataformas.iter())
             .flat_map(|f| {
-                (f.vertices.iter().zip(1..)).map(|([n, e], i)| {
+                (f.vertices.iter().zip(1..)).map(|([n, e, z], i)| {
                     vec![
                         f.nombre.as_str().into(),
                         Celda::Numero(f64::from(i), 0),
                         Celda::Numero(*n, 3),
                         Celda::Numero(*e, 3),
+                        Celda::Numero(*z, 3),
                     ]
                 })
             })

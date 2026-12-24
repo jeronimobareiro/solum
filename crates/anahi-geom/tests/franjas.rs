@@ -2,7 +2,9 @@
 //! Banquetas y franjas contra sus volúmenes exactos en terreno plano y contra una grilla en uno con relieve.
 #![allow(clippy::unwrap_used)]
 
-use anahi_geom::{Banqueta, Franja, Plataforma, Punto, Suelo, Tin, control, equilibrio, explanar, se_superponen};
+use anahi_geom::{
+    Banqueta, Caida, Franja, Plataforma, Punto, Suelo, Tin, control, equilibrio, explanar, se_superponen,
+};
 
 const LADO: f64 = 20.0;
 
@@ -140,6 +142,10 @@ fn en_relieve_coincide_con_la_grilla() {
     let f = Plataforma {
         vertices: forma,
         cota: 1.0,
+        caida: Some(Caida {
+            pendiente: 0.03,
+            acimut: 130.0,
+        }),
         talud_corte: 0.8,
         talud_relleno: 1.3,
         franjas: vec![
@@ -186,4 +192,38 @@ fn en_relieve_coincide_con_la_grilla() {
         pendiente: 0.0,
     });
     assert!(se_superponen(&g[0], &g[1]) && se_superponen(&g[1], &g[0]));
+}
+
+#[test]
+fn una_plataforma_inclinada_da_su_volumen_analitico() {
+    let t = terreno(|_, _| 0.0);
+    // Rampa de 20 × 20 al 10 % que baja hacia el este, toda en corte: de −3 en el oeste a −5 en el este.
+    let f = Plataforma {
+        caida: Some(Caida {
+            pendiente: 0.1,
+            acimut: 90.0,
+        }),
+        ..cuadrado(-4.0)
+    };
+    assert!((f.cota_en([-10.0, 3.0]) + 3.0).abs() < 1e-12 && (f.cota_en([10.0, 0.0]) + 5.0).abs() < 1e-12);
+    // La plataforma sola quita su área por la cota del centro. Los taludes siguen a la plataforma a 1:1:
+    // en el lado norte y sur llegan al terreno a la profundidad del borde; a lo largo de x, con 1 ± 0,1.
+    let paso = 0.01;
+    let n = (60.0 / paso) as i32;
+    let mut taludes = 0.0;
+    for i in 0..n {
+        // Franja de ancho dx a lo largo de y: integral exacta de un triángulo en y.
+        let x = -30.0 + (f64::from(i) + 0.5) * paso;
+        let fuera = (x.abs() - 10.0).max(0.0);
+        let hondo = 4.0 + 0.1 * x;
+        // Altura que falta en y = 10 y más afuera: el inglete no sube hasta pasar la distancia en x.
+        let queda = (hondo - fuera).max(0.0);
+        // Adentro de |y| ≤ 10 + fuera la distancia es la de x; después sube 1 por metro.
+        let centro = if fuera > 0.0 { queda * (20.0 + 2.0 * fuera) } else { 0.0 };
+        taludes += (centro + queda * queda) * paso;
+    }
+    let [corte, relleno] = volumen(&t, &[f]);
+    assert_eq!(relleno, 0.0);
+    let exacto = 400.0 * 4.0 + taludes;
+    assert!((corte / exacto - 1.0).abs() < 1e-5, "{corte} {exacto}");
 }

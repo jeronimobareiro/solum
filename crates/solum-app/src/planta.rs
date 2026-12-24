@@ -1072,6 +1072,15 @@ fn plataforma(
             letra(13.0),
             t.texto,
         );
+        if let Some(k) = f.caida {
+            // Flecha hacia donde baja, como en un plano de desagües.
+            let (s, n) = (k.acimut.to_radians() as f32).sin_cos();
+            let d = vec2(s, -n);
+            let de = c + vec2(0.0, 34.0) - d * 14.0;
+            g.arrow(de, d * 28.0, Stroke::new(1.6, t.acento));
+            let texto = format!("{} %", num(k.pendiente * 100.0, 1));
+            g.text(c + vec2(24.0, 34.0), Align2::LEFT_CENTER, texto, letra(12.0), t.texto_2);
+        }
     }
     for (texto, color, corte) in [
         (rotulo_talud("Corte", f.talud_corte), t.corte, true),

@@ -9,8 +9,8 @@ use anahi_formato::slm::{
 };
 use anahi_formato::{PuntoLeido, texto};
 use anahi_geom::{
-    Banqueta, Comparacion, Cruce, Estadisticas, Explanacion, Franja, Plataforma, Punto, Repetidos, Suelo, Talud, Tin,
-    Volumen, comparar, control, cruce_propio, explanar, paralela, se_superponen, unificar,
+    Banqueta, Caida, Comparacion, Cruce, Estadisticas, Explanacion, Franja, Plataforma, Punto, Repetidos, Suelo, Talud,
+    Tin, Volumen, comparar, control, cruce_propio, explanar, paralela, se_superponen, unificar,
 };
 
 pub mod codigos;
@@ -379,6 +379,10 @@ impl Proyecto {
                     cota: f.cota,
                     talud_corte: f.talud_corte,
                     talud_relleno: f.talud_relleno,
+                    caida: f.caida.map(|c| Caida {
+                        pendiente: c.pendiente,
+                        acimut: c.acimut,
+                    }),
                     franjas: f.franjas.into_iter().map(de_franja).collect(),
                     banqueta_corte: f.banqueta_corte.map(|b| Banqueta {
                         cada: b.cada,
@@ -459,6 +463,10 @@ impl Proyecto {
                     cota: f.cota,
                     talud_corte: f.talud_corte,
                     talud_relleno: f.talud_relleno,
+                    caida: f.caida.map(|c| slm::Caida {
+                        pendiente: c.pendiente,
+                        acimut: c.acimut,
+                    }),
                     franjas: f.franjas.iter().copied().map(a_franja).collect(),
                     banqueta_corte: f.banqueta_corte.map(|b| slm::Banqueta {
                         cada: b.cada,
@@ -1519,6 +1527,10 @@ mod pruebas {
                 talud: 2.0,
             },
         ];
+        v[0].forma.caida = Some(Caida {
+            pendiente: 0.02,
+            acimut: 45.0,
+        });
         v[0].forma.banqueta_corte = Some(Banqueta { cada: 1.0, ancho: 0.8 });
         p.poner_plataformas(v).unwrap();
         assert!(p.volumen() != sin && !p.explanacion.bordes.is_empty());

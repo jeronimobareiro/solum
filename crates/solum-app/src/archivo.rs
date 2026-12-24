@@ -13,6 +13,8 @@ pub enum Accion {
     /// Sin ruta, se elige en el momento.
     Abrir(Option<PathBuf>),
     Importar(Option<PathBuf>),
+    /// Un proyecto nuevo con la superficie final como terreno.
+    Terminar,
 }
 
 /// Lo que se puede exportar.
