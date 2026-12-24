@@ -43,11 +43,23 @@ pub struct Camino {
     pub rasante: Vec<VerticeDeRasante>,
     /// `true` si las secciones son contra la sección tipo; si no, contra las plataformas.
     pub con_seccion_tipo: bool,
+    pub controles: Vec<ControlDeDiseno>,
     pub secciones: Vec<Seccion>,
     pub corte: f64,
     pub relleno: f64,
     pub capas: Vec<Capa>,
     pub avisos: Vec<String>,
+}
+
+/// Una medida del eje contra su límite, ya escritas con su unidad.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ControlDeDiseno {
+    pub regla: &'static str,
+    pub desde: String,
+    pub hasta: String,
+    pub vale: String,
+    pub limite: String,
+    pub cumple: bool,
 }
 
 /// Recta, arco o clotoide del eje.

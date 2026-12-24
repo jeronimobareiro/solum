@@ -81,6 +81,9 @@ pub fn editar(ui: &mut Ui, t: &Tema, p: &Proyecto, k: usize, rechazo: Option<&st
     grupo(ui, "Rasante");
     cambio |= rasante(ui, t, p, k, e, trazado);
 
+    grupo(ui, "Controles de diseño");
+    cambio |= limites(ui, t, e, trazado);
+
     grupo(ui, "Sección tipo");
     cambio |= seccion_tipo(ui, t, e, trazado);
 
@@ -251,6 +254,99 @@ fn tipo_inicial(ancho: f64) -> slm::SeccionTipo {
         talud_relleno: 1.5,
         capas: Vec::new(),
     }
+}
+
+/// Un límite que se puede dejar sin controlar.
+fn limite(
+    ui: &mut Ui,
+    t: &Tema,
+    nombre: &str,
+    v: &mut Option<f64>,
+    [de_entrada, escala]: [f64; 2],
+    unidad: &str,
+) -> bool {
+    ui.horizontal(|ui| {
+        let mut va = v.is_some();
+        ui.set_min_height(26.0);
+        let izquierda = ui.cursor().left();
+        let mut cambio = ui.checkbox(&mut va, RichText::new(nombre).color(t.texto_2)).changed();
+        if cambio {
+            *v = va.then_some(de_entrada);
+        }
+        ui.add_space((izquierda + 158.0 - ui.cursor().left()).max(0.0));
+        if let Some(v) = v {
+            let mut visible = *v * escala;
+            let campo = numero(&mut visible, 0.5).range(0.0..=1.0e5).suffix(unidad);
+            if ui
+                .add_sized(vec2(84.0, 24.0), campo.custom_formatter(|n, _| num(n, 2)))
+                .changed()
+            {
+                *v = visible / escala;
+                cambio = true;
+            }
+        }
+        cambio
+    })
+    .inner
+}
+
+fn limites(ui: &mut Ui, t: &Tema, e: &mut slm::Eje, trazado: &Trazado) -> bool {
+    // El radio arranca en el que el eje ya tiene. Los demás son números de arranque, no de una norma.
+    let radio = (trazado.eje.tramos().iter().filter(|q| q.clase() == Clase::Arco))
+        .map(|q| 1.0 / q.curvatura[0].abs())
+        .fold(f64::INFINITY, f64::min);
+    let radio = if radio.is_finite() { radio.round() } else { 100.0 };
+    let Some(d) = &mut e.diseno else {
+        let ayuda = "Radio, clotoides, pendientes y curvas verticales contra los límites que pongas.";
+        if ui.button("Poner límites de diseño").on_hover_text(ayuda).clicked() {
+            e.diseno = Some(slm::Diseno {
+                velocidad: 60.0,
+                radio: Some(radio),
+                ..slm::Diseno::default()
+            });
+            return true;
+        }
+        return false;
+    };
+    let faltas: Vec<_> = trazado.faltas().collect();
+    for c in faltas.iter().take(8) {
+        ui.label(RichText::new(trazado.explicar(c)).color(t.corte));
+    }
+    if faltas.len() > 8 {
+        ui.label(RichText::new(format!("Y {} más, en la memoria.", faltas.len() - 8)).color(t.corte));
+    }
+    if faltas.is_empty() && !trazado.controles.is_empty() {
+        ui.label(RichText::new("Cumple todos los límites que pusiste.").color(t.texto_2));
+    }
+    let antes = d.clone();
+    campo(ui, t, "Velocidad", &mut d.velocidad, " km/h", 0.0..=200.0);
+    limite(ui, t, "Radio mínimo", &mut d.radio, [radio, 1.0], " m");
+    limite(ui, t, "Clotoide mínima", &mut d.clotoide, [20.0, 1.0], " m");
+    if d.clotoide.is_some() {
+        limite(
+            ui,
+            t,
+            "Sin clotoide desde R",
+            &mut d.radio_sin_clotoide,
+            [radio * 5.0, 1.0],
+            " m",
+        );
+    }
+    limite(ui, t, "Pendiente máxima", &mut d.pendiente_maxima, [0.08, 100.0], " %");
+    limite(ui, t, "Pendiente mínima", &mut d.pendiente_minima, [0.003, 100.0], " %");
+    limite(ui, t, "K en cresta", &mut d.k_convexa, [10.0, 1.0], "");
+    limite(ui, t, "K en hondonada", &mut d.k_concava, [10.0, 1.0], "");
+    limite(ui, t, "Curva vertical", &mut d.curva_vertical, [20.0, 1.0], " m");
+    if *d != antes {
+        // Un valor tocado ya no es el de la norma.
+        d.norma.clear();
+    }
+    let mut cambio = *d != antes;
+    if ui.button("Quitar los límites").clicked() {
+        e.diseno = None;
+        cambio = true;
+    }
+    cambio
 }
 
 fn seccion_tipo(ui: &mut Ui, t: &Tema, e: &mut slm::Eje, trazado: &Trazado) -> bool {
@@ -573,6 +669,23 @@ pub fn dibujar(
             } else {
                 g.line_segment(extremos, Stroke::new(0.8, t.borde_fuerte));
             }
+        }
+    }
+    // Donde no cumple, una franja ancha por debajo del eje.
+    for c in trazado.faltas() {
+        let [a, b] = [c.desde, c.hasta].map(|s| s.clamp(0.0, trazado.eje.largo()));
+        let pasos = ((b - a) / 5.0).ceil().clamp(1.0, 2000.0) as usize;
+        let v: Vec<Pos2> = (0..=pasos)
+            .filter_map(|i| trazado.eje.en(a + (b - a) * i as f64 / pasos as f64))
+            .map(|l| xy(l.punto))
+            .collect();
+        if b - a < 0.01 {
+            g.extend(
+                v.first()
+                    .map(|q| Shape::circle_filled(*q, 9.0, t.corte.gamma_multiply(0.45))),
+            );
+        } else {
+            g.add(Shape::line(v, Stroke::new(12.0, t.corte.gamma_multiply(0.35))));
         }
     }
     let v = linea(&trazado.linea);

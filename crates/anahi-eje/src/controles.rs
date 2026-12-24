@@ -1,0 +1,127 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Controles de diseño: compara el eje y la rasante con los límites que se le den. No trae valores de ninguna norma.
+
+use crate::{Clase, Eje, Rasante};
+
+/// `None` no se controla. Las pendientes son tangentes y los largos van en metros.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Limites {
+    pub radio: Option<f64>,
+    /// Largo mínimo de la clotoide entre una recta y un arco.
+    pub clotoide: Option<f64>,
+    /// Desde este radio la clotoide no hace falta.
+    pub radio_sin_clotoide: Option<f64>,
+    pub pendiente_maxima: Option<f64>,
+    pub pendiente_minima: Option<f64>,
+    /// Metros de curva por cada 1 % de cambio de pendiente.
+    pub k_convexa: Option<f64>,
+    pub k_concava: Option<f64>,
+    pub curva_vertical: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Regla {
+    Radio,
+    Clotoide,
+    PendienteMaxima,
+    PendienteMinima,
+    KConvexa,
+    KConcava,
+    CurvaVertical,
+}
+
+impl Regla {
+    /// `true` si el límite es lo más que puede valer, y no lo menos.
+    pub fn es_maximo(self) -> bool {
+        self == Self::PendienteMaxima
+    }
+
+    /// `true` si se mide en la rasante, y no en la planta.
+    pub fn es_vertical(self) -> bool {
+        !matches!(self, Self::Radio | Self::Clotoide)
+    }
+}
+
+/// Una comparación, en un tramo del eje.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Control {
+    pub regla: Regla,
+    pub desde: f64,
+    pub hasta: f64,
+    pub vale: f64,
+    pub limite: f64,
+}
+
+impl Control {
+    pub fn cumple(&self) -> bool {
+        // Lo que se escribe redondeado al límite tiene que cumplirlo.
+        let margen = 1e-6 * self.limite.abs().max(1e-3);
+        if self.regla.es_maximo() {
+            self.vale <= self.limite + margen
+        } else {
+            self.vale >= self.limite - margen
+        }
+    }
+}
+
+/// Todas las comparaciones, cumplan o no: primero las de la planta, después las de la rasante.
+pub fn controlar(eje: &Eje, rasante: Option<&Rasante>, l: &Limites) -> Vec<Control> {
+    let mut v = Vec::new();
+    let mut poner = |regla, [desde, hasta]: [f64; 2], vale, limite: Option<f64>| {
+        if let Some(limite) = limite {
+            v.push(Control {
+                regla,
+                desde,
+                hasta,
+                vale,
+                limite,
+            });
+        }
+    };
+    let tramos = eje.tramos();
+    for (i, t) in tramos.iter().enumerate().filter(|(_, t)| t.clase() == Clase::Arco) {
+        let radio = 1.0 / t.curvatura[0].abs();
+        let donde = [t.desde, t.desde + t.largo];
+        poner(Regla::Radio, donde, radio, l.radio);
+        if l.radio_sin_clotoide.is_some_and(|r| radio >= r) {
+            continue;
+        }
+        for (vecino, lugar) in [(i.checked_sub(1), donde[0]), (Some(i + 1), donde[1])] {
+            // En la punta del eje no se sabe qué sigue, y entre dos arcos es otra regla.
+            let Some(q) = vecino.and_then(|j| tramos.get(j)) else {
+                continue;
+            };
+            match q.clase() {
+                Clase::Recta => poner(Regla::Clotoide, [lugar; 2], 0.0, l.clotoide),
+                Clase::Clotoide => poner(Regla::Clotoide, [q.desde, q.desde + q.largo], q.largo, l.clotoide),
+                Clase::Arco => {}
+            }
+        }
+    }
+    let Some(r) = rasante else { return v };
+    let q = r.quiebres();
+    let pendientes: Vec<f64> = (q.windows(2))
+        .map(|w| (w[1].cota - w[0].cota) / (w[1].distancia - w[0].distancia))
+        .collect();
+    for (w, g) in q.windows(2).zip(&pendientes) {
+        let donde = [w[0].distancia, w[1].distancia];
+        poner(Regla::PendienteMaxima, donde, g.abs(), l.pendiente_maxima);
+        poner(Regla::PendienteMinima, donde, g.abs(), l.pendiente_minima);
+    }
+    for (i, w) in pendientes.windows(2).enumerate() {
+        let cambio = w[1] - w[0];
+        if cambio.abs() < 1e-6 {
+            continue;
+        }
+        let q = q[i + 1];
+        let donde = [q.distancia - q.largo / 2.0, q.distancia + q.largo / 2.0];
+        let k = q.largo / (cambio.abs() * 100.0);
+        if cambio < 0.0 {
+            poner(Regla::KConvexa, donde, k, l.k_convexa);
+        } else {
+            poner(Regla::KConcava, donde, k, l.k_concava);
+        }
+        poner(Regla::CurvaVertical, donde, q.largo, l.curva_vertical);
+    }
+    v
+}

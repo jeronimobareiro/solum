@@ -2,8 +2,8 @@
 //! Ejes del proyecto: planta, rasante, perfil del terreno, secciones y su volumen.
 
 use anahi_eje::{
-    Areas, Armada, Cara, Clase, Ecuacion, Eje, Nudo, Parte, Progresivas, Quiebre, Rasante, Tipo, Vertice, Volumen,
-    areas, armar, texto, volumen,
+    Areas, Armada, Cara, Clase, Control, Ecuacion, Eje, Limites, Nudo, Parte, Progresivas, Quiebre, Rasante, Regla,
+    Tipo, Vertice, Volumen, areas, armar, controlar, texto, volumen,
 };
 use anahi_formato::{landxml, slm};
 use anahi_geom::{Cortador, Corte};
@@ -59,6 +59,8 @@ pub struct Trazado {
     pub secciones: Vec<Seccion>,
     pub total: Volumen,
     pub avisos: Vec<String>,
+    /// Contra los límites de diseño, cumplan o no.
+    pub controles: Vec<Control>,
     pub camino: Option<Camino>,
     /// El terreno en el medio de cada tramo entre secciones.
     medios: Vec<Vec<Corte>>,
@@ -67,6 +69,30 @@ pub struct Trazado {
     /// Lo mismo donde la rasante cambia: aparte, porque cambia sin volver a cortar lo demás.
     quiebres: Vec<(f64, Vec<Corte>)>,
     ancho: slm::Secciones,
+}
+
+/// Cómo se llama lo que controla una regla.
+pub fn nombre(r: Regla) -> &'static str {
+    match r {
+        Regla::Radio => "Radio",
+        Regla::Clotoide => "Clotoide",
+        Regla::PendienteMaxima | Regla::PendienteMinima => "Pendiente",
+        Regla::KConvexa => "K en cresta",
+        Regla::KConcava => "K en hondonada",
+        Regla::CurvaVertical => "Curva vertical",
+    }
+}
+
+fn corta(r: Regla) -> &'static str {
+    if r == Regla::CurvaVertical { "largo" } else { "K" }
+}
+
+pub fn medida(r: Regla, v: f64) -> String {
+    match r {
+        Regla::PendienteMaxima | Regla::PendienteMinima => format!("{} %", num(v * 100.0, 2)),
+        Regla::KConvexa | Regla::KConcava => num(v, 1),
+        _ => format!("{} m", num(v, 2)),
+    }
 }
 
 /// Lo que no depende del terreno.
@@ -354,6 +380,7 @@ fn trazar(c: &Cortador, e: &slm::Eje, b: Base) -> Trazado {
         secciones,
         total,
         avisos,
+        controles: Vec::new(),
         camino: None,
         medios,
         seguidos,
@@ -361,6 +388,7 @@ fn trazar(c: &Cortador, e: &slm::Eje, b: Base) -> Trazado {
         ancho,
     };
     t.quebrar(c, e);
+    t.controlar(e);
     t.construir(e);
     t
 }
@@ -385,6 +413,51 @@ fn tipo(t: &slm::SeccionTipo) -> Tipo {
 }
 
 impl Trazado {
+    fn controlar(&mut self, e: &slm::Eje) {
+        self.controles = e.diseno.as_ref().map_or_else(Vec::new, |d| {
+            let limites = Limites {
+                radio: d.radio,
+                clotoide: d.clotoide,
+                radio_sin_clotoide: d.radio_sin_clotoide,
+                pendiente_maxima: d.pendiente_maxima,
+                pendiente_minima: d.pendiente_minima,
+                k_convexa: d.k_convexa,
+                k_concava: d.k_concava,
+                curva_vertical: d.curva_vertical,
+            };
+            controlar(&self.eje, self.rasante.as_ref(), &limites)
+        });
+    }
+
+    /// Los controles que no se cumplen.
+    pub fn faltas(&self) -> impl Iterator<Item = &Control> {
+        self.controles.iter().filter(|c| !c.cumple())
+    }
+
+    /// Una falta dicha en palabras, con su lugar.
+    pub fn explicar(&self, c: &Control) -> String {
+        let [vale, limite] = [c.vale, c.limite].map(|v| medida(c.regla, v));
+        let donde = if c.hasta - c.desde < 0.01 {
+            format!("en {}", self.escrita(c.desde, 2))
+        } else {
+            format!("de {} a {}", self.escrita(c.desde, 2), self.escrita(c.hasta, 2))
+        };
+        let sin = c.vale == 0.0;
+        match c.regla {
+            Regla::Clotoide if sin => format!("Falta la clotoide {donde}, de {limite} como mínimo."),
+            Regla::KConvexa | Regla::KConcava | Regla::CurvaVertical if sin => {
+                format!(
+                    "Falta la curva vertical {donde}, con {} de {limite} como mínimo.",
+                    corta(c.regla)
+                )
+            }
+            r => {
+                let tope = if r.es_maximo() { "máximo" } else { "mínimo" };
+                format!("{} de {vale} {donde}: el {tope} es {limite}.", nombre(r))
+            }
+        }
+    }
+
     /// Corta el terreno donde empieza, quiebra y termina cada curva de la rasante.
     fn quebrar(&mut self, c: &Cortador, e: &slm::Eje) {
         self.quiebres = (e.rasante.iter())
@@ -580,6 +653,7 @@ impl Trazado {
         let total = camino.map_or(self.total, |c| c.total).prismoidal;
         let radio = |k: f64| (k.abs() > 1e-9).then(|| 1.0 / k);
         let mut avisos = self.avisos.clone();
+        avisos.extend(self.faltas().map(|c| self.explicar(c)));
         avisos.extend(self.camino.iter().flat_map(|c| c.avisos.iter().cloned()));
         salidas::Camino {
             nombre: e.nombre.clone(),
@@ -605,6 +679,20 @@ impl Trazado {
                     cota: q.cota,
                     largo_de_curva: q.largo,
                     pendiente: (e.rasante.get(i + 1)).map(|r| (r.cota - q.cota) / (r.distancia - q.distancia)),
+                })
+                .collect(),
+            controles: (self.controles.iter())
+                .map(|c| salidas::ControlDeDiseno {
+                    regla: nombre(c.regla),
+                    desde: self.escrita(c.desde, 2),
+                    hasta: self.escrita(c.hasta, 2),
+                    vale: medida(c.regla, c.vale),
+                    limite: format!(
+                        "{} {}",
+                        if c.regla.es_maximo() { "máx." } else { "mín." },
+                        medida(c.regla, c.limite)
+                    ),
+                    cumple: c.cumple(),
                 })
                 .collect(),
             con_seccion_tipo: camino.is_some(),
@@ -729,10 +817,11 @@ impl Proyecto {
     pub fn poner_ejes(&mut self, v: Vec<slm::Eje>) -> Result<(), String> {
         revisar(&v, self.origen)?;
         let anteriores = std::mem::replace(&mut self.ejes, v);
-        // Si solo cambió la rasante o la sección tipo, el terreno no se vuelve a cortar: así se la puede arrastrar.
+        // Si solo cambió la rasante, la sección tipo o un límite, el terreno no se vuelve a cortar: así se la puede arrastrar.
         let sin_rasante = |e: &slm::Eje| slm::Eje {
             nombre: String::new(),
             rasante: Vec::new(),
+            diseno: None,
             // Alcanza con saber si hay: las medidas se apoyan sobre lo ya cortado.
             tipo: e.tipo.as_ref().map(|_| slm::SeccionTipo::default()),
             ..e.clone()
@@ -748,6 +837,7 @@ impl Proyecto {
                 if let Some(c) = &c {
                     t.quebrar(c, e);
                 }
+                t.controlar(e);
                 t.construir(e);
             }
         } else {
@@ -801,6 +891,7 @@ impl Proyecto {
                 derecha: ancho,
             },
             tipo: None,
+            diseno: None,
         });
         self.poner_ejes(v)?;
         Ok(self.ejes.len() - 1)
@@ -874,6 +965,8 @@ pub(crate) fn describir(a: &[slm::Eje], b: &[slm::Eje]) -> String {
         format!("Cambiar la rasante de {n}")
     } else if x.bordes != y.bordes {
         format!("Cambiar los bordes de {n}")
+    } else if x.diseno != y.diseno {
+        format!("Cambiar los límites de diseño de {n}")
     } else if x.tipo != y.tipo {
         format!("Cambiar la sección tipo de {n}")
     } else if x.secciones != y.secciones {
@@ -1123,6 +1216,32 @@ mod pruebas {
         p.poner_ejes(Vec::new()).unwrap();
         p.poner_ejes(otra).unwrap();
         assert_eq!(p.trazados[0].camino.as_ref().unwrap().total, rapido);
+    }
+
+    #[test]
+    fn los_limites_se_controlan_sin_mover_nada() {
+        let mut p = con_eje(&[[-60.0, -20.0], [0.0, 10.0], [60.0, -5.0]]);
+        let mut e = p.ejes.clone();
+        let radio = e[0].vertices[1].radio;
+        e[0].diseno = Some(slm::Diseno {
+            velocidad: 40.0,
+            radio: Some(radio + 5.0),
+            clotoide: Some(20.0),
+            ..slm::Diseno::default()
+        });
+        p.poner_ejes(e.clone()).unwrap();
+        let t = &p.trazados[0];
+        let v: Vec<String> = t.faltas().map(|c| t.explicar(c)).collect();
+        assert_eq!(v.len(), 3, "{v:?}");
+        assert!(
+            v[0].starts_with("Radio de ") && v[1].starts_with("Falta la clotoide en 0+"),
+            "{v:?}"
+        );
+        // Los avisos llegan a los resultados, y el radio justo cumple.
+        assert_eq!(p.resultados().caminos[0].avisos.len(), 3);
+        e[0].diseno.as_mut().unwrap().radio = Some(radio);
+        p.poner_ejes(e).unwrap();
+        assert_eq!(p.trazados[0].faltas().count(), 2);
     }
 
     #[test]

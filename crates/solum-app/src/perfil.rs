@@ -119,6 +119,17 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, trazado: &Trazado, e: &Eje, con_final: boo
     for v in trazo(&trazado.perfil, 1) {
         d.add(Shape::line(v, PathStroke::new(1.8, t.texto_2)));
     }
+    for c in trazado.faltas().filter(|c| c.regla.es_vertical()) {
+        // Una falta sin largo se marca igual.
+        let [a, b] = [c.desde.min(c.hasta - 2.0), c.hasta.max(c.desde + 2.0)].map(|s| s.clamp(s0, s1));
+        let v: Vec<Pos2> = (0..=60)
+            .filter_map(|i| {
+                let s = a + (b - a) * f64::from(i) / 60.0;
+                trazado.rasante.as_ref()?.en(s).map(|q| en(s, q[0]))
+            })
+            .collect();
+        g.add(Shape::line(v, Stroke::new(11.0, t.corte.gamma_multiply(0.35))));
+    }
     if !rasante.is_empty() {
         let v = rasante.iter().map(|(s, z)| en(*s, *z)).collect();
         d.add(Shape::line(v, PathStroke::new(2.4, t.acento)));

@@ -390,6 +390,11 @@ fn los_ejes_van_en_un_modulo_que_otra_version_puede_ignorar() {
             derecha: 12.5,
         },
         tipo: None,
+        diseno: Some(anahi_formato::slm::Diseno {
+            velocidad: 60.0,
+            radio: Some(120.0),
+            ..anahi_formato::slm::Diseno::default()
+        }),
     }];
     let b = escribir(&d).unwrap();
     assert_eq!(leer(&b).unwrap(), d);

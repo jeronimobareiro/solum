@@ -145,6 +145,47 @@ pub struct Eje {
     pub secciones: Secciones,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tipo: Option<SeccionTipo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diseno: Option<Diseno>,
+}
+
+/// Lo que el eje tiene que cumplir. Los límites van escritos acá, no solo el nombre de la norma, para que el
+/// proyecto diga siempre contra qué se controló. Lo que falta no se controla.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Diseno {
+    /// De dónde salen los límites. Vacío si se escribieron a mano.
+    pub norma: String,
+    /// km/h.
+    pub velocidad: f64,
+    pub radio: Option<f64>,
+    /// Largo mínimo de cada clotoide.
+    pub clotoide: Option<f64>,
+    /// Desde este radio no hace falta clotoide.
+    pub radio_sin_clotoide: Option<f64>,
+    /// Tangentes.
+    pub pendiente_maxima: Option<f64>,
+    pub pendiente_minima: Option<f64>,
+    /// Metros por cada 1 % de cambio de pendiente.
+    pub k_convexa: Option<f64>,
+    pub k_concava: Option<f64>,
+    /// Largo mínimo de cada curva vertical.
+    pub curva_vertical: Option<f64>,
+}
+
+impl Diseno {
+    fn limites(&self) -> [Option<f64>; 8] {
+        [
+            self.radio,
+            self.clotoide,
+            self.radio_sin_clotoide,
+            self.pendiente_maxima,
+            self.pendiente_minima,
+            self.k_convexa,
+            self.k_concava,
+            self.curva_vertical,
+        ]
+    }
 }
 
 /// Lo que se construye a lo largo del eje, a la cota de la rasante.
@@ -255,7 +296,12 @@ impl Eje {
                     .all(|p| p.ancho.is_finite() && p.ancho >= 0.0 && p.pendiente.is_finite())
                 && t.capas.iter().all(|c| c.espesor.is_finite() && c.espesor >= 0.0)
         });
+        let diseno_vale = (self.diseno.iter()).all(|d| {
+            let mut limites = d.limites().into_iter().flatten().chain([d.velocidad]);
+            limites.all(|v| v.is_finite() && v >= 0.0)
+        });
         tipo_vale
+            && diseno_vale
             && numeros
                 .chain(self.ecuaciones.iter().flat_map(|e| [e.atras, e.adelante]))
                 .chain(self.rasante.iter().flat_map(|r| [r.distancia, r.cota, r.largo]))

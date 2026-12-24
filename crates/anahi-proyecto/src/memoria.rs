@@ -605,6 +605,26 @@ fn camino(c: &Camino, e: &slm::Eje) -> Vec<Bloque> {
             ..Tabla::default()
         }));
     }
+    if let Some(d) = e.diseno.as_ref().filter(|_| !c.controles.is_empty()) {
+        let norma = if d.norma.is_empty() {
+            "Límites escritos a mano, sin norma indicada.".to_owned()
+        } else {
+            format!("Límites: {}.", d.norma)
+        };
+        bloques.push(Bloque::Tabla(Tabla {
+            titulo: format!("Controles de diseño, a {} km/h", corto(d.velocidad)),
+            columnas: columnas(["Control", "Desde", "Hasta", "Vale", "Límite", "Resultado"]),
+            filas: (c.controles.iter())
+                .map(|q| {
+                    let resultado = if q.cumple { "Cumple" } else { "No cumple" };
+                    let textos = [q.regla, &q.desde, &q.hasta, &q.vale, &q.limite, resultado];
+                    textos.map(Celda::from).into()
+                })
+                .collect(),
+            total: None,
+            nota: norma,
+        }));
+    }
     if let Some(t) = &e.tipo {
         let lados = [("Izquierda", &t.izquierda), ("Derecha", &t.derecha)];
         bloques.push(Bloque::Tabla(Tabla {
