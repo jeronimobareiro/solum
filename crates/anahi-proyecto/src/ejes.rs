@@ -41,6 +41,8 @@ pub struct Camino {
     /// Secciones más seguidas que las de la tabla, para dibujar: distancia y sección.
     pub tramos: Vec<(f64, Armada)>,
     pub avisos: Vec<String>,
+    /// Dónde se junta con otro camino que está a otra cota: distancia, y la cota del otro.
+    pub desniveles: Vec<(f64, f64)>,
 }
 
 /// Triángulo del camino: qué es, si lleva paquete y sus vértices.
@@ -110,14 +112,166 @@ pub fn medida(r: Regla, v: f64) -> String {
     }
 }
 
-/// Toda la tierra de la obra, sin contar dos veces donde un camino cruza una plataforma: ahí manda el camino.
+/// Toda la tierra de la obra, sin contar nada dos veces: donde un camino cruza una plataforma manda el camino.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Conjunto {
-    /// Lo que cada plataforma movería donde al final va un camino.
+    /// Lo que se contó en más de una parte: plataformas debajo de un camino y cruces de caminos.
     pub comun: anahi_geom::Volumen,
     /// Uno por eje, en el mismo orden. `None` si todavía no tiene rasante o sección tipo.
     pub caminos: Vec<Option<anahi_geom::Volumen>>,
     pub total: anahi_geom::Volumen,
+    /// La superficie de todos los caminos, sin encimarse.
+    pub caras: Vec<CaraVisible>,
+    /// El terreno que ocupan.
+    pub huella: Vec<[[f64; 2]; 3]>,
+}
+
+/// Pedazo convexo de un camino: qué es, si lleva paquete y sus vértices con la cota terminada.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CaraVisible {
+    pub cara: Cara,
+    pub paquete: bool,
+    pub vertices: Vec<[f64; 4]>,
+}
+
+/// Volumen entre el terreno y esas piezas, por muestreo: sus vértices traen la cota de la tierra en el último lugar.
+fn por_muestreo(tin: &anahi_geom::Tin, piezas: &[(f64, &[[f64; 4]])], paso: f64) -> [f64; 2] {
+    let mut v = [0.0; 2];
+    for (signo, p) in piezas {
+        for w in p.windows(2).skip(1) {
+            let (a, b, c) = (p[0], w[0], w[1]);
+            let lado = |a: [f64; 4], b: [f64; 4]| (b[0] - a[0]).hypot(b[1] - a[1]);
+            let n = (lado(a, b).max(lado(b, c)).max(lado(c, a)) / paso).ceil().max(1.0);
+            let area = ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])).abs() / 2.0 / (n * n);
+            let n = n as usize;
+            // Los n² triángulos iguales en que se parte: los derechos y los dados vuelta.
+            for i in 0..n {
+                for j in 0..n - i {
+                    for (corre, va) in [(1.0 / 3.0, true), (2.0 / 3.0, i + j + 1 < n)] {
+                        let (u, t) = ((i as f64 + corre) / n as f64, (j as f64 + corre) / n as f64);
+                        let q = [0, 1, 3].map(|k| a[k] + u * (b[k] - a[k]) + t * (c[k] - a[k]));
+                        if let Some(z) = tin.cota(q[0], q[1]).filter(|_| va) {
+                            v[usize::from(q[2] > z)] += signo * area * (q[2] - z).abs();
+                        }
+                    }
+                }
+            }
+        }
+    }
+    v
+}
+
+fn area(v: &[[f64; 4]]) -> f64 {
+    let doble = |w: &[[f64; 4]]| (w[0][0] - v[0][0]) * (w[1][1] - v[0][1]) - (w[1][0] - v[0][0]) * (w[0][1] - v[0][1]);
+    v.windows(2).map(doble).sum::<f64>().abs() / 2.0
+}
+
+fn caja(h: &[[[f64; 2]; 3]]) -> [f64; 4] {
+    h.iter()
+        .flatten()
+        .fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |c, q| {
+            [c[0].min(q[0]), c[1].min(q[1]), c[2].max(q[0]), c[3].max(q[1])]
+        })
+}
+
+/// La superficie de los caminos juntos, y el corte y el relleno que estaban contados de más.
+///
+/// Una calzada manda sobre los taludes de otro camino. Entre dos calzadas o dos taludes, el que está primero.
+fn encimar(tin: &anahi_geom::Tin, caminos: &[(Vec<CaraDeCamino>, f64)]) -> (Vec<CaraVisible>, [f64; 2]) {
+    let es_parte = |c: &CaraDeCamino| matches!(c.0, Cara::Parte(_));
+    let planta = |c: &CaraDeCamino| c.2.map(|q| [q[0], q[1]]);
+    let huellas: Vec<[Vec<[[f64; 2]; 3]>; 2]> = (caminos.iter())
+        .map(|(v, _)| [true, false].map(|parte| v.iter().filter(|c| es_parte(c) == parte).map(planta).collect()))
+        .collect();
+    let cajas: Vec<_> = caminos
+        .iter()
+        .map(|(v, _)| caja(&v.iter().map(planta).collect::<Vec<_>>()))
+        .collect();
+    let toca = |a: [f64; 4], b: [f64; 4]| a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+    let mut salida = Vec::new();
+    let mut de_mas: Vec<(f64, Vec<[f64; 4]>)> = Vec::new();
+    for (k, (caras, espesor)) in caminos.iter().enumerate() {
+        for parte in [true, false] {
+            let mias: Vec<&CaraDeCamino> = caras.iter().filter(|c| es_parte(c) == parte).collect();
+            // La cota terminada, y la de la tierra, que va debajo del paquete.
+            let piezas: Vec<Vec<[f64; 4]>> = (mias.iter())
+                .map(|c| {
+                    c.2.map(|q| [q[0], q[1], q[2], if c.1 { q[2] - espesor } else { q[2] }])
+                        .to_vec()
+                })
+                .collect();
+            let tapan: Vec<[[f64; 2]; 3]> = (0..caminos.len())
+                .filter(|j| *j != k && toca(cajas[*j], cajas[k]))
+                .flat_map(|j| {
+                    let partes = (!parte || j < k).then_some(&huellas[j][0]);
+                    let taludes = (!parte && j < k).then_some(&huellas[j][1]);
+                    partes.into_iter().chain(taludes).flatten().copied()
+                })
+                .collect();
+            let quedan = if tapan.is_empty() {
+                piezas.iter().cloned().enumerate().collect()
+            } else {
+                anahi_geom::restar(piezas.iter().map(Vec::as_slice), &tapan)
+            };
+            let mut areas = vec![0.0; piezas.len()];
+            for (i, v) in &quedan {
+                areas[*i] += area(v);
+            }
+            let falta: Vec<bool> = piezas.iter().zip(&areas).map(|(p, a)| area(p) - a > 1e-6).collect();
+            de_mas.extend(
+                piezas
+                    .into_iter()
+                    .zip(&falta)
+                    .filter(|(_, f)| **f)
+                    .map(|(p, _)| (1.0, p)),
+            );
+            for (i, v) in quedan {
+                if falta[i] {
+                    de_mas.push((-1.0, v.clone()));
+                }
+                salida.push(CaraVisible {
+                    cara: mias[i].0,
+                    paquete: mias[i].1,
+                    vertices: v,
+                });
+            }
+        }
+    }
+    let total: f64 = de_mas.iter().map(|(_, p)| area(p)).sum();
+    let piezas: Vec<_> = de_mas.iter().map(|(s, p)| (*s, p.as_slice())).collect();
+    let v = por_muestreo(tin, &piezas, (total / 100_000.0).sqrt().max(0.2));
+    (salida, v)
+}
+
+/// Cota de un triángulo en un lugar, si cae adentro.
+fn en_el_triangulo([a, b, c]: &[[f64; 3]; 3], [x, y]: [f64; 2]) -> Option<f64> {
+    let doble = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
+    let u = ((x - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (y - a[1])) / doble;
+    let w = ((b[0] - a[0]) * (y - a[1]) - (x - a[0]) * (b[1] - a[1])) / doble;
+    let adentro = doble.abs() > 1e-9 && u >= -1e-9 && w >= -1e-9 && u + w <= 1.0 + 1e-9;
+    adentro.then(|| a[2] + u * (b[2] - a[2]) + w * (c[2] - a[2]))
+}
+
+/// Dónde se cortan dos líneas: el lugar, y a qué distancia por cada una.
+fn cruces(a: &[(f64, [f64; 2])], b: &[(f64, [f64; 2])]) -> Vec<([f64; 2], [f64; 2])> {
+    let mut v = Vec::new();
+    for p in a.windows(2) {
+        let (o, d) = (p[0].1, [p[1].1[0] - p[0].1[0], p[1].1[1] - p[0].1[1]]);
+        for q in b.windows(2) {
+            let e = [q[1].1[0] - q[0].1[0], q[1].1[1] - q[0].1[1]];
+            let det = d[0] * e[1] - d[1] * e[0];
+            if det.abs() < 1e-12 {
+                continue;
+            }
+            let r = [q[0].1[0] - o[0], q[0].1[1] - o[1]];
+            let (t, u) = ((r[0] * e[1] - r[1] * e[0]) / det, (r[0] * d[1] - r[1] * d[0]) / det);
+            if (0.0..1.0).contains(&t) && (0.0..1.0).contains(&u) {
+                let s = [p[0].0 + t * (p[1].0 - p[0].0), q[0].0 + u * (q[1].0 - q[0].0)];
+                v.push(([o[0] + t * d[0], o[1] + t * d[1]], s));
+            }
+        }
+    }
+    v
 }
 
 /// Volumen de cada pieza entre el terreno y la superficie final: es plana, así que alcanza con su centro.
@@ -1071,16 +1225,22 @@ impl Proyecto {
             return;
         }
         let de = self.volumen();
-        let mut comun = anahi_geom::Volumen::default();
+        let mallas: Vec<_> = self.trazados.iter().map(Trazado::malla).collect();
+        let huella: Vec<_> = mallas.iter().flat_map(|m| m.1.iter().copied()).collect();
+        let con_espesor: Vec<_> = (mallas.into_iter().zip(&self.trazados))
+            .map(|(m, t)| (m.0, t.camino.as_ref().map_or(0.0, |c| c.tipo.espesor)))
+            .collect();
+        let (caras, [corte, relleno]) = encimar(&self.tin, &con_espesor);
+        self.avisar_cruces(&con_espesor);
+        let mut comun = anahi_geom::Volumen { corte, relleno };
         if !self.plataformas.is_empty() {
-            let huella: Vec<_> = self.trazados.iter().flat_map(|t| t.malla().1).collect();
             let piezas = || (self.explanacion.piezas.iter()).map(|p| p.vertices.as_slice());
             let afuera = anahi_geom::restar(piezas(), &huella);
             let afuera = de_las_piezas(afuera.iter().map(|(_, p)| p.as_slice()));
             // Contra la misma suma, y no contra el total: así un camino que no toca nada descuenta cero justo.
             let todo = de_las_piezas(piezas());
-            comun.corte = (todo.corte - afuera.corte).max(0.0);
-            comun.relleno = (todo.relleno - afuera.relleno).max(0.0);
+            comun.corte += (todo.corte - afuera.corte).max(0.0);
+            comun.relleno += (todo.relleno - afuera.relleno).max(0.0);
         }
         let suma =
             |f: fn(&anahi_geom::Volumen) -> f64| f(&de) - f(&comun) + caminos.iter().flatten().map(f).sum::<f64>();
@@ -1091,7 +1251,70 @@ impl Proyecto {
             },
             comun,
             caminos,
+            caras,
+            huella,
         });
+    }
+
+    /// Donde un camino cruza a otro o termina en él, las dos superficies tienen que estar a la misma cota.
+    fn avisar_cruces(&mut self, caras: &[(Vec<CaraDeCamino>, f64)]) {
+        let lineas: Vec<Vec<(f64, [f64; 2])>> = (self.trazados.iter())
+            .map(|t| {
+                let marcas = t.eje.marcas(FLECHA).into_iter();
+                marcas.filter_map(|s| Some((s, t.eje.en(s)?.al_costado(0.0)))).collect()
+            })
+            .collect();
+        // La cota de la calzada de un camino en un lugar.
+        let calzada = |k: usize, [x, y]: [f64; 2]| {
+            (caras[k].0.iter())
+                .filter(|c| matches!(c.0, Cara::Parte(_)))
+                .find_map(|(_, _, t)| en_el_triangulo(t, [x, y]))
+        };
+        let mut avisos: Vec<(usize, (f64, f64), String)> = Vec::new();
+        for (k, a) in lineas.iter().enumerate() {
+            for (j, b) in lineas.iter().enumerate().filter(|(j, _)| *j != k) {
+                // Un cruce se dice una vez, en el que está después; una punta, en el camino que termina.
+                let mut lugares: Vec<(f64, [f64; 2])> = Vec::new();
+                if k > j {
+                    lugares.extend(cruces(a, b).into_iter().map(|(p, s)| (s[0], p)));
+                }
+                let puntas = a.first().into_iter().chain(a.last()).copied();
+                lugares.extend(
+                    puntas
+                        .filter(|p| !lugares.iter().any(|q| (q.0 - p.0).abs() < 0.5))
+                        .collect::<Vec<_>>(),
+                );
+                for (s, p) in lugares {
+                    let t = &self.trazados[k];
+                    // En la punta, la rasante puede terminar un centímetro antes por el redondeo.
+                    let mia =
+                        (t.rasante.as_ref()).and_then(|r| [s, s - 0.011, s + 0.011].into_iter().find_map(|s| r.en(s)));
+                    let (Some([z, ..]), Some(otra)) = (mia, calzada(j, p)) else {
+                        continue;
+                    };
+                    let d = z - otra;
+                    if d.abs() > 0.02 {
+                        let donde = if d > 0.0 { "arriba" } else { "abajo" };
+                        avisos.push((
+                            k,
+                            (s, otra),
+                            format!(
+                                "En {} se junta con {}, y la rasante queda {} m más {donde}.",
+                                t.escrita(s, 2),
+                                self.ejes[j].nombre,
+                                num(d.abs(), 2)
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+        for (k, lugar, a) in avisos {
+            if let Some(c) = &mut self.trazados[k].camino {
+                c.avisos.push(a);
+                c.desniveles.push(lugar);
+            }
+        }
     }
 
     /// Cambia los ejes sin tocar lo demás. Si no se puede, deja los que estaban.
@@ -1239,6 +1462,38 @@ fn sin_medidas(v: &slm::VerticeDeEje) -> slm::VerticeDeEje {
         sobreancho: None,
         ..*v
     }
+}
+
+/// Lleva la rasante a pasar por esos lugares: distancia y cota. Lo demás queda como estaba, salvo las curvas que los pisan.
+pub fn pasar_por(rasante: &[slm::VerticeDeRasante], lugares: &[(f64, f64)]) -> Vec<slm::VerticeDeRasante> {
+    let mut v = rasante.to_vec();
+    for (s, cota) in lugares {
+        let cota = (cota * 100.0).round() / 100.0;
+        let ultimo = v.len().saturating_sub(1);
+        if let Some(i) = v.iter().position(|q| (q.distancia - s).abs() < 1.0) {
+            (v[i].cota, v[i].largo) = (cota, 0.0);
+            // Uno del medio se corre hasta el lugar; una punta se queda, y entre ella y el lugar va a nivel.
+            if i > 0 && i < ultimo {
+                v[i].distancia = *s;
+            }
+            if (v[i].distancia - s).abs() < 0.05 {
+                continue;
+            }
+        }
+        for q in &mut v {
+            q.largo = q.largo.min(2.0 * (q.distancia - s).abs());
+        }
+        let i = v.partition_point(|q| q.distancia < *s);
+        v.insert(
+            i,
+            slm::VerticeDeRasante {
+                distancia: *s,
+                cota,
+                largo: 0.0,
+            },
+        );
+    }
+    v
 }
 
 pub(crate) fn describir(a: &[slm::Eje], b: &[slm::Eje]) -> String {
@@ -1620,13 +1875,7 @@ mod pruebas {
             let mut x = x0;
             while x < x1 {
                 if let Some((natural, fin)) = p.cotas_de(x, y, false) {
-                    let en_el_camino = caras.iter().find_map(|(_, _, [a, b, c])| {
-                        let doble = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
-                        let u = ((x - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (y - a[1])) / doble;
-                        let w = ((b[0] - a[0]) * (y - a[1]) - (x - a[0]) * (b[1] - a[1])) / doble;
-                        (doble.abs() > 1e-9 && u >= 0.0 && w >= 0.0 && u + w <= 1.0)
-                            .then(|| a[2] + u * (b[2] - a[2]) + w * (c[2] - a[2]))
-                    });
+                    let en_el_camino = caras.iter().find_map(|c| en_el_triangulo(&c.2, [x, y]));
                     let dz = en_el_camino.unwrap_or(fin) - natural;
                     suma[usize::from(dz > 0.0)] += dz.abs() * paso * paso;
                 }
@@ -1693,6 +1942,92 @@ mod pruebas {
         p.poner_ejes(e).unwrap();
         let avisos = &p.trazados[0].camino.as_ref().unwrap().avisos;
         assert!(avisos.iter().any(|a| a.contains("tabla de sobreanchos")), "{avisos:?}");
+    }
+
+    #[test]
+    fn dos_caminos_que_se_cruzan_cuentan_la_tierra_una_vez() {
+        let mut p = con_eje(&[[-60.0, -4.0], [60.0, 3.0]]);
+        p.poner_plataformas(Vec::new()).unwrap();
+        let c = p.centro();
+        p.agregar_eje(&[[c[0] + 5.0, c[1] - 35.0], [c[0] - 8.0, c[1] + 35.0]])
+            .unwrap();
+        let mut e = p.ejes.clone();
+        for (k, sube) in [(0, 0.8), (1, -0.6)] {
+            e[k].tipo = Some(calle());
+            e[k].rasante = p.rasante_propuesta(k).unwrap();
+            for q in &mut e[k].rasante {
+                q.cota += sube;
+            }
+        }
+        p.poner_ejes(e.clone()).unwrap();
+        let o = p.conjunto.clone().unwrap();
+        assert!(o.comun.corte + o.comun.relleno > 5.0, "{:?}", o.comun);
+        // Las rasantes no coinciden en el cruce, y lo dice una sola vez.
+        let avisos = |p: &Proyecto, k: usize| p.trazados[k].camino.as_ref().unwrap().avisos.clone();
+        assert!(avisos(&p, 0).is_empty());
+        assert!(
+            avisos(&p, 1).len() == 1 && avisos(&p, 1)[0].contains("se junta con Eje 1"),
+            "{:?}",
+            avisos(&p, 1)
+        );
+        // El total contra una grilla: primero las calzadas, después los taludes.
+        let mallas: Vec<_> = p.trazados.iter().map(|t| t.malla().0).collect();
+        let espesor = p.trazados[0].camino.as_ref().unwrap().tipo.espesor;
+        let parte = |q: &&CaraDeCamino| matches!(q.0, Cara::Parte(_));
+        let paso = 0.5;
+        let mut suma = [0.0f64; 2];
+        for i in 0..300 {
+            for j in 0..300 {
+                let q = [c[0] - 75.0 + paso * f64::from(i), c[1] - 75.0 + paso * f64::from(j)];
+                let en = |m: &Vec<CaraDeCamino>, calzada: bool| {
+                    (m.iter().filter(|c| parte(c) == calzada))
+                        .find_map(|c| en_el_triangulo(&c.2, q).map(|z| if c.1 { z - espesor } else { z }))
+                };
+                let z = [true, false].iter().find_map(|k| mallas.iter().find_map(|m| en(m, *k)));
+                if let (Some(z), Some(natural)) = (z, p.tin.cota(q[0], q[1])) {
+                    suma[usize::from(z > natural)] += (z - natural).abs() * paso * paso;
+                }
+            }
+        }
+        for (grilla, v) in suma.into_iter().zip([o.total.corte, o.total.relleno]) {
+            assert!(
+                (grilla - v).abs() < 0.02 * (suma[0] + suma[1]),
+                "{suma:?} {:?}",
+                o.total
+            );
+        }
+        // Las caras no se enciman: su área es la de la unión.
+        let area_total: f64 = o.caras.iter().map(|c| area(&c.vertices)).sum();
+        let sueltas: f64 = (o.huella.iter())
+            .map(|t| area(&t.map(|q| [q[0], q[1], 0.0, 0.0])))
+            .sum();
+        assert!(area_total < sueltas - 50.0, "{area_total} {sueltas}");
+        // Llevada a la cota del otro, pasa por el cruce y no hay más que avisar.
+        let lugares = p.trazados[1].camino.as_ref().unwrap().desniveles.clone();
+        let mut f = e.clone();
+        f[1].rasante = pasar_por(&f[1].rasante, &lugares);
+        p.poner_ejes(f).unwrap();
+        assert!(avisos(&p, 1).is_empty(), "{:?}", avisos(&p, 1));
+        // Si termina en el otro, también se avisa.
+        let mut f = e.clone();
+        (f[1].vertices[1].este, f[1].vertices[1].norte) = (p.origen[0] + c[0], p.origen[1] + c[1] - 0.5);
+        f[1].rasante = Vec::new();
+        p.poner_ejes(f.clone()).unwrap();
+        f[1].rasante = p.rasante_propuesta(1).unwrap();
+        p.poner_ejes(f).unwrap();
+        assert!(
+            avisos(&p, 1).iter().any(|a| a.contains("se junta con Eje 1")),
+            "{:?}",
+            avisos(&p, 1)
+        );
+        // Lejos uno del otro, no hay nada en común.
+        for v in &mut e[1].vertices {
+            v.este += 0.0;
+            v.norte = p.origen[1] + c[1] + 30.0 + (v.norte - p.origen[1] - c[1]) * 0.2;
+        }
+        e[1].rasante.clear();
+        p.poner_ejes(e).unwrap();
+        assert_eq!(p.conjunto.as_ref().unwrap().comun, anahi_geom::Volumen::default());
     }
 
     #[test]

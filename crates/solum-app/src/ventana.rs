@@ -1673,7 +1673,7 @@ impl Ventana {
             })
             .collect();
         if let Some(c) = &p.conjunto {
-            if n > 0 {
+            if c.comun != anahi_geom::Volumen::default() {
                 let quita = numeros(anahi_geom::Volumen {
                     corte: -c.comun.corte,
                     relleno: -c.comun.relleno,

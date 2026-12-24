@@ -121,20 +121,10 @@ impl Malla {
                 .map(|i| (Suelo::Natural, terreno(&i).to_vec()))
                 .collect()
         };
-        let caminos: Vec<_> = if con_ejes {
-            p.trazados
-                .iter()
-                .map(|t| t.malla())
-                .filter(|(c, _)| !c.is_empty())
-                .collect()
-        } else {
-            Vec::new()
-        };
-        if !caminos.is_empty() {
+        if let Some(caminos) = p.conjunto.as_ref().filter(|_| con_ejes) {
             // El terreno se abre donde pasa el camino; si no, taparía los cortes.
-            let huella: Vec<_> = caminos.iter().flat_map(|(_, h)| h.iter().copied()).collect();
             let suelos: Vec<Suelo> = piezas.iter().map(|(s, _)| *s).collect();
-            piezas = anahi_geom::restar(piezas.iter().map(|(_, v)| v.as_slice()), &huella)
+            piezas = anahi_geom::restar(piezas.iter().map(|(_, v)| v.as_slice()), &caminos.huella)
                 .into_iter()
                 .map(|(i, v)| (suelos[i], v))
                 .collect();
@@ -144,15 +134,19 @@ impl Malla {
         }
         let calzada = rgb(mezcla(t.terreno_alto, t.texto_3, 0.75));
         let banquina = rgb(mezcla(t.terreno_alto, t.texto_3, 0.35));
-        for (cara, paquete, v) in caminos.iter().flat_map(|(c, _)| c) {
-            let color = match cara {
+        for c in p.conjunto.iter().filter(|_| con_ejes).flat_map(|c| &c.caras) {
+            let color = match c.cara {
                 Cara::Corte => corte,
                 Cara::Relleno => relleno,
-                Cara::Parte(_) if *paquete => calzada,
+                Cara::Parte(_) if c.paquete => calzada,
                 Cara::Parte(_) => banquina,
             };
-            m.caras.extend(v.map(|q| vertice(q[0], q[1], q[2], color)));
-            m.triangulos += 1;
+            let v = &c.vertices;
+            for w in v.windows(2).skip(1) {
+                m.caras
+                    .extend([v[0], w[0], w[1]].map(|q| vertice(q[0], q[1], q[2], color)));
+                m.triangulos += 1;
+            }
         }
         m
     }

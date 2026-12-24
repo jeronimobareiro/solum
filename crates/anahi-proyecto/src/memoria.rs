@@ -311,6 +311,8 @@ impl Proyecto {
             let mut filas = Vec::new();
             if !r.plataformas.is_empty() {
                 filas.push(fila("Plataformas", r.total, 1.0));
+            }
+            if o.comun.corte + o.comun.relleno > 0.0 {
                 filas.push(fila("En común", o.comun, -1.0));
             }
             filas.extend(o.caminos.iter().map(|(nombre, m)| fila(nombre, *m, 1.0)));
@@ -327,8 +329,8 @@ impl Proyecto {
                 ]),
                 filas,
                 total: Some(fila("Total", o.total, 1.0)),
-                nota: "Donde un camino cruza una plataforma manda el camino, y lo que la plataforma movería ahí se \
-                       descuenta. Si dos caminos se cruzan, la tierra del cruce está contada en los dos."
+                nota: "Donde un camino cruza una plataforma manda el camino. Donde se cruzan dos caminos manda la calzada y, \
+                       entre dos calzadas, la del primero de la lista. Lo que quedaría contado dos veces se descuenta."
                     .to_owned(),
             }));
         }

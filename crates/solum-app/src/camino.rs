@@ -32,6 +32,14 @@ fn chico(ui: &mut Ui, v: DragValue) -> bool {
     ui.add_sized(vec2(66.0, 24.0), v).changed()
 }
 
+/// Texto de varios renglones. Una fila ancha estira el panel, y sin tope el texto se cortaría en el borde.
+fn parrafo(ui: &mut Ui, texto: impl Into<String>, color: Color32) {
+    ui.scope(|ui| {
+        ui.set_max_width(250.0);
+        ui.label(RichText::new(texto).color(color));
+    });
+}
+
 fn campo(ui: &mut Ui, t: &Tema, nombre: &str, v: &mut f64, unidad: &str, rango: std::ops::RangeInclusive<f64>) -> bool {
     ui.horizontal(|ui| {
         ui.spacing_mut().interact_size = vec2(110.0, 26.0);
@@ -58,10 +66,10 @@ pub fn editar(ui: &mut Ui, t: &Tema, p: &Proyecto, k: usize, rechazo: Option<&st
         ui.label(RichText::new(s).font(media(12.0)).color(t.texto_3));
     };
     let nota = |ui: &mut Ui, s: &str| {
-        ui.label(RichText::new(s).color(t.texto_3));
+        parrafo(ui, s, t.texto_3);
     };
     for r in rechazo.into_iter().chain(trazado.avisos.iter().map(String::as_str)) {
-        ui.label(RichText::new(r).color(t.corte));
+        parrafo(ui, r, t.corte);
     }
     let mut cambio = ui
         .horizontal(|ui| {
@@ -302,7 +310,7 @@ fn limite(
 
 fn sobreancho(ui: &mut Ui, t: &Tema, e: &mut slm::Eje, trazado: &Trazado) -> bool {
     let nota = |ui: &mut Ui, s: &str| {
-        ui.label(RichText::new(s).color(t.texto_3));
+        parrafo(ui, s, t.texto_3);
     };
     if e.tipo.is_none() {
         nota(ui, "Primero agregá la sección tipo: lo que se ensancha es su calzada.");
@@ -368,7 +376,7 @@ fn sobreancho(ui: &mut Ui, t: &Tema, e: &mut slm::Eje, trazado: &Trazado) -> boo
 
 fn peralte(ui: &mut Ui, t: &Tema, e: &mut slm::Eje, trazado: &Trazado) -> bool {
     let nota = |ui: &mut Ui, s: &str| {
-        ui.label(RichText::new(s).color(t.texto_3));
+        parrafo(ui, s, t.texto_3);
     };
     let Some(tipo) = &mut e.tipo else {
         nota(ui, "Primero agregá la sección tipo: lo que se inclina es su calzada.");
@@ -605,7 +613,17 @@ fn seccion_tipo(ui: &mut Ui, t: &Tema, e: &mut slm::Eje, trazado: &Trazado) -> b
     };
     if let Some(c) = &trazado.camino {
         for a in &c.avisos {
-            ui.label(RichText::new(a).color(t.corte));
+            parrafo(ui, a, t.corte);
+        }
+        let ayuda = "Agrega un vértice a esta rasante en cada unión, a la cota del otro camino.";
+        if !c.desniveles.is_empty()
+            && ui
+                .button("Igualar la rasante en la unión")
+                .on_hover_text(ayuda)
+                .clicked()
+        {
+            e.rasante = anahi_proyecto::ejes::pasar_por(&e.rasante, &c.desniveles);
+            return true;
         }
         if trazado.rasante.is_some() {
             let v = c.total.prismoidal;
@@ -615,7 +633,7 @@ fn seccion_tipo(ui: &mut Ui, t: &Tema, e: &mut slm::Eje, trazado: &Trazado) -> b
                 dato(ui, t, &c.nombre, &format!("{} m³", num(*v, 1)));
             }
             let nota = "Contra el terreno natural. Donde cruza una plataforma manda el camino, y el total de la obra está en Volúmenes. Donde van las capas se excava hasta debajo de ellas.";
-            ui.label(RichText::new(nota).color(t.texto_3));
+            parrafo(ui, nota, t.texto_3);
         }
     }
     let mut iguales = s.izquierda == s.derecha;

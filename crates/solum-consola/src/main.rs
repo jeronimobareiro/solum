@@ -142,8 +142,8 @@ fn resumen(r: &Resultados) -> String {
             fila(&f.nombre, num(f.cota, 2), v.corte, v.relleno, con_signo(v.neto, 1));
         }
         if let Some(o) = &r.obra {
-            if !r.plataformas.is_empty() {
-                let v = o.comun;
+            let v = o.comun;
+            if v.corte + v.relleno > 0.0 {
                 fila("En común", String::new(), -v.corte, -v.relleno, con_signo(-v.neto, 1));
             }
             for (nombre, v) in &o.caminos {

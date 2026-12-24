@@ -562,7 +562,7 @@ impl Proyecto {
             fila(&o.nombre, o.forma.cota.to_string(), o.forma.area(), *v);
         }
         if let Some(c) = &self.conjunto {
-            if !self.plataformas.is_empty() {
+            if c.comun != Volumen::default() {
                 let quita = Volumen {
                     corte: -c.comun.corte,
                     relleno: -c.comun.relleno,

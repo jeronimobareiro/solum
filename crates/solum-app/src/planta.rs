@@ -374,7 +374,8 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, p: &Proyecto, cam: &mut Camara, ver: &Most
         }
     }
     if ver.ejes {
-        for (k, trazado) in p.trazados.iter().enumerate() {
+        // Donde dos se cruzan manda el primero: va último, encima.
+        for (k, trazado) in p.trazados.iter().enumerate().rev() {
             let (elegido, vista) = (encima.eje == Some(k), encima.en_eje.0 == k);
             let secciones = (ver.secciones && vista).then(|| (p.ejes[k].secciones, encima.en_eje.2));
             let marca = encima.en_eje.1.filter(|_| vista);
