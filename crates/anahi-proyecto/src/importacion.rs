@@ -7,7 +7,7 @@ use anahi_coord::{Datum, Geografica, Hemisferio, Utm};
 use anahi_dxf::Coordenada;
 use anahi_dxf::leer::{Lectura as Dibujo, Resumen};
 use anahi_dxf::terreno::{Uso, proponer, reunir};
-use anahi_formato::slm::{Clase, Linea, Vertice};
+use anahi_formato::slm::{Clase, Linea, Tipo, Vertice};
 use anahi_formato::{Lectura, PuntoLeido, Triangulos};
 use anahi_grilla::{Grilla, Zona, nodos};
 use anahi_nube::{Aligerado, nombre_clase};
@@ -95,6 +95,7 @@ pub fn de_dxf(dibujo: &Dibujo, uso: impl Fn(&str) -> Uso, metros: f64) -> Traido
                 .collect();
             lineas.push(Linea {
                 clase: Clase::Breakline,
+                tipo: Tipo::Normal,
                 vertices,
             });
         }
@@ -107,6 +108,7 @@ pub fn de_dxf(dibujo: &Dibujo, uso: impl Fn(&str) -> Uso, metros: f64) -> Traido
         for l in poligonos {
             lineas.push(Linea {
                 clase,
+                tipo: Tipo::Normal,
                 vertices: (l.iter())
                     .map(|c| Vertice {
                         norte: c.norte * metros,

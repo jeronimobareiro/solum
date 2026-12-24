@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 
 use anahi_dxf::{Coordenada, obra};
 use anahi_formato::landxml;
-use anahi_formato::slm::{Clase, Origen};
+use anahi_formato::slm::{Clase, Origen, Tipo};
 use anahi_geom::{Punto, Volumen};
 use serde::Serialize;
 
@@ -259,11 +259,14 @@ impl Proyecto {
         let punto = |p: &Punto| en(p.x, p.y, p.z);
         let de = |clase: Clase| {
             (self.lineas.iter().zip(&self.trazos))
-                .filter(move |(l, _)| l.clase == clase)
+                .filter(move |(l, _)| l.clase == clase && l.tipo != Tipo::SoloVista)
                 .map(|(_, t)| t.iter().map(|(_, p)| punto(p)).collect::<Vec<_>>())
                 .filter(|l| l.len() > 1)
                 .collect::<Vec<_>>()
         };
+        let apoyadas = (self.lineas.iter().zip(&self.trazos))
+            .filter(|(l, _)| l.tipo == Tipo::SobreTerreno)
+            .map(|(_, t)| t.iter().map(|(_, p)| punto(p)).collect::<Vec<_>>());
         let pie = |corte: bool| {
             (self.pies.iter())
                 .filter(|(_, c)| *c == corte)
@@ -293,7 +296,11 @@ impl Proyecto {
                 .collect(),
             pie_corte: pie(true),
             pie_relleno: pie(false),
-            breaklines: de(Clase::Breakline),
+            breaklines: (crate::quiebres(&self.lineas, &self.trazos).iter())
+                .map(|l| l.iter().map(punto).collect::<Vec<_>>())
+                .filter(|l| l.len() > 1)
+                .chain(apoyadas)
+                .collect(),
             contornos: de(Clase::Contorno),
             huecos: de(Clase::Hueco),
             puntos: (self.fichas.iter().zip(&self.usado))

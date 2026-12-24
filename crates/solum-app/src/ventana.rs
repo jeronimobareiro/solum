@@ -12,7 +12,7 @@ use eframe::egui::{
 use egui_extras::{Column, TableBuilder};
 
 use anahi_formato::filtro::Filtro;
-use anahi_formato::slm::{self, Clase, Linea};
+use anahi_formato::slm::{self, Clase, Linea, Tipo};
 use anahi_formato::{PuntoLeido, texto};
 
 use crate::Opciones;
@@ -526,7 +526,11 @@ impl Ventana {
             .filter_map(|(q, punto)| vertice(&self.p, clase, *q, *punto))
             .collect();
         let mut lineas = self.p.lineas.clone();
-        lineas.push(Linea { clase, vertices });
+        lineas.push(Linea {
+            clase,
+            tipo: Tipo::Normal,
+            vertices,
+        });
         let nueva = lineas.len() - 1;
         if !self.cambiar_lineas(lineas) {
             self.trazo = Some(z);
@@ -2159,6 +2163,89 @@ fn largo(trazo: &[(usize, anahi_geom::Punto)]) -> f64 {
     lados.map(|(a, b)| (b.x - a.x).hypot(b.y - a.y)).sum()
 }
 
+/// Cómo actúa la línea sobre el terreno.
+fn tipo_de_linea(ui: &mut Ui, t: &Tema, p: &Proyecto, i: usize) -> Option<Pedido> {
+    let l = &p.lineas[i];
+    let mut tipo = l.tipo;
+    if l.clase != Clase::Breakline {
+        let mut solo = tipo == Tipo::SoloVista;
+        ui.checkbox(&mut solo, "Solo limita el dibujo");
+        tipo = if solo { Tipo::SoloVista } else { Tipo::Normal };
+        if solo {
+            let nota = "Esconde curvas y triángulos en la planta y en los planos. Los volúmenes no cambian.";
+            ui.label(RichText::new(nota).color(t.texto_3));
+        }
+    } else {
+        let muro = match tipo {
+            Tipo::Muro { .. } => tipo,
+            _ => Tipo::Muro {
+                alto: 2.0,
+                izquierda: true,
+            },
+        };
+        let tipos = [
+            (Tipo::Normal, "Común", "Usa la cota de cada vértice."),
+            (
+                Tipo::Proximidad,
+                "Por los puntos",
+                "Pasa por el punto medido más cercano a cada vértice.",
+            ),
+            (
+                muro,
+                "Muro",
+                "La línea va por el pie. El lado de las rayitas queda más alto.",
+            ),
+            (
+                Tipo::SobreTerreno,
+                "Sobre el terreno",
+                "Sigue el terreno como está, sin cambiarle la forma.",
+            ),
+        ];
+        let (_, nombre, nota) = *tipos.iter().find(|(q, ..)| *q == tipo)?;
+        ui.horizontal(|ui| {
+            etiqueta(ui, t, "Tipo");
+            egui::ComboBox::from_id_salt(("tipo", i))
+                .width(130.0)
+                .selected_text(nombre)
+                .show_ui(ui, |ui| {
+                    for (q, nombre, _) in tipos {
+                        ui.selectable_value(&mut tipo, q, nombre);
+                    }
+                });
+        });
+        if let Tipo::Muro { alto, izquierda } = &mut tipo {
+            // El terreno se rehace al soltar, no con cada paso del arrastre.
+            let id = ui.scope_id().with(("alto", i));
+            let mut v = ui.data(|d| d.get_temp(id)).unwrap_or(*alto);
+            let r = ui.horizontal(|ui| {
+                ui.spacing_mut().interact_size = vec2(80.0, 24.0);
+                etiqueta(ui, t, "Alto");
+                let campo = numero(&mut v, 0.05).range(0.01..=200.0).suffix(" m");
+                ui.add(campo.custom_formatter(|n, _| num(n, 2)))
+            });
+            let r = r.inner;
+            if r.changed() {
+                ui.data_mut(|d| d.insert_temp(id, v));
+            }
+            if r.drag_stopped() || r.lost_focus() {
+                *alto = v;
+            }
+            if !r.dragged() && !r.has_focus() {
+                ui.data_mut(|d| d.remove::<f64>(id));
+            }
+            if ui.button("Cambiar el lado alto").clicked() {
+                *izquierda = !*izquierda;
+            }
+        }
+        ui.label(RichText::new(nota).color(t.texto_3));
+    }
+    (tipo != l.tipo).then(|| {
+        let mut lineas = p.lineas.clone();
+        lineas[i].tipo = tipo;
+        Pedido::Lineas(lineas)
+    })
+}
+
 fn editar_linea(ui: &mut Ui, t: &Tema, p: &Proyecto, i: usize) -> Option<Pedido> {
     let (l, trazo) = (&p.lineas[i], &p.trazos[i]);
     let mut pedido = None;
@@ -2172,13 +2259,14 @@ fn editar_linea(ui: &mut Ui, t: &Tema, p: &Proyecto, i: usize) -> Option<Pedido>
             .sum();
         dato(ui, t, "Área", &format!("{} m²", num(doble.abs() / 2.0, 1)));
     }
+    pedido = pedido.or(tipo_de_linea(ui, t, p, i));
     let nota = "Arrastrá un vértice para moverlo o el medio de un lado para agregar uno. Clic derecho lo borra.";
     ui.label(RichText::new(nota).color(t.texto_3));
     ui.add_space(4.0);
     if ui.button("Borrar (Supr)").clicked() {
         pedido = Some(Pedido::Borrar(i));
     }
-    if l.clase != Clase::Breakline {
+    if l.clase != Clase::Breakline || !matches!(l.tipo, Tipo::Normal | Tipo::Muro { .. }) {
         return pedido;
     }
     ui.add_space(4.0);

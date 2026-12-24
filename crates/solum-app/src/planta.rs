@@ -8,7 +8,7 @@ use eframe::egui::{
     vec2,
 };
 
-use anahi_formato::slm::Clase;
+use anahi_formato::slm::{Clase, Tipo};
 use anahi_geom::redondear;
 
 use anahi_geom::Suelo;
@@ -237,8 +237,9 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, p: &Proyecto, cam: &mut Camara, ver: &Most
         }
     }
     if ver.triangulos {
-        for c in &p.tin.caras {
-            let v = c.map(|i| xy([p.tin.vertices[i].x, p.tin.vertices[i].y]));
+        let tin = p.a_dibujar();
+        for c in &tin.caras {
+            let v = c.map(|i| xy([tin.vertices[i].x, tin.vertices[i].y]));
             if !Rect::from_points(&v).intersects(r) {
                 continue;
             }
@@ -304,7 +305,13 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, p: &Proyecto, cam: &mut Camara, ver: &Most
         }
         let color = if elegida { t.acento } else { t.texto_2 };
         let ancho = if elegida { 2.4 } else { 1.6 };
-        if clase == Clase::Breakline {
+        if let Tipo::Muro { izquierda, .. } = l.tipo {
+            // Rayitas hacia el lado alto, como un talud a pique.
+            g.extend(rayas(&v, izquierda, Stroke::new(ancho * 0.7, color)));
+            g.add(Shape::line(v, Stroke::new(ancho, color)));
+        } else if l.tipo == Tipo::SobreTerreno || l.tipo == Tipo::SoloVista {
+            g.extend(Shape::dashed_line(&v, Stroke::new(ancho * 0.7, color), 2.0, 4.0));
+        } else if clase == Clase::Breakline {
             g.extend(Shape::dashed_line(&v, Stroke::new(ancho, color), 9.0, 4.0));
         } else {
             g.add(Shape::line(v, Stroke::new(ancho, color)));
@@ -574,6 +581,23 @@ fn dibujar(
         g.circle(*q, 3.5, t.panel, Stroke::new(1.5, t.acento));
     }
     listo && z.completo()
+}
+
+/// Rayas cortas a un lado de una línea, en pantalla.
+fn rayas(v: &[Pos2], izquierda: bool, s: Stroke) -> Vec<Shape> {
+    let mut salida = Vec::new();
+    for w in v.windows(2) {
+        let d = w[1] - w[0];
+        let largo = d.length();
+        // En pantalla la vertical crece hacia abajo.
+        let n = d.normalized().rot90() * if izquierda { 5.0 } else { -5.0 };
+        let cuantas = ((largo / 7.0) as usize).min(2000);
+        salida.extend((0..cuantas).map(|k| {
+            let p = w[0] + d * ((k as f32 + 0.5) / cuantas as f32);
+            Shape::line_segment([p, p + n], s)
+        }));
+    }
+    salida
 }
 
 /// Punto nuevo o lado que se voltea: muestra qué va a pasar y lo hace al primer clic.

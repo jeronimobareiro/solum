@@ -23,6 +23,7 @@ Guarda lo que la persona aportó o decidió. Los triángulos, las curvas y los v
 - Las coordenadas son las del sistema del proyecto, siempre en el orden norte, este, cota.
 - Los taludes son horizontal:vertical.
 - Cada línea de `terreno.json` tiene una `clase`: `breakline`, `contorno` o `hueco`. Los contornos y los huecos son polígonos que se cierran solos; su cota no se usa y va en 0.
+- Una línea puede traer `detalle`, y entonces `terreno` pasa a la versión 3. Su `tipo` es `proximidad` (pasa por los puntos medidos más cercanos), `muro` (con `alto` en metros e `izquierda`, que dice de qué lado está lo alto), `sobre_terreno` (no cambia la superficie) o `solo_vista` (un contorno o hueco que solo limita el dibujo). Sin `detalle` es una línea común.
 - Una fuente leída de una medición de estación trae `correcciones`: las alturas que se cambiaron a mano.
 - Una fuente leída de DXF, de una medición de estación o de una nube, o convertida desde otro sistema de coordenadas (`sistema_original`), lleva `fuentes` a la versión 3. Una leída de una grilla de alturas la lleva a la 4.
 - Una breakline puede traer `puntos`: para cada vértice, su lugar en la fuente o `null`. Si ese punto se excluye, la línea lo saltea.

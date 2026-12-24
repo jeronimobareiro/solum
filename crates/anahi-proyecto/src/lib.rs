@@ -4,11 +4,13 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use anahi_formato::slm::{self, Ajeno, Caratula, Clase, Documento, Edicion, Factores, Fuente, Linea, Origen, Vertice};
+use anahi_formato::slm::{
+    self, Ajeno, Caratula, Clase, Documento, Edicion, Factores, Fuente, Linea, Origen, Tipo, Vertice,
+};
 use anahi_formato::{PuntoLeido, texto};
 use anahi_geom::{
     Comparacion, Cruce, Estadisticas, Explanacion, Plataforma, Punto, Repetidos, Suelo, Talud, Tin, Volumen, comparar,
-    control, cruce_propio, explanar, se_superponen, unificar,
+    control, cruce_propio, explanar, paralela, se_superponen, unificar,
 };
 
 pub mod codigos;
@@ -148,6 +150,9 @@ pub struct Proyecto {
     /// Breaklines que se cruzan con cotas distintas.
     pub cruces: Vec<Cruce>,
     pub tin: Tin,
+    /// Contornos y huecos que solo limitan el dibujo.
+    solo_vista: (Vec<Vec<[f64; 2]>>, Vec<Vec<[f64; 2]>>),
+    vista: Option<Tin>,
     pub resumen: Estadisticas,
     /// Lado exterior máximo de un triángulo del borde.
     pub lado_maximo: Option<f64>,
@@ -197,6 +202,32 @@ impl Azar {
     }
 }
 
+/// Separación en planta entre el pie y la parte de arriba de un muro: una superficie no puede ser vertical.
+const ESPESOR_MURO: f64 = 0.01;
+
+/// Breaklines con cota propia. Un muro son dos: el pie y la parte de arriba.
+fn quiebres(lineas: &[Linea], trazos: &[Vec<(usize, Punto)>]) -> Vec<Vec<Punto>> {
+    let propias = (lineas.iter().zip(trazos))
+        .filter(|(l, _)| l.clase == Clase::Breakline && l.tipo != Tipo::SobreTerreno)
+        .map(|(l, t)| {
+            let mut v: Vec<Punto> = t.iter().map(|(_, p)| *p).collect();
+            v.dedup_by_key(|p| (p.x.to_bits(), p.y.to_bits()));
+            (l.tipo, v)
+        });
+    propias
+        .flat_map(|(tipo, pie)| {
+            let arriba = match tipo {
+                Tipo::Muro { alto, izquierda } => {
+                    let d = if izquierda { ESPESOR_MURO } else { -ESPESOR_MURO };
+                    Some(paralela(&pie, d, alto))
+                }
+                _ => None,
+            };
+            [Some(pie), arriba].into_iter().flatten()
+        })
+        .collect()
+}
+
 impl Proyecto {
     pub fn ejemplo() -> Result<Self, String> {
         let mut azar = Azar(7);
@@ -243,6 +274,7 @@ impl Proyecto {
             }
             Linea {
                 clase: Clase::Breakline,
+                tipo: Tipo::Normal,
                 vertices: v
                     .iter()
                     .map(|p: &Punto| Vertice {
@@ -481,7 +513,7 @@ impl Proyecto {
         } else {
             HashMap::new()
         };
-        let trazos: Vec<Vec<(usize, Punto)>> = lineas
+        let mut trazos: Vec<Vec<(usize, Punto)>> = lineas
             .iter()
             .map(|l| {
                 let en = |(i, v): (usize, &Vertice)| match v.punto {
@@ -503,13 +535,18 @@ impl Proyecto {
                 l.vertices.iter().enumerate().filter_map(en).collect()
             })
             .collect();
-        let clases = &lineas;
-        let de = |clase: Clase| (0..clases.len()).filter(move |i| clases[*i].clase == clase);
-        let breaklines: Vec<Vec<Punto>> = de(Clase::Breakline)
-            .map(|i| trazos[i].iter().map(|(_, p)| *p).collect())
-            .collect();
-        let poligonos = |clase: Clase| -> Result<Vec<Vec<[f64; 2]>>, String> {
-            de(clase)
+        for (_, t) in (lineas.iter().zip(&mut trazos)).filter(|(l, _)| l.tipo == Tipo::Proximidad) {
+            for (_, p) in t.iter_mut() {
+                let lejos = |q: &Punto| (q.x - p.x).powi(2) + (q.y - p.y).powi(2);
+                let cerca = unicos.iter().min_by(|a, b| lejos(a).total_cmp(&lejos(b)));
+                *p = cerca.copied().unwrap_or(*p);
+            }
+            t.dedup_by_key(|(_, p)| lugar(p));
+        }
+        let breaklines = quiebres(&lineas, &trazos);
+        let poligonos = |clase: Clase| -> Result<Vec<(bool, Vec<[f64; 2]>)>, String> {
+            (0..lineas.len())
+                .filter(|i| lineas[*i].clase == clase)
                 .map(|i| {
                     let v: Vec<[f64; 2]> = trazos[i].iter().map(|(_, p)| [p.x, p.y]).collect();
                     let nombre = if clase == Clase::Hueco { "hueco" } else { "contorno" };
@@ -524,10 +561,16 @@ impl Proyecto {
                         )),
                         None => Ok(v),
                     }
+                    .map(|v| (lineas[i].tipo == Tipo::SoloVista, v))
                 })
                 .collect()
         };
-        let (contornos, huecos) = (poligonos(Clase::Contorno)?, poligonos(Clase::Hueco)?);
+        let separar = |v: Vec<(bool, Vec<[f64; 2]>)>| -> [Vec<_>; 2] {
+            let (vista, recorte): (Vec<_>, Vec<_>) = v.into_iter().partition(|(solo_vista, _)| *solo_vista);
+            [recorte, vista].map(|v| v.into_iter().map(|(_, p)| p).collect())
+        };
+        let ([contornos, ver_contornos], [huecos, ver_huecos]) =
+            (separar(poligonos(Clase::Contorno)?), separar(poligonos(Clase::Hueco)?));
         if unicos.len() < 3 {
             return Err("Hacen falta al menos tres puntos en lugares distintos.".to_owned());
         }
@@ -540,6 +583,20 @@ impl Proyecto {
         tin.fijar(&lados).map_err(|e| e.to_string())?;
         if !fuente.caras.is_empty() {
             tin.respetar(&en_planta(&fuente, &puntos)).map_err(|e| e.to_string())?;
+        }
+        let apoyadas: Vec<usize> = (0..lineas.len())
+            .filter(|i| lineas[*i].tipo == Tipo::SobreTerreno)
+            .collect();
+        if !apoyadas.is_empty() {
+            let v: Vec<Vec<[f64; 2]>> = (apoyadas.iter())
+                .map(|i| trazos[*i].iter().map(|(_, p)| [p.x, p.y]).collect())
+                .collect();
+            tin.apoyar(&v).map_err(|e| e.to_string())?;
+            for i in apoyadas {
+                for (_, p) in &mut trazos[i] {
+                    p.z = tin.cota(p.x, p.y).unwrap_or(p.z);
+                }
+            }
         }
         tin.recortar(contornos, huecos).map_err(|e| e.to_string())?;
         if tin.caras.is_empty() {
@@ -580,6 +637,8 @@ impl Proyecto {
             trazos,
             cruces,
             tin,
+            solo_vista: (ver_contornos, ver_huecos),
+            vista: None,
             resumen: Estadisticas::default(),
             lado_maximo: lado,
             curvas: Vec::new(),
@@ -601,8 +660,23 @@ impl Proyecto {
         })
     }
 
+    /// La parte de la superficie que se dibuja: toda, si ningún contorno la limita.
+    pub fn a_dibujar(&self) -> &Tin {
+        self.vista.as_ref().unwrap_or(&self.tin)
+    }
+
     /// Rehace las curvas de nivel con la equidistancia elegida.
     pub fn trazar_curvas(&mut self) {
+        let (contornos, huecos) = &self.solo_vista;
+        self.vista = if contornos.is_empty() && huecos.is_empty() {
+            None
+        } else {
+            // Si no se pudiera recortar, se dibuja todo.
+            self.tin.recortada(contornos.clone(), huecos.clone()).ok()
+        };
+        if let Some(v) = &mut self.vista {
+            v.limitar(self.lado_maximo);
+        }
         let e = self.equidistancia;
         // El número de curva es entero: así ni la cota ni la maestra acumulan error.
         let (desde, hasta) = ((self.cota_min / e).ceil() as i64, (self.cota_max / e).ceil() as i64);
@@ -610,7 +684,7 @@ impl Proyecto {
             .map(|k| Curva {
                 cota: k as f64 * e,
                 maestra: k % CADA_MAESTRA == 0,
-                lineas: self.tin.curva(k as f64 * e),
+                lineas: self.a_dibujar().curva(k as f64 * e),
             })
             .collect();
         self.version += 1;
@@ -1037,14 +1111,17 @@ mod pruebas {
         };
         l.push(Linea {
             clase: Clase::Breakline,
+            tipo: Tipo::Normal,
             vertices: [60, 700, 1300].map(|i| p.vertice([0.0; 2], Some(i)).unwrap()).to_vec(),
         });
         l.push(Linea {
             clase: Clase::Contorno,
+            tipo: Tipo::Normal,
             vertices: vec![en(110.0, 115.0), en(240.0, 120.0), en(235.0, 190.0), en(105.0, 188.0)],
         });
         l.push(Linea {
             clase: Clase::Hueco,
+            tipo: Tipo::Normal,
             vertices: vec![en(120.0, 130.0), en(135.0, 130.0), en(135.0, 145.0)],
         });
         l
@@ -1132,6 +1209,7 @@ mod pruebas {
         t.aplicar(Estado {
             lineas: vec![Linea {
                 clase: Clase::Breakline,
+                tipo: Tipo::Normal,
                 vertices,
             }],
             ..t.estado()
@@ -1250,5 +1328,96 @@ mod pruebas {
             "{} {exacto}",
             p.volumen().corte
         );
+    }
+
+    /// Un terreno plano a cota 10 con un punto alto, para ver qué hace cada tipo de línea.
+    fn con_linea(clase: Clase, tipo: Tipo, v: &[[f64; 3]]) -> Proyecto {
+        let puntos = (0..11).flat_map(|i| (0..11).map(move |j| (f64::from(i) * 10.0, f64::from(j) * 10.0)));
+        let p = terreno(
+            puntos
+                .map(|(x, y)| Punto {
+                    x,
+                    y,
+                    z: 10.0 + (x / 17.0).sin(),
+                })
+                .collect(),
+        )
+        .unwrap();
+        let vertices = v.iter().map(|[x, y, z]| Vertice {
+            norte: p.origen[1] + y,
+            este: p.origen[0] + x,
+            cota: *z,
+            punto: None,
+        });
+        let linea = Linea {
+            clase,
+            tipo,
+            vertices: vertices.collect(),
+        };
+        let mut p = p;
+        let e = Estado {
+            lineas: vec![linea],
+            ..p.estado()
+        };
+        p.aplicar(e).unwrap();
+        // Guardar y abrir da lo mismo.
+        let q = Proyecto::desde(slm::leer(&slm::escribir(&p.documento()).unwrap()).unwrap(), "x").unwrap();
+        assert!(q.lineas == p.lineas && q.tin.vertices == p.tin.vertices && q.tin.caras == p.tin.caras);
+        p
+    }
+
+    #[test]
+    fn cada_tipo_de_linea_hace_lo_suyo() {
+        let v = [[12.0, 48.0, 50.0], [52.0, 53.0, 50.0], [88.0, 49.0, 50.0]];
+        let z = |x: f64| 10.0 + (x / 17.0_f64).sin();
+        let comun = con_linea(Clase::Breakline, Tipo::Normal, &v);
+        assert!((comun.tin.cota(52.0, 53.0).unwrap() - 50.0).abs() < 1e-9);
+        // Por los puntos: pasa por los vecinos (10, 50), (50, 50) y (90, 50) y no inventa cotas.
+        let p = con_linea(Clase::Breakline, Tipo::Proximidad, &v);
+        let lugares: Vec<_> = p.trazos[0]
+            .iter()
+            .map(|(_, q)| [q.x.round(), q.y.round(), q.z])
+            .collect();
+        assert_eq!(lugares, [10.0, 50.0, 90.0].map(|x| [x, 50.0, z(x)]));
+        assert_eq!(p.tin.vertices.len(), 121);
+        // Sobre el terreno: mismo volumen contra un plano y misma área real.
+        let p = con_linea(Clase::Breakline, Tipo::SobreTerreno, &v);
+        let sin = Estado {
+            lineas: Vec::new(),
+            ..p.estado()
+        };
+        let area = p.resumen.area_real;
+        let vertices = p.tin.vertices.len();
+        let cota = p.tin.cota(52.0, 53.0).unwrap();
+        assert!((p.trazos[0][1].1.z - cota).abs() < 1e-9);
+        let mut q = p;
+        q.aplicar(sin).unwrap();
+        assert!((q.resumen.area_real - area).abs() < 1e-6 && vertices > q.tin.vertices.len() + 10);
+        assert!((q.tin.cota(52.0, 53.0).unwrap() - cota).abs() < 1e-9);
+        // Muro: del pie a lo alto en un centímetro, hacia el lado elegido.
+        let pie = [[0.0, 45.0, 10.0], [100.0, 45.0, 10.0]];
+        for izquierda in [true, false] {
+            let p = con_linea(Clase::Breakline, Tipo::Muro { alto: 3.0, izquierda }, &pie);
+            let [sur, norte] = [44.98, 45.02].map(|y| p.tin.cota(33.0, y).unwrap());
+            let (alto, bajo) = if izquierda { (norte, sur) } else { (sur, norte) };
+            assert!(
+                (alto - 13.0).abs() < 0.02 && (bajo - 10.0).abs() < 0.02,
+                "{alto} {bajo}"
+            );
+        }
+        // Solo vista: el dibujo se achica y el terreno no.
+        let c = [
+            [20.0, 20.0, 0.0],
+            [60.0, 20.0, 0.0],
+            [60.0, 60.0, 0.0],
+            [20.0, 60.0, 0.0],
+        ];
+        let p = con_linea(Clase::Contorno, Tipo::SoloVista, &c);
+        assert!((p.resumen.area - 10_000.0).abs() < 1e-6);
+        assert!((p.a_dibujar().estadisticas().area - 1600.0).abs() < 1e-6);
+        let mut puntos = p.curvas.iter().flat_map(|c| c.lineas.iter().flatten());
+        assert!(puntos.all(|[x, y]| [x, y].iter().all(|v| (19.999..60.001).contains(*v))));
+        let p = con_linea(Clase::Contorno, Tipo::Normal, &c);
+        assert!((p.resumen.area - 1600.0).abs() < 1e-6);
     }
 }

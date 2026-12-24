@@ -25,7 +25,7 @@ const ESQUEMA: u32 = 1;
 const PROPIOS: [(&str, u32); 5] = [
     ("proyecto", 1),
     ("fuentes", 4),
-    ("terreno", 2),
+    ("terreno", 3),
     ("explanacion", 2),
     ("comparacion", 4),
 ];
@@ -146,6 +146,38 @@ impl Clase {
     ];
 }
 
+/// Cómo actúa una línea sobre el terreno.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "tipo", rename_all = "snake_case")]
+pub enum Tipo {
+    /// Una breakline con la cota de sus vértices, o un polígono que recorta.
+    #[default]
+    Normal,
+    /// Breakline que pasa por el punto medido más cercano a cada vértice.
+    Proximidad,
+    /// Breakline al pie de un muro: del otro lado el terreno está `alto` metros más arriba.
+    Muro {
+        alto: f64,
+        /// El lado alto queda a la izquierda yendo del primer vértice al último.
+        izquierda: bool,
+    },
+    /// Breakline que sigue el terreno tal como está.
+    SobreTerreno,
+    /// Polígono que solo dice qué se dibuja: no cambia el cálculo.
+    SoloVista,
+}
+
+impl Tipo {
+    fn vale(self, clase: Clase) -> bool {
+        match self {
+            Self::Normal => true,
+            Self::Proximidad | Self::SobreTerreno => clase == Clase::Breakline,
+            Self::Muro { alto, .. } => clase == Clase::Breakline && alto.is_finite() && alto > 0.0,
+            Self::SoloVista => clase != Clase::Breakline,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Vertice {
     pub norte: f64,
@@ -159,6 +191,7 @@ pub struct Vertice {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Linea {
     pub clase: Clase,
+    pub tipo: Tipo,
     pub vertices: Vec<Vertice>,
 }
 
@@ -322,6 +355,9 @@ enum Operacion {
 #[derive(Serialize, Deserialize)]
 struct DatosLinea {
     clase: String,
+    /// Desde la versión 3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    detalle: Option<Tipo>,
     vertices: Vec<[f64; 3]>,
     /// Punto de la fuente de cada vértice; falta si ninguno sale de un punto.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -424,6 +460,7 @@ pub fn escribir(d: &Documento) -> Result<Vec<u8>, String> {
                     .iter()
                     .find(|(c, _)| *c == l.clase)
                     .map_or_else(String::new, |(_, n)| (*n).to_owned()),
+                detalle: (l.tipo != Tipo::Normal).then_some(l.tipo),
                 vertices: l.vertices.iter().map(|v| [v.norte, v.este, v.cota]).collect(),
                 puntos: if l.vertices.iter().any(|v| v.punto.is_some()) {
                     l.vertices.iter().map(|v| v.punto).collect()
@@ -450,16 +487,18 @@ pub fn escribir(d: &Documento) -> Result<Vec<u8>, String> {
         Origen::Texto(_) | Origen::LandXml if f.sistema_original.is_none() => 1 + u32::from(!f.caras.is_empty()),
         _ => 3,
     };
+    let version_terreno = if terreno.lineas.iter().any(|l| l.detalle.is_some()) {
+        3
+    } else {
+        1 + u32::from(terreno.edicion.is_some())
+    };
     let mut modulos = d.ajeno.modulos.clone();
     modulos.insert("proyecto".to_owned(), modulo(1, &["proyecto.json"])?);
     modulos.insert(
         "fuentes".to_owned(),
         modulo(version(&d.fuente), &["fuentes.json", "fuentes/"])?,
     );
-    modulos.insert(
-        "terreno".to_owned(),
-        modulo(1 + u32::from(terreno.edicion.is_some()), &["terreno.json"])?,
-    );
+    modulos.insert("terreno".to_owned(), modulo(version_terreno, &["terreno.json"])?);
     modulos.insert("explanacion".to_owned(), modulo(2, &["explanacion.json"])?);
     let comparado = match &d.comparado {
         Some(c) => {
@@ -660,6 +699,10 @@ pub fn leer(datos: &[u8]) -> Result<Documento, String> {
         let Some((clase, _)) = Clase::TODAS.into_iter().find(|(_, n)| *n == l.clase) else {
             return Err(format!("{nueva} Trae líneas de clase «{}».", l.clase));
         };
+        let tipo = l.detalle.unwrap_or_default();
+        if !tipo.vale(clase) {
+            return Err("El proyecto trae una línea de un tipo que no corresponde.".to_owned());
+        }
         let sin_puntos = l.puntos.is_empty();
         if !sin_puntos && l.puntos.len() != l.vertices.len() || l.puntos.iter().flatten().any(|i| *i >= cantidad) {
             return Err("El proyecto trae una línea que usa puntos que no existen.".to_owned());
@@ -667,6 +710,7 @@ pub fn leer(datos: &[u8]) -> Result<Documento, String> {
         let punto = |i: usize| if sin_puntos { None } else { l.puntos[i] };
         lineas.push(Linea {
             clase,
+            tipo,
             vertices: l
                 .vertices
                 .iter()

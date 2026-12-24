@@ -6,7 +6,7 @@ use std::io::{Cursor, Read, Write};
 
 use anahi_formato::slm::{
     Ajeno, Caratula, Clase, Comparado, Documento, Edicion, Factores, Fuente, Linea, Origen, Plataforma, Superficie,
-    Vertice, abrir, escribir, guardar, leer,
+    Tipo, Vertice, abrir, escribir, guardar, leer,
 };
 use anahi_formato::{PuntoLeido, texto};
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
@@ -14,6 +14,7 @@ use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 fn linea(clase: Clase, v: &[([f64; 3], Option<usize>)]) -> Linea {
     Linea {
         clase,
+        tipo: Tipo::Normal,
         vertices: v
             .iter()
             .map(|([norte, este, cota], punto)| Vertice {

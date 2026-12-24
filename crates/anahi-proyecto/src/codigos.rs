@@ -2,7 +2,7 @@
 //! Breaklines, contornos y huecos que salen de los códigos de campo.
 
 use anahi_codigos::{Codigo, Controles, Punto, codigos, lineas};
-use anahi_formato::slm::{Clase, Linea, Vertice};
+use anahi_formato::slm::{Clase, Linea, Tipo, Vertice};
 
 use crate::Proyecto;
 
@@ -50,7 +50,11 @@ impl Proyecto {
             if de_breakline && l.cerrada {
                 vertices.extend(vertices.first().copied());
             }
-            let nueva = Linea { clase, vertices };
+            let nueva = Linea {
+                clase,
+                tipo: Tipo::Normal,
+                vertices,
+            };
             if !self.lineas.contains(&nueva) {
                 v.push(nueva);
             }

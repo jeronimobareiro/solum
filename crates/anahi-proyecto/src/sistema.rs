@@ -117,7 +117,7 @@ impl Proyecto {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod pruebas {
-    use anahi_formato::slm::{Clase, Vertice};
+    use anahi_formato::slm::{Clase, Tipo, Vertice};
 
     use super::*;
 
@@ -149,6 +149,7 @@ mod pruebas {
         let mut v = [p("1", 7_201_350.0, 261_800.0), p("2", f64::MAX, 0.0)];
         let mut l = [Linea {
             clase: Clase::Breakline,
+            tipo: Tipo::Normal,
             vertices: vec![
                 Vertice {
                     norte: 0.0,

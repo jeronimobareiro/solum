@@ -163,6 +163,8 @@ impl Proyecto {
             .collect();
         let de_lineas = p.lineas.iter().flat_map(|l| &l.vertices).filter_map(|v| v.punto);
         fijos.extend(de_lineas.map(|i| lugar(&p.puntos[i])));
+        let breaklines = crate::quiebres(&p.lineas, &p.trazos);
+        fijos.extend(breaklines.iter().flatten().map(&lugar));
         for [n, e] in p.edicion.lados.iter().flatten() {
             fijos.insert(lugar(&Punto {
                 x: e - p.origen[0],
@@ -181,10 +183,6 @@ impl Proyecto {
             })
             .collect();
         let fijo: Vec<bool> = puntos.iter().map(|q| fijos.contains(&lugar(q))).collect();
-        let breaklines: Vec<Vec<Punto>> = (p.lineas.iter().zip(&p.trazos))
-            .filter(|(l, _)| l.clase == anahi_formato::slm::Clase::Breakline)
-            .map(|(_, t)| t.iter().map(|(_, q)| *q).collect())
-            .collect();
         let mut queda = simplificar(&puntos, &fijo, &breaklines, error).map_err(|e| e.to_string())?;
         // La superficie de verdad tiene además lados fijos y borde: se mide en ella y se agrega lo que falte.
         loop {

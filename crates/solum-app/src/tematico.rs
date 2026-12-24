@@ -99,8 +99,9 @@ fn apagar(t: &Tema, c: Color32) -> Color32 {
 pub fn pintar(g: &Painter, r: Rect, t: &Tema, p: &Proyecto, que: Color, xy: &impl Fn([f64; 2]) -> Pos2) {
     let mut m = Mesh::default();
     let cotas = [p.cota_min, p.cota_max];
-    for cara in &p.tin.caras {
-        let v = cara.map(|i| p.tin.vertices[i]);
+    let tin = p.a_dibujar();
+    for cara in &tin.caras {
+        let v = cara.map(|i| tin.vertices[i]);
         let q = v.map(|v| xy([v.x, v.y]));
         if !Rect::from_points(&q).intersects(r) {
             continue;
@@ -133,8 +134,9 @@ pub fn clases(p: &Proyecto, que: Color) -> Vec<(Color32, String, Option<f64>)> {
             .collect();
     }
     let mut areas = [0.0; 9];
-    for cara in &p.tin.caras {
-        let [a, b, c] = cara.map(|i| p.tin.vertices[i]);
+    let tin = p.a_dibujar();
+    for cara in &tin.caras {
+        let [a, b, c] = cara.map(|i| tin.vertices[i]);
         if let Some(k) = clase(que, [a, b, c]) {
             areas[k] += ((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)).abs() / 2.0;
         }

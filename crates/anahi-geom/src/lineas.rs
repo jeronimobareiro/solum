@@ -40,13 +40,13 @@ fn sobre(a: Punto, b: Punto, p: Point2<f64>) -> (f64, f64) {
 }
 
 /// Une dos vértices con una restricción. Donde cruza otra, inserta un vértice en las dos y le da
-/// la cota que devuelve `cota(lugar, cota en esta línea, cota en la otra)`.
+/// la cota que devuelve `cota(lugar, cota en esta línea, cota en la otra)`. Devuelve por qué vértices pasa.
 fn unir(
     m: &mut Malla,
     desde: FixedVertexHandle,
     hasta: FixedVertexHandle,
     cota: &mut impl FnMut([f64; 2], f64, f64) -> f64,
-) {
+) -> Vec<FixedVertexHandle> {
     // Los vértices que ya están justo sobre la línea la parten: su cota manda.
     let paradas: Vec<FixedVertexHandle> = LineIntersectionIterator::new_from_handles(m, desde, hasta)
         .filter_map(|i| match i {
@@ -57,6 +57,7 @@ fn unir(
         .chain([hasta])
         .collect();
     let mut a = desde;
+    let mut pasa = vec![desde];
     for b in paradas {
         if a == b {
             continue;
@@ -83,8 +84,14 @@ fn unir(
                 .map_or(propia, |(z, _)| z);
             m.vertex_data_mut(v).z = cota([p.x, p.y], propia, otra);
         }
+        let mut nuevos: Vec<_> = (antes..m.num_vertices()).map(FixedVertexHandle::from_index).collect();
+        let lejos = |v: &FixedVertexHandle| m.vertex(*v).position().distance_2(Point2::new(pa.x, pa.y));
+        nuevos.sort_by(|a, b| lejos(a).total_cmp(&lejos(b)));
+        pasa.extend(nuevos);
+        pasa.push(b);
         a = b;
     }
+    pasa
 }
 
 /// Inserta las breaklines. Todas quedan como cadenas de aristas, aunque se crucen.
@@ -110,49 +117,146 @@ pub(crate) fn breaklines(m: &mut Malla, lineas: &[Vec<Punto>]) -> Result<Vec<Cru
 /// Triángulo de una superficie recortada y la cara de la malla original de la que salió.
 pub(crate) type Pieza = ([usize; 3], usize);
 
-/// Corta la malla por los polígonos y deja lo de adentro de algún contorno y de ningún hueco.
-///
-/// No cambia la superficie: las caras que toca un polígono se fijan antes de cortarlas, y cada
-/// vértice nuevo toma la cota que la superficie ya tenía ahí.
-pub(crate) fn recortar(
-    base: &Malla,
-    contornos: &[Vec<[f64; 2]>],
-    huecos: &[Vec<[f64; 2]>],
-) -> Result<(Vec<Punto>, Vec<Pieza>), InsertionError> {
-    let mut m = base.clone();
+/// Polígonos que dicen hasta dónde llega la superficie: contornos y huecos.
+pub(crate) type Zona = (Vec<Vec<[f64; 2]>>, Vec<Vec<[f64; 2]>>);
+
+/// Fija los triángulos por donde pasan esos segmentos, para que cortarlos no les cambie la forma.
+fn fijar_debajo(base: &Malla, m: &mut Malla, segmentos: impl Iterator<Item = [Point2<f64>; 2]>) {
     let mut caras = BTreeSet::new();
-    let lados = |p: &[[f64; 2]]| -> Vec<[Point2<f64>; 2]> {
-        (0..p.len())
-            .map(|i| [p[i], p[(i + 1) % p.len()]].map(|q| Point2::new(q[0], q[1])))
-            .collect()
-    };
-    for poligono in contornos.iter().chain(huecos) {
-        for [p, q] in lados(poligono) {
-            if let PositionInTriangulation::OnFace(f) = base.locate(p) {
-                caras.insert(f);
-            }
-            for i in LineIntersectionIterator::new(base, p, q) {
-                match i {
-                    Intersection::EdgeIntersection(e) | Intersection::EdgeOverlap(e) => {
-                        caras.extend(
-                            [e.face(), e.rev().face()]
-                                .iter()
-                                .filter_map(|f| Some(f.as_inner()?.fix())),
-                        );
-                    }
-                    Intersection::VertexIntersection(v) => {
-                        caras.extend(v.out_edges().filter_map(|e| Some(e.face().as_inner()?.fix())));
-                    }
+    for [p, q] in segmentos {
+        if let PositionInTriangulation::OnFace(f) = base.locate(p) {
+            caras.insert(f);
+        }
+        for i in LineIntersectionIterator::new(base, p, q) {
+            match i {
+                Intersection::EdgeIntersection(e) | Intersection::EdgeOverlap(e) => {
+                    caras.extend(
+                        [e.face(), e.rev().face()]
+                            .iter()
+                            .filter_map(|f| Some(f.as_inner()?.fix())),
+                    );
+                }
+                Intersection::VertexIntersection(v) => {
+                    caras.extend(v.out_edges().filter_map(|e| Some(e.face().as_inner()?.fix())));
                 }
             }
         }
     }
-    let fijas = caras.into_iter().flat_map(|f| base.face(f).adjacent_edges());
-    for e in fijas.chain(base.convex_hull()) {
+    for e in caras.into_iter().flat_map(|f| base.face(f).adjacent_edges()) {
         let [a, b] = e.vertices().map(|v| v.fix());
         m.add_constraint(a, b);
     }
-    for poligono in contornos.iter().chain(huecos) {
+}
+
+/// Cara de la malla original donde está el centro de una cara de la malla cortada.
+fn cara_de(base: &Malla, v: [usize; 3], c: Point2<f64>) -> Option<usize> {
+    // Los vértices de la malla original conservan su índice: buscar desde uno es inmediato.
+    let cerca = v.into_iter().min().filter(|i| *i < base.num_vertices());
+    let lugar = match cerca {
+        Some(i) => base.locate_with_hint(c, FixedVertexHandle::from_index(i)),
+        None => base.locate(c),
+    };
+    match lugar {
+        PositionInTriangulation::OnFace(f) => Some(f.index()),
+        PositionInTriangulation::OnEdge(e) => {
+            let e = base.directed_edge(e);
+            Some(e.face().as_inner().or(e.rev().face().as_inner())?.fix().index())
+        }
+        _ => None,
+    }
+}
+
+/// Lo que cambia en la malla al apoyarle líneas.
+pub(crate) struct Apoyada {
+    pub malla: Malla,
+    /// Lados por donde pasan las líneas.
+    pub lados: Vec<(usize, usize)>,
+    /// Cara de la malla anterior de la que sale cada una de las nuevas.
+    pub de: Vec<Option<usize>>,
+}
+
+/// Inserta líneas con la cota que la superficie ya tiene, sin cambiarle la forma. Lo que queda afuera
+/// de la malla no se inserta.
+pub(crate) fn apoyar(base: &Malla, lineas: &[Vec<[f64; 2]>]) -> Result<Apoyada, InsertionError> {
+    let mut malla = base.clone();
+    let mut lados = Vec::new();
+    let punto = |p: &[f64; 2]| Point2::new(p[0], p[1]);
+    let segmentos = lineas
+        .iter()
+        .flat_map(|l| l.windows(2).map(|w| [punto(&w[0]), punto(&w[1])]));
+    fijar_debajo(base, &mut malla, segmentos);
+    for l in lineas {
+        let mut anterior = None;
+        for p in l {
+            let Some(z) = base.barycentric().interpolate(|v| v.data().z, punto(p)) else {
+                anterior = None;
+                continue;
+            };
+            let v = malla.insert(Punto { x: p[0], y: p[1], z })?;
+            if let Some(a) = anterior.filter(|a| *a != v) {
+                let pasa = unir(&mut malla, a, v, &mut |_, _, otra| otra);
+                lados.extend(pasa.windows(2).map(|w| (w[0].index(), w[1].index())));
+            }
+            anterior = Some(v);
+        }
+    }
+    let de = (malla.inner_faces())
+        .map(|f| cara_de(base, f.vertices().map(|v| v.index()), f.center()))
+        .collect();
+    Ok(Apoyada { malla, lados, de })
+}
+
+/// Línea paralela a `d` metros, hacia la izquierda si es positivo, y `sube` metros más arriba.
+pub fn paralela(linea: &[Punto], d: f64, sube: f64) -> Vec<Punto> {
+    let n = linea.len();
+    let cerrada = n > 3 && linea[0] == linea[n - 1];
+    let normal = |a: Punto, b: Punto| {
+        let l = (b.x - a.x).hypot(b.y - a.y);
+        [-(b.y - a.y) / l, (b.x - a.x) / l]
+    };
+    (0..n)
+        .map(|i| {
+            let antes = if i > 0 { Some(i - 1) } else { cerrada.then(|| n - 2) };
+            let despues = if i + 1 < n { Some(i + 1) } else { cerrada.then_some(1) };
+            let p = linea[i];
+            let u = antes.map(|k| normal(linea[k], p));
+            let v = despues.map(|k| normal(p, linea[k]));
+            let (u, v) = match (u, v) {
+                (Some(u), Some(v)) => (u, v),
+                (Some(u), None) | (None, Some(u)) => (u, u),
+                (None, None) => return p,
+            };
+            // En un vértice las dos paralelas se cortan en la bisectriz; una punta aguda se limita.
+            let k = d / (1.0 + u[0] * v[0] + u[1] * v[1]).max(0.2);
+            Punto {
+                x: p.x + k * (u[0] + v[0]),
+                y: p.y + k * (u[1] + v[1]),
+                z: p.z + sube,
+            }
+        })
+        .collect()
+}
+
+/// Corta la malla por los polígonos y deja lo que está adentro de todas las zonas: en cada una, adentro
+/// de algún contorno y de ningún hueco.
+///
+/// No cambia la superficie: las caras que toca un polígono se fijan antes de cortarlas, y cada
+/// vértice nuevo toma la cota que la superficie ya tenía ahí.
+pub(crate) fn recortar(base: &Malla, zonas: &[&Zona]) -> Result<(Vec<Punto>, Vec<Pieza>), InsertionError> {
+    let mut m = base.clone();
+    let poligonos = || {
+        zonas
+            .iter()
+            .flat_map(|(contornos, huecos)| contornos.iter().chain(huecos))
+    };
+    let segmentos = poligonos()
+        .flat_map(|p| (0..p.len()).map(move |i| [p[i], p[(i + 1) % p.len()]].map(|q| Point2::new(q[0], q[1]))));
+    fijar_debajo(base, &mut m, segmentos);
+    for e in base.convex_hull() {
+        let [a, b] = e.vertices().map(|v| v.fix());
+        m.add_constraint(a, b);
+    }
+    for poligono in poligonos() {
         let v = poligono
             .iter()
             .map(|p| {
@@ -174,21 +278,8 @@ pub(crate) fn recortar(
         .filter_map(|f| {
             let v = f.vertices();
             let c = f.center();
-            let adentro = en_zona(contornos, huecos, [c.x, c.y]) && v.iter().all(|v| v.data().z.is_finite());
-            // Los vértices de la malla original conservan su índice: buscar desde uno es inmediato.
-            let cerca = v.iter().map(|v| v.index()).min().filter(|i| *i < base.num_vertices());
-            let lugar = match cerca {
-                Some(i) => base.locate_with_hint(c, FixedVertexHandle::from_index(i)),
-                None => base.locate(c),
-            };
-            let de = match lugar {
-                PositionInTriangulation::OnFace(f) => f.index(),
-                PositionInTriangulation::OnEdge(e) => {
-                    let e = base.directed_edge(e);
-                    e.face().as_inner().or(e.rev().face().as_inner())?.fix().index()
-                }
-                _ => return None,
-            };
+            let adentro = zonas.iter().all(|z| en_zona(z, [c.x, c.y])) && v.iter().all(|v| v.data().z.is_finite());
+            let de = cara_de(base, v.map(|v| v.index()), c)?;
             adentro.then(|| (v.map(|v| v.index()), de))
         })
         .collect();
@@ -209,7 +300,7 @@ pub fn dentro(poligono: &[[f64; 2]], [x, y]: [f64; 2]) -> bool {
 }
 
 /// Adentro de algún contorno, o de cualquier lado si no hay, y de ningún hueco.
-pub(crate) fn en_zona(contornos: &[Vec<[f64; 2]>], huecos: &[Vec<[f64; 2]>], p: [f64; 2]) -> bool {
+pub(crate) fn en_zona((contornos, huecos): &Zona, p: [f64; 2]) -> bool {
     (contornos.is_empty() || contornos.iter().any(|c| dentro(c, p))) && !huecos.iter().any(|h| dentro(h, p))
 }
 

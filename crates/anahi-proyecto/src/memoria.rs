@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! La memoria del proyecto. Todos los números salen de [`Resultados`](crate::salidas::Resultados).
 
-use anahi_formato::slm::Clase as Linea;
+use anahi_formato::slm::{Clase as Linea, Tipo};
 use anahi_geom::Tin;
 use anahi_memoria::{
     Bloque, Capitulo, Celda, Clase, Dato, Excluida, Factor, Fecha, Mapa, Memoria, Planta, Rotulo, Tabla, Trazo,
@@ -133,7 +133,8 @@ impl Proyecto {
         let t = r.terreno;
         let mut trazos = self.curvas_en_planta(&self.curvas);
         let rotulos = rotulos(&self.curvas, self.origen);
-        for (l, v) in self.lineas.iter().zip(&self.trazos) {
+        let recortan = (self.lineas.iter().zip(&self.trazos)).filter(|(l, _)| l.tipo != Tipo::SoloVista);
+        for (l, v) in recortan {
             let clase = match l.clase {
                 Linea::Breakline => Clase::Breakline,
                 Linea::Contorno => Clase::Contorno,

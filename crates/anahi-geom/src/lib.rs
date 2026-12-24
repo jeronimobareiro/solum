@@ -20,11 +20,11 @@ pub use comparacion::{Comparacion, comparar};
 pub use explanacion::{Abierto, Explanacion, Pieza, Plataforma, Suelo, Talud, Volumen, explanar};
 pub use inclinacion::{Inclinacion, inclinacion, redondear};
 pub use inglete::Distancias;
-pub use lineas::{Cruce, TOLERANCIA_CRUCE, cruce_propio, dentro};
+pub use lineas::{Cruce, TOLERANCIA_CRUCE, cruce_propio, dentro, paralela};
 pub use simplificar::simplificar;
 pub use suavizar::suavizar;
 
-use lineas::{Malla, Pieza as Recorte};
+use lineas::{Malla, Pieza as Recorte, Zona};
 use spade::handles::FixedVertexHandle;
 use spade::{
     FloatTriangulation as _, HasPosition, HierarchyHintGenerator, InsertionError, Point2, PositionInTriangulation,
@@ -47,11 +47,11 @@ impl HasPosition for Punto {
 }
 
 /// Superficie de triángulos irregulares.
+#[derive(Clone)]
 pub struct Tin {
     /// Puntos y breaklines, sin recortar.
     malla: Malla,
-    contornos: Vec<Vec<[f64; 2]>>,
-    huecos: Vec<Vec<[f64; 2]>>,
+    zona: Zona,
     /// Triángulos después del recorte, antes de limitar el lado.
     piezas: Vec<Recorte>,
     /// Vértices de `caras`. Los que un polígono pone fuera de lo medido no tienen cota (`NaN`)
@@ -103,8 +103,7 @@ impl Tin {
         let cruces = lineas::breaklines(&mut malla, breaklines)?;
         let mut tin = Self {
             malla,
-            contornos: Vec::new(),
-            huecos: Vec::new(),
+            zona: Zona::default(),
             piezas: Vec::new(),
             vertices: Vec::new(),
             caras: Vec::new(),
@@ -228,7 +227,8 @@ impl Tin {
         contornos: Vec<Vec<[f64; 2]>>,
         huecos: Vec<Vec<[f64; 2]>>,
     ) -> Result<(), InsertionError> {
-        (self.vertices, self.piezas) = if contornos.is_empty() && huecos.is_empty() {
+        let zona = (contornos, huecos);
+        (self.vertices, self.piezas) = if zona.0.is_empty() && zona.1.is_empty() {
             (
                 self.malla.vertices().map(|v| *v.data()).collect(),
                 self.malla
@@ -237,11 +237,57 @@ impl Tin {
                     .collect(),
             )
         } else {
-            lineas::recortar(&self.malla, &contornos, &huecos)?
+            lineas::recortar(&self.malla, &[&zona])?
         };
-        (self.contornos, self.huecos) = (contornos, huecos);
+        self.zona = zona;
         self.limitar(None);
         Ok(())
+    }
+
+    /// La misma superficie con otros contornos y huecos además de los suyos. Hay que volver a limitarla.
+    pub fn recortada(&self, contornos: Vec<Vec<[f64; 2]>>, huecos: Vec<Vec<[f64; 2]>>) -> Result<Self, InsertionError> {
+        let mut nueva = self.clone();
+        (nueva.vertices, nueva.piezas) = lineas::recortar(&self.malla, &[&self.zona, &(contornos, huecos)])?;
+        nueva.limitar(None);
+        Ok(nueva)
+    }
+
+    /// Agrega líneas que siguen la superficie tal como está, sin cambiarle la forma. Va antes que
+    /// [`Tin::recortar`]. Lo que queda afuera de los puntos no se agrega.
+    pub fn apoyar(&mut self, lineas: &[Vec<[f64; 2]>]) -> Result<(), InsertionError> {
+        let a = lineas::apoyar(&self.malla, lineas)?;
+        let par = |a: usize, b: usize| (a.min(b), a.max(b));
+        let lugar = |i: usize| a.malla.vertex(FixedVertexHandle::from_index(i)).position();
+        // Una breakline que estas líneas cruzan queda partida: sus pedazos siguen siendo breakline.
+        let nuevos: Vec<usize> = (self.malla.num_vertices()..a.malla.num_vertices()).collect();
+        let mut duros = HashSet::new();
+        for (i, j) in &self.duros {
+            let [p, q] = [*i, *j].map(FixedVertexHandle::from_index);
+            if a.malla.get_edge_from_neighbors(p, q).is_some() {
+                duros.insert((*i, *j));
+                continue;
+            }
+            let (p, q) = (lugar(*i), lugar(*j));
+            let (d, l2) = (Point2::new(q.x - p.x, q.y - p.y), p.distance_2(q));
+            let mut pasa: Vec<(f64, usize)> = (nuevos.iter())
+                .map(|k| (*k, lugar(*k)))
+                .map(|(k, r)| (k, Point2::new(r.x - p.x, r.y - p.y)))
+                .filter(|(_, r)| (r.x * d.y - r.y * d.x).abs() < 1e-7 * l2.sqrt())
+                .map(|(k, r)| ((r.x * d.x + r.y * d.y) / l2, k))
+                .filter(|(t, _)| (0.0..=1.0).contains(t))
+                .chain([(0.0, *i), (1.0, *j)])
+                .collect();
+            pasa.sort_by(|a, b| a.0.total_cmp(&b.0));
+            duros.extend(pasa.windows(2).map(|w| par(w[0].1, w[1].1)));
+        }
+        duros.extend(a.lados.iter().map(|(i, j)| par(*i, *j)));
+        self.duros = duros;
+        self.ajenas = (a.de.iter().zip(a.malla.inner_faces()))
+            .filter(|(de, _)| de.is_some_and(|f| self.ajenas.contains(&f)))
+            .map(|(_, f)| f.fix().index())
+            .collect();
+        self.malla = a.malla;
+        self.recortar(Vec::new(), Vec::new())
     }
 
     /// Quita desde el borde los triángulos cuyo lado exterior pasa de `lado` metros.
@@ -257,13 +303,6 @@ impl Tin {
         let par = |a: usize, b: usize| (a.min(b), a.max(b));
         let mut quitada: Vec<bool> = caras.iter().map(|(i, _)| self.ajenas.contains(i)).collect();
         if let Some(lado) = lado {
-            let fijas: BTreeSet<_> = self
-                .malla
-                .undirected_edges()
-                .filter(|e| e.is_constraint_edge())
-                .map(|e| e.vertices().map(|v| v.index()))
-                .map(|[a, b]| par(a, b))
-                .collect();
             let mut vecinas: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
             for (i, (_, c)) in caras.iter().enumerate() {
                 for k in 0..3 {
@@ -272,7 +311,7 @@ impl Tin {
             }
             let sale = |(a, b): (usize, usize)| {
                 let [p, q] = [a, b].map(|i| self.malla.vertex(FixedVertexHandle::from_index(i)).position());
-                (p.x - q.x).hypot(p.y - q.y) > lado && !fijas.contains(&(a, b))
+                (p.x - q.x).hypot(p.y - q.y) > lado && !self.duros.contains(&(a, b))
             };
             let queda = |v: &[usize]| v.iter().filter(|i| !quitada[**i]).count();
             let mut borde: Vec<_> = vecinas.iter().filter(|(_, v)| queda(v) == 1).map(|(l, _)| *l).collect();
@@ -317,7 +356,7 @@ impl Tin {
 
     /// Cota interpolada, o `None` fuera de la superficie (no se extrapola).
     pub fn cota(&self, x: f64, y: f64) -> Option<f64> {
-        if !lineas::en_zona(&self.contornos, &self.huecos, [x, y]) {
+        if !lineas::en_zona(&self.zona, [x, y]) {
             return None;
         }
         let p = Point2::new(x, y);
