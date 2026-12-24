@@ -15,6 +15,7 @@ use anahi_geom::{
 
 pub mod codigos;
 pub mod edicion;
+pub mod ejes;
 pub mod fecha;
 pub mod historial;
 pub mod importacion;
@@ -93,6 +94,7 @@ pub struct Estado {
     pub lado_maximo: Option<f64>,
     pub plataformas: Vec<Obra>,
     pub factores: Factores,
+    pub ejes: Vec<slm::Eje>,
     pub comparado: Option<Comparado>,
     /// Nombre del sistema de coordenadas. Cambiarlo no mueve nada.
     pub sistema: String,
@@ -173,6 +175,9 @@ pub struct Proyecto {
     /// Caja de lo que se mueve: `[x0, y0, x1, y1]`.
     pub movido: [f64; 4],
     control: Option<Control>,
+    /// Como se guardan, y ya calculados en el mismo orden.
+    pub ejes: Vec<slm::Eje>,
+    pub trazados: Vec<ejes::Trazado>,
     pub comparado: Option<Comparado>,
     otro: Option<Tin>,
     /// Qué cambió desde este terreno hasta el comparado.
@@ -429,6 +434,7 @@ impl Proyecto {
             lado_maximo: d.superficie.lado_maximo,
             plataformas,
             factores: d.factores,
+            ejes: d.ejes,
             comparado,
             sistema: d.sistema,
             caratula: d.caratula,
@@ -479,6 +485,7 @@ impl Proyecto {
                 })
                 .collect(),
             factores: self.factores,
+            ejes: self.ejes.clone(),
             comparado: self.comparado.as_ref().map(|c| slm::Comparado {
                 fuente: Fuente::clone(&c.fuente),
                 excluidos: c.excluidos.clone(),
@@ -497,6 +504,7 @@ impl Proyecto {
             lado_maximo: self.lado_maximo,
             plataformas: self.plataformas.clone(),
             factores: self.factores,
+            ejes: self.ejes.clone(),
             comparado: self.comparado.clone(),
             sistema: self.sistema.clone(),
             caratula: self.caratula.clone(),
@@ -506,6 +514,7 @@ impl Proyecto {
     /// Pasa a otro estado y recalcula. Si no se puede, deja todo como estaba.
     pub fn aplicar(&mut self, e: Estado) -> Result<(), String> {
         self.revisar(&e.plataformas)?;
+        ejes::revisar(&e.ejes, self.origen)?;
         let otro = match &e.comparado {
             Some(c) if self.comparado.as_ref() != Some(c) => Some(self.levantar(c)?),
             Some(_) => self.otro.take(),
@@ -532,6 +541,7 @@ impl Proyecto {
         self.lado_maximo = e.lado_maximo;
         self.plataformas = e.plataformas;
         self.factores = e.factores;
+        self.ejes = e.ejes;
         (self.comparado, self.otro) = (e.comparado, otro);
         self.limitar();
         Ok(())
@@ -703,6 +713,8 @@ impl Proyecto {
             alturas: [0.0; 2],
             movido: [0.0; 4],
             control: None,
+            ejes: Vec::new(),
+            trazados: Vec::new(),
             comparado: None,
             otro: None,
             comparacion: None,
@@ -916,6 +928,7 @@ impl Proyecto {
                 }
             }
         }
+        self.recorrer_ejes();
         Ok(())
     }
 

@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Diseño lineal: el eje en planta, sus progresivas, la rasante y el volumen por secciones.
+//!
+//! `x = este`, `y = norte`. Los acimutes van en radianes desde el norte, en sentido horario.
+//! A la derecha del eje, el desvío y la curvatura son positivos.
+#![forbid(unsafe_code)]
+
+mod planta;
+mod progresivas;
+mod rasante;
+mod secciones;
+
+pub use planta::{Clase, Eje, Error, Lugar, Tramo, Vertice};
+pub use progresivas::{Ecuacion, Progresivas, leer, texto};
+pub use rasante::{Curva, Quiebre, Rasante};
+pub use secciones::{Areas, Volumen, areas, volumen};

@@ -22,12 +22,13 @@ const FORMATO: &str = "solum.proyecto";
 const MIMETYPE: &str = "application/x-solum-proyecto";
 const ESQUEMA: u32 = 1;
 /// Módulos que esta versión entiende y hasta qué versión de cada uno.
-const PROPIOS: [(&str, u32); 5] = [
+const PROPIOS: [(&str, u32); 6] = [
     ("proyecto", 1),
     ("fuentes", 4),
     ("terreno", 3),
     ("explanacion", 3),
     ("comparacion", 4),
+    ("ejes", 1),
 ];
 /// Tope de lo que se descomprime: un archivo hostil de pocos KB puede declarar terabytes.
 const TOPE: u64 = 1 << 30;
@@ -122,6 +123,101 @@ pub enum Franja {
     HastaCota { cota: f64, talud: f64 },
     Desnivel { sube: f64, talud: f64 },
     Ancho { ancho: f64, pendiente: f64 },
+}
+
+/// Eje de un camino, un canal o una zanja, con lo que se dibuja y se mide a lo largo de él.
+///
+/// Lo que se ubica a lo largo del eje va por distancia desde el comienzo y no por progresiva: así
+/// cambiar la numeración no mueve nada.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Eje {
+    pub nombre: String,
+    pub vertices: Vec<VerticeDeEje>,
+    /// Progresiva del comienzo.
+    #[serde(default)]
+    pub inicio: f64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ecuaciones: Vec<Ecuacion>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rasante: Vec<VerticeDeRasante>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bordes: Vec<Borde>,
+    pub secciones: Secciones,
+}
+
+/// Donde se cortan las dos rectas que une una curva.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct VerticeDeEje {
+    pub norte: f64,
+    pub este: f64,
+    /// Cero es un quiebre sin curva.
+    #[serde(default)]
+    pub radio: f64,
+    /// Largo de la clotoide de entrada y de la de salida.
+    #[serde(default)]
+    pub clotoides: [f64; 2],
+}
+
+/// En el lugar que se leía `atras`, la progresiva sigue desde `adelante`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Ecuacion {
+    pub atras: f64,
+    pub adelante: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct VerticeDeRasante {
+    pub distancia: f64,
+    pub cota: f64,
+    /// Largo de la curva vertical.
+    #[serde(default)]
+    pub largo: f64,
+}
+
+/// Línea que acompaña al eje. A la derecha, el desvío es positivo.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Borde {
+    pub desvio: f64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ensanches: Vec<Ensanche>,
+}
+
+/// Entre `desde` y `hasta` el borde se aparta `ancho` metros más. Llega a eso en `transicion` metros,
+/// antes y después.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Ensanche {
+    pub desde: f64,
+    pub hasta: f64,
+    pub ancho: f64,
+    pub transicion: f64,
+}
+
+/// Cada cuánto se corta y cuánto se ve a cada lado.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Secciones {
+    pub cada: f64,
+    pub izquierda: f64,
+    pub derecha: f64,
+}
+
+impl Eje {
+    fn vale(&self) -> bool {
+        let numeros = (self.vertices.iter()).flat_map(|v| [v.norte, v.este, v.radio, v.clotoides[0], v.clotoides[1]]);
+        let bordes = self.bordes.iter().flat_map(|b| {
+            let ensanches = b
+                .ensanches
+                .iter()
+                .flat_map(|e| [e.desde, e.hasta, e.ancho, e.transicion]);
+            ensanches.chain([b.desvio])
+        });
+        let s = self.secciones;
+        numeros
+            .chain(self.ecuaciones.iter().flat_map(|e| [e.atras, e.adelante]))
+            .chain(self.rasante.iter().flat_map(|r| [r.distancia, r.cota, r.largo]))
+            .chain(bordes)
+            .chain([self.inicio, s.cada, s.izquierda, s.derecha])
+            .all(f64::is_finite)
+    }
 }
 
 /// Cómo cambia de volumen la tierra al moverla. Los dos multiplican.
@@ -318,6 +414,7 @@ pub struct Documento {
     pub superficie: Superficie,
     pub plataformas: Vec<Plataforma>,
     pub factores: Factores,
+    pub ejes: Vec<Eje>,
     pub comparado: Option<Comparado>,
     pub ajeno: Ajeno,
 }
@@ -438,6 +535,11 @@ struct Explanacion {
     factores: Factores,
 }
 
+#[derive(Serialize, Deserialize)]
+struct DatosEjes {
+    ejes: Vec<Eje>,
+}
+
 #[derive(Deserialize)]
 struct Explanacion1 {
     plataformas: Vec<Rectangulo>,
@@ -545,8 +647,8 @@ pub fn escribir(d: &Documento) -> Result<Vec<u8>, String> {
         serde_json::to_value(Modulo {
             version,
             miembros: miembros.iter().map(|m| (*m).to_owned()).collect(),
-            // Sin la comparación, el proyecto se entiende igual.
-            requerido: !miembros.contains(&"comparacion.json"),
+            // Sin la comparación o sin los ejes, el proyecto se entiende igual.
+            requerido: !miembros.contains(&"comparacion.json") && !miembros.contains(&"ejes.json"),
         })
         .map_err(|e| error(&e))
     };
@@ -591,6 +693,9 @@ pub fn escribir(d: &Documento) -> Result<Vec<u8>, String> {
         }
         None => None,
     };
+    if !d.ejes.is_empty() {
+        modulos.insert("ejes".to_owned(), modulo(1, &["ejes.json"])?);
+    }
     let manifiesto = Manifiesto {
         formato: FORMATO.to_owned(),
         schema_version: ESQUEMA,
@@ -617,6 +722,10 @@ pub fn escribir(d: &Documento) -> Result<Vec<u8>, String> {
         ),
     ];
     miembros.extend(miembros_fuente);
+    if !d.ejes.is_empty() {
+        let ejes = DatosEjes { ejes: d.ejes.clone() };
+        miembros.push(("ejes.json".to_owned(), json(serde_json::to_vec_pretty(&ejes))?));
+    }
     if let Some((datos, suyos)) = comparado {
         miembros.push(("comparacion.json".to_owned(), datos));
         miembros.extend(suyos);
@@ -718,12 +827,13 @@ pub fn leer(datos: &[u8]) -> Result<Documento, String> {
     }
     let mut ajeno = Ajeno::default();
     let mut version_explanacion = 1;
-    let mut hay_comparado = false;
+    let (mut hay_comparado, mut hay_ejes) = (false, false);
     for (nombre, v) in manifiesto.modulos {
         let modulo: Modulo =
             serde_json::from_value(v.clone()).map_err(|e| format!("El módulo «{nombre}» está dañado: {e}"))?;
         if let Some((_, hasta)) = PROPIOS.iter().find(|(n, _)| *n == nombre) {
             hay_comparado |= nombre == "comparacion";
+            hay_ejes |= nombre == "ejes";
             if nombre == "explanacion" {
                 version_explanacion = modulo.version;
             }
@@ -848,6 +958,14 @@ pub fn leer(datos: &[u8]) -> Result<Documento, String> {
     } else {
         None
     };
+    let ejes = if hay_ejes {
+        sacar_json::<DatosEjes>(&mut m, "ejes.json")?.ejes
+    } else {
+        Vec::new()
+    };
+    if !ejes.iter().all(Eje::vale) {
+        return Err("El proyecto trae un eje con una medida que no es válida.".to_owned());
+    }
     ajeno.miembros = m.into_iter().collect();
     Ok(Documento {
         sistema: proyecto.sistema,
@@ -859,6 +977,7 @@ pub fn leer(datos: &[u8]) -> Result<Documento, String> {
         superficie,
         plataformas: explanacion.plataformas,
         factores: explanacion.factores,
+        ejes,
         comparado,
         ajeno,
     })

@@ -90,6 +90,7 @@ fn documento() -> Documento {
             esponjamiento: 1.25,
             compactacion: 1.1,
         },
+        ejes: Vec::new(),
         comparado: None,
         ajeno: Ajeno::default(),
     }
@@ -361,4 +362,42 @@ fn una_grilla_vuelve_igual() {
     d.fuente.origen = Origen::Grilla;
     let b = escribir(&d).unwrap();
     assert_eq!(leer(&b).unwrap(), d);
+}
+
+#[test]
+fn los_ejes_van_en_un_modulo_que_otra_version_puede_ignorar() {
+    use anahi_formato::slm::{Eje, Secciones, VerticeDeEje};
+    let mut d = documento();
+    let vertice = |norte, este, radio| VerticeDeEje {
+        norte,
+        este,
+        radio,
+        clotoides: [radio / 4.0, 0.0],
+    };
+    d.ejes = vec![Eje {
+        nombre: "Acceso".to_owned(),
+        vertices: vec![
+            vertice(7_240_100.123, 435_000.5, 0.0),
+            vertice(7_240_200.0, 435_100.0, 80.0),
+        ],
+        inicio: 1200.0,
+        ecuaciones: Vec::new(),
+        rasante: Vec::new(),
+        bordes: Vec::new(),
+        secciones: Secciones {
+            cada: 20.0,
+            izquierda: 10.0,
+            derecha: 12.5,
+        },
+    }];
+    let b = escribir(&d).unwrap();
+    assert_eq!(leer(&b).unwrap(), d);
+    let mut texto = String::new();
+    let mut z = ZipArchive::new(Cursor::new(&b[..])).unwrap();
+    z.by_name("solum.json").unwrap().read_to_string(&mut texto).unwrap();
+    let m: serde_json::Value = serde_json::from_str(&texto).unwrap();
+    assert_eq!(m["modulos"]["ejes"]["requerido"], false);
+    // Con el archivo incompleto no se abre a medias.
+    let roto = cambiar(&b, |n, v| (n != "ejes.json").then_some(v), &[]);
+    assert!(leer(&roto).is_err());
 }

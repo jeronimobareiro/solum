@@ -194,6 +194,7 @@ mod pruebas {
             lado_maximo: None,
             plataformas: Vec::new(),
             factores: Default::default(),
+            ejes: Vec::new(),
             comparado: None,
             sistema: String::new(),
             caratula: Default::default(),
