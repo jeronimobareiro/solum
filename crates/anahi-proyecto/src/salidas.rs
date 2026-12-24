@@ -320,6 +320,11 @@ impl Proyecto {
                 })
                 .collect()
         };
+        let en_altura = |t: &crate::ejes::Trazado, v: &[[f64; 2]]| {
+            (v.iter())
+                .map(|[x, y]| en(*x, *y, t.eje.proyectar([*x, *y]).map_or(0.0, |(s, _)| t.altura(s))))
+                .collect()
+        };
         obra::Obra {
             curvas: (self.curvas.iter())
                 .map(|c| obra::Curva {
@@ -347,6 +352,19 @@ impl Proyecto {
                 .filter_map(|l| {
                     let [a, b] = l.map(|[x, y]| Some(en(x, y, self.cotas(x, y)?.1)));
                     Some(vec![a?, b?])
+                })
+                .collect(),
+            ejes: (self.trazados.iter()).map(|t| en_altura(t, &t.linea)).collect(),
+            bordes: (self.trazados.iter())
+                .flat_map(|t| t.bordes.iter().map(|b| en_altura(t, b)))
+                .collect(),
+            progresivas: (self.trazados.iter())
+                .flat_map(|t| {
+                    let redondas = t.progresivas.redondas(20.0).into_iter();
+                    redondas.filter_map(|s| {
+                        let [x, y] = t.eje.en(s)?.punto;
+                        Some((en(x, y, t.altura(s)), t.escrita(s, 0)))
+                    })
                 })
                 .collect(),
             breaklines: (crate::quiebres(&self.lineas, &self.trazos).iter())
@@ -479,7 +497,7 @@ impl Proyecto {
             caras,
         };
         // Pasa por un archivo, como si viniera de otro programa: así el proyecto guarda de dónde salió.
-        let texto = landxml::escribir(&nombre, &self.sistema, std::iter::empty(), &[superficie], fecha);
+        let texto = landxml::escribir(&nombre, &self.sistema, std::iter::empty(), &[superficie], &[], fecha);
         let l = landxml::leer(&texto)?;
         let fuente = slm::Fuente {
             archivo: format!("{nombre}.xml"),
@@ -535,7 +553,17 @@ impl Proyecto {
             });
         }
         let puntos = self.fichas.iter().zip(&self.usado).filter(|(_, u)| **u);
-        landxml::escribir(&self.nombre, &self.sistema, puntos.map(|(p, _)| p), &superficies, fecha)
+        let ejes: Vec<landxml::Eje> = (self.ejes.iter().zip(&self.trazados))
+            .map(|(e, t)| t.landxml(e, self.origen))
+            .collect();
+        landxml::escribir(
+            &self.nombre,
+            &self.sistema,
+            puntos.map(|(p, _)| p),
+            &superficies,
+            &ejes,
+            fecha,
+        )
     }
 }
 

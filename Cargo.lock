@@ -3218,6 +3218,7 @@ dependencies = [
  "anahi-coord",
  "anahi-crudos",
  "anahi-dxf",
+ "anahi-eje",
  "anahi-formato",
  "anahi-geom",
  "anahi-grilla",

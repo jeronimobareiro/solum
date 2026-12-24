@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Ejes del proyecto: planta, rasante, perfil del terreno, secciones y su volumen.
 
-use anahi_eje::{Areas, Ecuacion, Eje, Progresivas, Quiebre, Rasante, Vertice, Volumen, areas, texto, volumen};
-use anahi_formato::slm;
+use anahi_eje::{Areas, Clase, Ecuacion, Eje, Progresivas, Quiebre, Rasante, Vertice, Volumen, areas, texto, volumen};
+use anahi_formato::{landxml, slm};
 use anahi_geom::{Cortador, Corte};
 
 use crate::Proyecto;
@@ -74,14 +74,27 @@ pub fn desvio(b: &slm::Borde, s: f64) -> f64 {
     b.desvio + extra.sum::<f64>().copysign(b.desvio)
 }
 
-fn rasante(e: &slm::Eje) -> Result<Option<Rasante>, String> {
-    let quiebres: Vec<Quiebre> = (e.rasante.iter())
+fn quiebres(v: &[slm::VerticeDeRasante]) -> Vec<Quiebre> {
+    (v.iter())
         .map(|q| Quiebre {
             distancia: q.distancia,
             cota: q.cota,
             largo: q.largo,
         })
-        .collect();
+        .collect()
+}
+
+/// La misma rasante, con las curvas verticales achicadas si no entran.
+pub fn ajustar_rasante(v: &[slm::VerticeDeRasante]) -> Vec<slm::VerticeDeRasante> {
+    let mut q = quiebres(v);
+    Rasante::ajustar(&mut q);
+    (v.iter().zip(q))
+        .map(|(v, q)| slm::VerticeDeRasante { largo: q.largo, ..*v })
+        .collect()
+}
+
+fn rasante(e: &slm::Eje) -> Result<Option<Rasante>, String> {
+    let quiebres = quiebres(&e.rasante);
     if quiebres.is_empty() {
         return Ok(None);
     }
@@ -284,6 +297,68 @@ impl Trazado {
         en_corte(&self.perfil, s)
     }
 
+    /// Cota de la rasante o, si no hay, la del terreno. Cero, donde no hay ninguna.
+    pub fn altura(&self, s: f64) -> f64 {
+        let rasante = self.rasante.as_ref().and_then(|r| r.en(s)).map(|q| q[0]);
+        rasante.or_else(|| self.cotas(s).map(|q| q[0])).unwrap_or(0.0)
+    }
+
+    pub(crate) fn landxml<'a>(&self, e: &'a slm::Eje, origen: [f64; 2]) -> landxml::Eje<'a> {
+        let absoluto = |[x, y]: [f64; 2]| [origen[1] + y, origen[0] + x];
+        let tramos = (self.eje.tramos().iter())
+            .filter_map(|t| {
+                let (a, b) = (t.punto, self.eje.en(t.hasta() - 1e-9)?);
+                let derecha = t.curvatura[0] + t.curvatura[1] > 0.0;
+                let forma = match t.clase() {
+                    Clase::Recta => landxml::Forma::Recta,
+                    Clase::Arco => landxml::Forma::Arco {
+                        centro: absoluto(self.eje.en(t.desde)?.al_costado(1.0 / t.curvatura[0])),
+                        radio: 1.0 / t.curvatura[0].abs(),
+                        derecha,
+                    },
+                    Clase::Clotoide => {
+                        // Desde el comienzo por su tangente, hasta la tangente del final.
+                        let ((sa, ca), (sb, cb)) = (t.acimut.sin_cos(), b.acimut.sin_cos());
+                        let [dx, dy] = [b.punto[0] - a[0], b.punto[1] - a[1]];
+                        let d = (dx * cb - dy * sb) / (sa * cb - ca * sb);
+                        landxml::Forma::Clotoide {
+                            radios: t.curvatura.map(|k| (k != 0.0).then(|| 1.0 / k.abs())),
+                            corte: absoluto([a[0] + d * sa, a[1] + d * ca]),
+                            derecha,
+                        }
+                    }
+                };
+                Some(landxml::Tramo {
+                    desde: absoluto(a),
+                    hasta: absoluto(b.punto),
+                    largo: t.largo,
+                    forma,
+                })
+            })
+            .collect();
+        // La numeración corrida, sin ecuaciones, que es la que LandXML llama interna.
+        let mut anterior = [0.0, e.inicio];
+        let ecuaciones = (e.ecuaciones.iter())
+            .map(|q| {
+                anterior = [anterior[0] + q.atras - anterior[1], q.adelante];
+                [e.inicio + anterior[0], q.atras, q.adelante]
+            })
+            .collect();
+        landxml::Eje {
+            nombre: &e.nombre,
+            inicio: e.inicio,
+            largo: self.eje.largo(),
+            tramos,
+            ecuaciones,
+            terreno: (self.perfil.iter().flatten())
+                .map(|q| [e.inicio + q[0], q[1]])
+                .collect(),
+            rasante: (self.rasante.iter().flat_map(|r| r.quiebres()))
+                .map(|q| [e.inicio + q.distancia, q.cota, q.largo])
+                .collect(),
+        }
+    }
+
     /// Progresiva escrita, como `1+234,56`.
     pub fn escrita(&self, s: f64, decimales: usize) -> String {
         texto(self.progresivas.en(s), decimales)
@@ -348,7 +423,7 @@ impl Proyecto {
             let (a, b) = (lugares[i], lugares[i + 1]);
             (b[0] - a[0]).hypot(b[1] - a[1])
         };
-        let vertices = (lugares.iter().enumerate())
+        let vertices: Vec<_> = (lugares.iter().enumerate())
             .map(|(i, q)| {
                 let mut v = slm::VerticeDeEje {
                     // Al milímetro, como un punto replanteado.
@@ -363,6 +438,12 @@ impl Proyecto {
                 v
             })
             .collect();
+        // Más anchas que el radio, las secciones se cruzarían en la curva.
+        let radios = vertices
+            .iter()
+            .map(|v: &slm::VerticeDeEje| v.radio)
+            .filter(|r| *r > 0.0);
+        let ancho = radios.fold(15.0, |a: f64, r| a.min((0.8 * r).floor().max(1.0)));
         let mut v = self.ejes.clone();
         v.push(slm::Eje {
             nombre,
@@ -373,8 +454,8 @@ impl Proyecto {
             bordes: Vec::new(),
             secciones: slm::Secciones {
                 cada: 20.0,
-                izquierda: 15.0,
-                derecha: 15.0,
+                izquierda: ancho,
+                derecha: ancho,
             },
         });
         self.poner_ejes(v)?;
@@ -385,7 +466,7 @@ impl Proyecto {
     pub fn rasante_propuesta(&self, k: usize) -> Option<Vec<slm::VerticeDeRasante>> {
         let t = self.trazados.get(k)?;
         let (a, b) = (t.perfil.first()?.first()?[0], t.perfil.last()?.last()?[0]);
-        let partes = ((b - a) / 100.0).round().clamp(1.0, 200.0);
+        let partes = ((b - a) / 100.0).round().clamp(2.0, 200.0);
         let paso = (b - a) / partes;
         let mut v = Vec::new();
         let mut i = 0.0;
@@ -418,7 +499,7 @@ impl Proyecto {
 fn radio_inicial([a, b, c]: [[f64; 2]; 3], corto: f64) -> f64 {
     let (u, v) = ([b[0] - a[0], b[1] - a[1]], [c[0] - b[0], c[1] - b[1]]);
     let giro = (u[0] * v[1] - u[1] * v[0]).atan2(u[0] * v[0] + u[1] * v[1]).abs();
-    if giro < 0.01 || giro > 3.0 {
+    if !(0.01..=3.0).contains(&giro) {
         return 0.0;
     }
     let maximo = 0.4 * corto / (giro / 2.0).tan();
@@ -566,6 +647,51 @@ mod pruebas {
         let m = p.poner_ejes(malo).unwrap_err();
         assert!(m.starts_with("Eje 1: Entre los vértices 1 y 2 faltan"), "{m}");
         assert_eq!(p.estado(), q.estado());
+    }
+
+    #[test]
+    fn landxml_y_dxf_llevan_los_ejes() {
+        let mut p = con_eje(&[[-60.0, -20.0], [0.0, 10.0], [60.0, -5.0]]);
+        let mut e = p.ejes.clone();
+        e[0].inicio = 1000.0;
+        e[0].vertices[1].clotoides = [8.0, 12.0];
+        e[0].ecuaciones = vec![slm::Ecuacion {
+            atras: 1050.0,
+            adelante: 2000.0,
+        }];
+        e[0].rasante = p.rasante_propuesta(0).unwrap();
+        p.poner_ejes(e).unwrap();
+        let x = p.trazados[0].landxml(&p.ejes[0], p.origen);
+        assert_eq!(x.tramos.len(), 5);
+        assert_eq!(x.ecuaciones, [[1050.0, 1050.0, 2000.0]]);
+        let lejos = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+        for w in x.tramos.windows(2) {
+            assert!(lejos(w[0].hasta, w[1].desde) < 1e-6);
+        }
+        for t in &x.tramos {
+            match t.forma {
+                landxml::Forma::Recta => assert!((lejos(t.desde, t.hasta) - t.largo).abs() < 1e-6),
+                landxml::Forma::Arco { centro, radio, .. } => {
+                    assert!((lejos(centro, t.desde) - radio).abs() < 1e-6);
+                    assert!((lejos(centro, t.hasta) - radio).abs() < 1e-6);
+                }
+                landxml::Forma::Clotoide { radios, corte, .. } => {
+                    // La tangente larga queda del lado de la recta: dos tercios del largo, más o menos.
+                    let (a, b) = (lejos(corte, t.desde), lejos(corte, t.hasta));
+                    let (larga, corta) = if radios[0].is_none() { (a, b) } else { (b, a) };
+                    assert!((larga / t.largo - 2.0 / 3.0).abs() < 0.01 && (corta / t.largo - 1.0 / 3.0).abs() < 0.01);
+                }
+            }
+        }
+        let t = p.landxml(["2026-12-24", "10:00:00"]);
+        assert!(
+            t.contains("<Alignment name=\"Eje 1\"") && t.contains("radiusStart=\"INF\"") && t.contains("<ParaCurve ")
+        );
+        // Los puntos y las superficies se leen igual que antes.
+        let sin = Proyecto::ejemplo().unwrap().landxml(["2026-12-24", "10:00:00"]);
+        assert_eq!(landxml::leer(&t).unwrap().puntos, landxml::leer(&sin).unwrap().puntos);
+        let d = String::from_utf8_lossy(&p.dxf().unwrap()).into_owned();
+        assert!(d.contains("SOLUM-EJES") && d.contains("1+020") && d.contains("2+020"));
     }
 
     #[test]

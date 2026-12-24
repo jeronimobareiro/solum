@@ -14,6 +14,7 @@ use anahi_geom::redondear;
 use anahi_geom::Suelo;
 
 use crate::agua::Marcado;
+use crate::camino;
 use crate::estilo::{Tema, con_signo, corto, letra, media, num, semi};
 use crate::tematico::{self, Color};
 use crate::trazo::{Marca, Que, Trazo};
@@ -69,6 +70,10 @@ pub struct Mostrar {
     pub breaklines: bool,
     pub contornos: bool,
     pub plataforma: bool,
+    /// Ejes de camino.
+    pub ejes: bool,
+    /// Dónde se corta cada sección.
+    pub secciones: bool,
     pub mapa: bool,
     /// Lo que cambió hasta el otro levantamiento. No va junto con `mapa`.
     pub comparacion: bool,
@@ -78,6 +83,7 @@ pub enum Clic {
     Punto(usize),
     Linea(usize),
     Plataforma(usize),
+    Eje(usize),
     Vacio,
 }
 
@@ -103,6 +109,9 @@ pub struct Encima<'a> {
     pub punto: Option<usize>,
     /// Línea elegida: muestra sus vértices y se puede editar.
     pub linea: Option<usize>,
+    pub eje: Option<usize>,
+    /// Distancia que se señala en el perfil o la sección que se mira, en el eje de la vista.
+    pub en_eje: (usize, Option<f64>, Option<usize>),
     pub trazo: Option<&'a mut Trazo>,
     /// Líneas que se proponen y todavía no están en el proyecto.
     pub propuestas: &'a [Vec<[f64; 2]>],
@@ -129,6 +138,7 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, p: &Proyecto, cam: &mut Camara, ver: &Most
     let mut seccion = encima.seccion;
     // Lo que muestra vértices para agarrar: la línea o la plataforma elegida.
     let editable: Option<(Lugares, Option<usize>)> = match (encima.linea, encima.plataforma) {
+        _ if let Some(k) = encima.eje => Some((vertices_de_eje(p, k), None)),
         (Some(i), _) => Some((trazo_de(p, i), cierre(p, i))),
         (_, Some(k)) if ver.plataforma => {
             let v = &p.plataformas[k].forma.vertices;
@@ -363,6 +373,22 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, p: &Proyecto, cam: &mut Camara, ver: &Most
             manijas(&g, r, t, cam, &lugares, *cierre, suelta.is_none());
         }
     }
+    if ver.ejes {
+        for (k, trazado) in p.trazados.iter().enumerate() {
+            let (elegido, vista) = (encima.eje == Some(k), encima.en_eje.0 == k);
+            let secciones = (ver.secciones && vista).then(|| (p.ejes[k].secciones, encima.en_eje.2));
+            let marca = encima.en_eje.1.filter(|_| vista);
+            let nombre = &p.ejes[k].nombre;
+            camino::dibujar(&g, r, t, trazado, nombre, &xy, cam.escala, elegido, marca, secciones);
+        }
+        if let (Some(_), Some((lugares, _))) = (encima.eje, &editable) {
+            let mut lugares = lugares.clone();
+            estirar(&mut lugares, suelta);
+            let v: Vec<Pos2> = lugares.iter().map(|(_, q)| xy(*q)).collect();
+            g.extend(Shape::dashed_line(&v, Stroke::new(0.9, t.acento), 3.0, 4.0));
+            manijas(&g, r, t, cam, &lugares, None, suelta.is_none());
+        }
+    }
     if let Some(c) = movida {
         let e = p.extension;
         let zona = [p.esquina[0], p.esquina[1], p.esquina[0] + e[0], p.esquina[1] + e[1]];
@@ -427,8 +453,17 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, p: &Proyecto, cam: &mut Camara, ver: &Most
                     v.windows(2).any(|w| a_segmento(m, w[0], w[1]) < 6.0)
                 })
         };
+        let eje = || {
+            let linea = |t: &anahi_proyecto::ejes::Trazado| t.linea.iter().map(|q| xy(*q)).collect::<Vec<_>>();
+            (p.trazados.iter()).position(|t| linea(t).windows(2).any(|w| a_segmento(m, w[0], w[1]) < 6.0))
+        };
         ev.clic = Some(match cerca {
             Some((i, _)) => Clic::Punto(i),
+            None if ver.ejes
+                && let Some(k) = eje() =>
+            {
+                Clic::Eje(k)
+            }
             None if let Some(i) = linea() => Clic::Linea(i),
             None if let Some(k) = sobre_plataforma(cam.a_mundo(r, m)).filter(|_| ver.plataforma) => Clic::Plataforma(k),
             None => Clic::Vacio,
@@ -468,6 +503,11 @@ fn manijas(g: &Painter, r: Rect, t: &Tema, cam: &Camara, v: &Lugares, cierre: Op
             StrokeKind::Middle,
         );
     }
+}
+
+fn vertices_de_eje(p: &Proyecto, k: usize) -> Lugares {
+    let local = |v: &anahi_formato::slm::VerticeDeEje| [v.este - p.origen[0], v.norte - p.origen[1]];
+    p.ejes[k].vertices.iter().map(local).enumerate().collect()
 }
 
 /// Vértices en uso de una línea, en planta.
@@ -1132,7 +1172,7 @@ fn rotulo_talud(nombre: &str, m: f64) -> String {
     format!("{nombre} {}:1", corto(m))
 }
 
-fn placa(g: &Painter, t: &Tema, c: Pos2, texto: &str, color: Color32) {
+pub fn placa(g: &Painter, t: &Tema, c: Pos2, texto: &str, color: Color32) {
     let gal = g.layout_no_wrap(texto.to_owned(), media(11.0), color);
     let r = Rect::from_center_size(c, gal.size() + vec2(8.0, 3.0));
     g.rect_filled(r, 3.0, t.panel);

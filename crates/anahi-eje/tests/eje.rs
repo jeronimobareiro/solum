@@ -258,6 +258,16 @@ fn rasante_con_su_punto_alto() {
     }
     cerca(r.en(500.0).unwrap()[0], 100.0, 1e-9);
     assert!(r.en(501.0).is_none());
+    let mut apretada = [
+        q(0.0, 1.0, 9.0),
+        q(40.0, 2.0, 100.0),
+        q(70.0, 1.0, 60.0),
+        q(90.0, 2.0, 0.0),
+    ];
+    assert!(Rasante::nueva(&apretada).is_err());
+    Rasante::ajustar(&mut apretada);
+    assert_eq!(apretada.map(|q| q.largo), [0.0, 34.28, 25.71, 0.0]);
+    assert!(Rasante::nueva(&apretada).is_ok());
     assert!(Rasante::nueva(&[q(0.0, 1.0, 0.0), q(40.0, 2.0, 100.0), q(500.0, 1.0, 0.0)]).is_err());
 }
 

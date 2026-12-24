@@ -49,7 +49,7 @@ fn coincide_con_la_superficie_y_con_el_diseno() {
     ] {
         let v = c.cortar(a, b);
         assert_eq!(v.len(), 1, "{a:?}");
-        let largo = (b[0] - a[0] as f64).hypot(b[1] - a[1]);
+        let largo: f64 = (b[0] - a[0]).hypot(b[1] - a[1]);
         for w in v[0].windows(2) {
             // En los vértices y también en el medio: entre dos vértices no hay nada escondido.
             for k in [0.0, 0.5] {

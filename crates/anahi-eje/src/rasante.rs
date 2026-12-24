@@ -60,6 +60,25 @@ pub struct Rasante {
 }
 
 impl Rasante {
+    /// Achica las curvas que no entran entre sus vecinas, lo justo.
+    pub fn ajustar(q: &mut [Quiebre]) {
+        let n = q.len();
+        if n > 0 {
+            (q[0].largo, q[n - 1].largo) = (0.0, 0.0);
+        }
+        for i in 1..n {
+            let lugar = q[i].distancia - q[i - 1].distancia;
+            let pide = (q[i].largo + q[i - 1].largo) / 2.0;
+            if pide > lugar {
+                // Se reparte según lo que ocupa cada una, al centímetro y para abajo.
+                let k = (lugar / pide).max(0.0);
+                for j in [i - 1, i] {
+                    q[j].largo = (q[j].largo * k * 100.0).floor() / 100.0;
+                }
+            }
+        }
+    }
+
     /// Los quiebres se ordenan por distancia.
     pub fn nueva(quiebres: &[Quiebre]) -> Result<Self, String> {
         let mut q = quiebres.to_vec();
@@ -93,8 +112,9 @@ impl Rasante {
             let falta = (ocupado - desde).max(v.distancia + v.largo / 2.0 - w[2].distancia);
             if falta > 1e-6 {
                 return Err(format!(
-                    "La curva vertical del vértice {} no entra: le faltan {falta:.2} m.",
-                    i + 2
+                    "La curva vertical del vértice {} no entra: le faltan {} m.",
+                    i + 2,
+                    crate::planta::metros(falta)
                 ));
             }
             ocupado = desde + v.largo;

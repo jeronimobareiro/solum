@@ -20,14 +20,17 @@ use crate::agua::Marcado;
 use crate::archivo;
 use crate::archivo::{Accion, Archivo, Salidas};
 use crate::calculos::Calculos;
+use crate::camino;
 use crate::codigos::{Biblioteca, Propuesta};
 use crate::controles::{dato, etapa, etiqueta, fila, grupo, grupo_sobre, icono, pestana, separador, titulo_grupo};
 use crate::estilo::{self, Tema, con_signo, corto, media, num, semi};
 use crate::iconos;
 use crate::importar::{self, Importar, Salida};
+use crate::perfil;
 use crate::planta::{self, Camara, Clic, Encima, Mostrar};
 use crate::retoques::Retoques;
 use crate::seccion;
+use crate::secciones;
 use crate::tematico::{self, Color};
 use crate::trazo::{Que, Trazo};
 use crate::vista3d::{self, Malla, Orbita};
@@ -35,8 +38,14 @@ use anahi_geom::{Banqueta, Caida, Franja, Plataforma};
 use anahi_proyecto::sistema;
 use anahi_proyecto::{EQUIDISTANCIAS, Estado, Obra, Proyecto, lado_propuesto, rectangulo, vertices_de};
 
-const ETAPAS: [&str; 4] = ["Terreno", "Explanación", "Volúmenes", "Memoria"];
-const TABLAS: [&str; 3] = ["Puntos", "Sección A–A′", "Volúmenes"];
+const ETAPAS: [&str; 5] = ["Terreno", "Explanación", "Caminos", "Volúmenes", "Memoria"];
+const CAMINOS: usize = 2;
+/// Las dos últimas, solo con un eje.
+const TABLAS: [&str; 5] = ["Puntos", "Sección A–A′", "Volúmenes", "Perfil", "Secciones"];
+const PERFIL: usize = 3;
+const SECCIONES: usize = 4;
+/// Tabla con que abre cada etapa.
+const DE_ENTRADA: [usize; 5] = [0, 1, PERFIL, 2, 2];
 
 /// Lo elegido en el árbol o en la planta; decide qué muestra Propiedades.
 #[derive(Clone, Copy, PartialEq)]
@@ -49,6 +58,7 @@ enum Eleccion {
     /// Una breakline, un contorno o un hueco.
     Linea(usize),
     Plataforma(usize),
+    Eje(usize),
     Diferencias,
     Comparacion,
     Memoria,
@@ -59,7 +69,7 @@ enum Eleccion {
 }
 
 /// Capas de cada etapa al entrar: cada una muestra lo suyo sin tapar el resto.
-fn capas(etapa: usize) -> Mostrar {
+fn capas(etapa: usize, con_ejes: bool) -> Mostrar {
     Mostrar {
         puntos: etapa == 0,
         triangulos: false,
@@ -69,7 +79,9 @@ fn capas(etapa: usize) -> Mostrar {
         breaklines: etapa == 0,
         contornos: true,
         plataforma: etapa > 0,
-        mapa: etapa >= 2,
+        ejes: etapa != 0 || con_ejes,
+        secciones: etapa == CAMINOS,
+        mapa: etapa > CAMINOS,
         comparacion: false,
     }
 }
@@ -78,9 +90,10 @@ fn eleccion(etapa: usize) -> Eleccion {
     [
         Eleccion::Superficie,
         Eleccion::Plataforma(0),
+        Eleccion::Eje(0),
         Eleccion::Diferencias,
         Eleccion::Memoria,
-    ][etapa.min(3)]
+    ][etapa.min(4)]
 }
 
 pub struct Ventana {
@@ -105,6 +118,11 @@ pub struct Ventana {
     ir_a_fila: Option<usize>,
     seccion: [[f64; 2]; 2],
     marca: Option<f64>,
+    /// Eje del perfil y de las secciones, la sección que se mira y la parte del perfil que se ve.
+    eje: usize,
+    seccion_de_eje: Option<usize>,
+    vista_perfil: perfil::Vista,
+    marca_eje: Option<f64>,
     camara: Camara,
     orbita: Orbita,
     ver: Mostrar,
@@ -150,7 +168,11 @@ impl Ventana {
             aviso: None,
             oscuro: o.oscuro,
             etapa: o.etapa,
-            tabla: o.etapa.min(2),
+            tabla: DE_ENTRADA[o.etapa.min(4)],
+            eje: 0,
+            seccion_de_eje: None,
+            vista_perfil: None,
+            marca_eje: None,
             en_3d: o.en_3d,
             trazando: false,
             trazo: None,
@@ -167,7 +189,7 @@ impl Ventana {
                 moviendo: false,
                 agarre: None,
             },
-            ver: capas(o.etapa),
+            ver: capas(o.etapa, false),
             malla: None,
             version_malla: 0,
             raton: None,
@@ -292,6 +314,7 @@ impl Ventana {
     fn mostrar_proyecto(&mut self, p: Proyecto) {
         self.p = p;
         self.limpiar_filtro();
+        (self.eje, self.seccion_de_eje, self.vista_perfil) = (0, None, None);
         self.seccion = self.p.seccion_inicial();
         self.orbita = Orbita::para(self.p.extension);
         self.malla = None;
@@ -410,6 +433,9 @@ impl Ventana {
             self.eleccion = Eleccion::Superficie;
         }
         self.corregir_plataforma();
+        if matches!(self.eleccion, Eleccion::Eje(k) if k >= self.p.ejes.len()) {
+            self.eleccion = Eleccion::Eje(0);
+        }
         true
     }
 
@@ -425,6 +451,19 @@ impl Ventana {
     fn cambiar_plataformas(&mut self, v: Vec<Obra>) {
         self.rechazo = self.p.poner_plataformas(v).err();
         self.corregir_plataforma();
+    }
+
+    /// Lo mismo que [`Self::cambiar_plataformas`], con los ejes.
+    fn cambiar_ejes(&mut self, v: Vec<slm::Eje>) {
+        self.rechazo = self.p.poner_ejes(v).err();
+    }
+
+    fn borrar_eje(&mut self, k: usize) {
+        let mut v = self.p.ejes.clone();
+        v.remove(k);
+        self.cambiar_ejes(v);
+        self.eje = 0;
+        self.eleccion = Eleccion::Eje(0);
     }
 
     fn cambiar_lineas(&mut self, lineas: Vec<Linea>) -> bool {
@@ -459,6 +498,7 @@ impl Ventana {
                 self.eleccion = Eleccion::Contornos;
             }
             Que::Plataforma => self.ver.plataforma = true,
+            Que::Eje => self.ver.ejes = true,
             Que::Lado => self.ver.triangulos = true,
             Que::Punto => self.ver.puntos = true,
             Que::Zona | Que::Suavizar | Que::Gota | Que::Cuenca => {}
@@ -482,6 +522,20 @@ impl Ventana {
                     Ok(k) => self.eleccion = Eleccion::Plataforma(k),
                     Err(e) => {
                         self.aviso = Some(("No se pudo agregar la plataforma", e));
+                        self.trazo = Some(z);
+                    }
+                }
+                return;
+            }
+            Que::Eje => {
+                let lugares: Vec<_> = z.marcas.iter().map(|(q, _)| *q).collect();
+                match self.p.agregar_eje(&lugares) {
+                    Ok(k) => {
+                        self.ir_a(CAMINOS);
+                        self.eleccion = Eleccion::Eje(k);
+                    }
+                    Err(e) => {
+                        self.aviso = Some(("No se pudo agregar el eje", e));
                         self.trazo = Some(z);
                     }
                 }
@@ -662,11 +716,14 @@ impl Ventana {
 
     fn ir_a(&mut self, etapa: usize) {
         self.etapa = etapa;
-        self.tabla = etapa.min(2);
+        self.tabla = DE_ENTRADA[etapa.min(4)];
         self.eleccion = eleccion(etapa);
+        if etapa == CAMINOS {
+            self.eleccion = Eleccion::Eje(self.eje);
+        }
         self.ver = Mostrar {
             redondas: self.ver.redondas,
-            ..capas(etapa)
+            ..capas(etapa, !self.p.ejes.is_empty())
         };
         self.trazando = false;
         self.trazo = None;
@@ -679,6 +736,7 @@ impl Ventana {
     }
 
     fn encuadrar(&mut self) {
+        self.vista_perfil = None;
         self.camara.encuadrada = true;
         self.orbita = Orbita {
             vertical: self.orbita.vertical,
@@ -722,8 +780,10 @@ impl eframe::App for Ventana {
             self.trazando = false;
             self.trazo = None;
         }
-        if matches!(self.eleccion, Eleccion::Linea(_) | Eleccion::Plataforma(_))
-            && libre
+        if matches!(
+            self.eleccion,
+            Eleccion::Linea(_) | Eleccion::Plataforma(_) | Eleccion::Eje(_)
+        ) && libre
             && self.aviso.is_none()
             && self.archivo.pendiente.is_none()
             && ctx.input(|i| i.key_pressed(Key::Delete))
@@ -731,6 +791,7 @@ impl eframe::App for Ventana {
             match self.eleccion {
                 Eleccion::Linea(i) => self.borrar_linea(i),
                 Eleccion::Plataforma(k) if k < self.p.plataformas.len() => self.borrar_plataforma(k),
+                Eleccion::Eje(k) if k < self.p.ejes.len() => self.borrar_eje(k),
                 _ => {}
             }
         }
@@ -757,9 +818,15 @@ impl eframe::App for Ventana {
                     .frame(marco(t, Margin::ZERO))
                     .show(ui, |ui| self.arbol(ui));
             });
-        Panel::bottom("tablas")
-            .default_size(210.0)
-            .size_range(110.0..=480.0)
+        // El perfil pide más alto que una tabla, y cada uno recuerda el suyo.
+        let (nombre, alto) = if self.tabla >= PERFIL {
+            ("perfil", 330.0)
+        } else {
+            ("tablas", 210.0)
+        };
+        Panel::bottom(nombre)
+            .default_size(alto)
+            .size_range(110.0..=560.0)
             .resizable(true)
             .frame(marco(t, Margin::ZERO))
             .show(ui, |ui| self.tablas(ui));
@@ -847,7 +914,7 @@ impl Ventana {
             });
         });
         // Etapas centradas en la ventana, no en el espacio que sobra.
-        let ancho = 372.0;
+        let ancho = 452.0;
         let centro = Rect::from_center_size(pos2(r.center().x, r.center().y), vec2(ancho, 34.0));
         ui.scope_builder(
             egui::UiBuilder::new()
@@ -913,7 +980,7 @@ impl Ventana {
         let planta = !self.en_3d;
         let (p, v, e) = (&self.p, &mut self.ver, &mut self.eleccion);
         let (mut tabla, mut elegir) = (None, false);
-        let (mut agregar, mut comparar) = (false, false);
+        let (mut agregar, mut comparar, mut trazar) = (false, false, false);
         let tenia_mapa = v.mapa;
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             Frame::new().inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
@@ -993,6 +1060,19 @@ impl Ventana {
                 }
             }
             ui.add_space(6.0);
+            titulo_grupo(ui, t, "Caminos");
+            for (k, (q, trazado)) in p.ejes.iter().zip(&p.trazados).enumerate() {
+                let largo = format!("{} m", num(trazado.eje.largo(), 0));
+                let capa = (k == 0).then_some((&mut v.ejes, planta));
+                if fila(ui, t, "eje", &q.nombre, &largo, *e == Eleccion::Eje(k), capa).clicked() {
+                    *e = Eleccion::Eje(k);
+                    tabla = Some(PERFIL);
+                }
+            }
+            if fila(ui, t, "eje", "Dibujar un eje", "", false, None).clicked() {
+                trazar = true;
+            }
+            ui.add_space(6.0);
             titulo_grupo(ui, t, "Otro levantamiento");
             if let Some(c) = &p.comparado {
                 let elegida = *e == Eleccion::Comparacion;
@@ -1017,6 +1097,10 @@ impl Ventana {
         }
         if comparar {
             self.comparar();
+        }
+        if trazar {
+            self.ir_a(CAMINOS);
+            self.empezar(Que::Eje);
         }
         if agregar {
             self.agregar_plataforma();
@@ -1081,6 +1165,7 @@ impl Ventana {
                 Some(o) => format!("Plataforma {}", o.nombre),
                 None => "Explanación".to_owned(),
             },
+            Eleccion::Eje(k) => (self.p.ejes.get(k)).map_or_else(|| "Caminos".to_owned(), |e| e.nombre.clone()),
             Eleccion::Diferencias => "Corte y relleno".to_owned(),
             Eleccion::Comparacion => "Movido entre levantamientos".to_owned(),
             Eleccion::Memoria => "Memoria".to_owned(),
@@ -1280,6 +1365,15 @@ impl Ventana {
                             }
                         }
                         Eleccion::Plataforma(k) => pedido = editar_plataforma(ui, t, p, k, rechazo.as_deref()),
+                        Eleccion::Eje(_) if p.ejes.is_empty() => {
+                            ui.label(RichText::new("Todavía no hay ningún eje.").color(t.texto_2));
+                            if ui.button("Dibujar un eje").clicked() {
+                                pedido = Some(Pedido::Dibujar(Que::Eje));
+                            }
+                            let nota = "Marcás sus vértices en la planta y Solum propone las curvas. Después ves el perfil del terreno, armás la rasante y cortás secciones.";
+                            ui.label(RichText::new(nota).color(t.texto_3));
+                        }
+                        Eleccion::Eje(k) => pedido = camino::editar(ui, t, p, k, rechazo.as_deref()).map(Pedido::Camino),
                         Eleccion::Comparacion => pedido = comparacion(ui, t, p),
                         Eleccion::Memoria => pedido = memoria(ui, t, p),
                         Eleccion::Codigos => {
@@ -1361,6 +1455,8 @@ impl Ventana {
                 self.cambiar_lineas(l);
             }
             Some(Pedido::Plataformas(v)) => self.cambiar_plataformas(v),
+            Some(Pedido::Camino(camino::Pedido::Ejes(v))) => self.cambiar_ejes(v),
+            Some(Pedido::Camino(camino::Pedido::Borrar(k))) => self.borrar_eje(k),
             Some(Pedido::BorrarPlataforma(k)) => self.borrar_plataforma(k),
             Some(Pedido::Terminar) => {
                 let ctx = ui.ctx().clone();
@@ -1387,6 +1483,12 @@ impl Ventana {
 
     fn tablas(&mut self, ui: &mut Ui) {
         let t = self.t();
+        if let Eleccion::Eje(k) = self.eleccion
+            && k != self.eje
+        {
+            (self.eje, self.seccion_de_eje, self.vista_perfil) = (k, None, None);
+        }
+        self.eje = self.eje.min(self.p.ejes.len().saturating_sub(1));
         Frame::new()
             .inner_margin(Margin {
                 left: 14,
@@ -1397,7 +1499,9 @@ impl Ventana {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 20.0;
-                    for (i, n) in TABLAS.iter().enumerate() {
+                    let con_eje = self.etapa == CAMINOS || !self.p.ejes.is_empty();
+                    let cuantas = if con_eje { TABLAS.len() } else { PERFIL };
+                    for (i, n) in TABLAS.iter().enumerate().take(cuantas) {
                         if pestana(ui, t, n, self.tabla == i).clicked() {
                             self.tabla = i;
                         }
@@ -1413,6 +1517,9 @@ impl Ventana {
                                 }
                             }
                             1 => self.resumen_seccion(),
+                            PERFIL | SECCIONES => {
+                                self.p.ejes.get(self.eje).map_or_else(String::new, |e| e.nombre.clone())
+                            }
                             _ if self.p.plataformas.is_empty() => String::new(),
                             _ => "Volumen exacto entre superficies".to_owned(),
                         };
@@ -1423,8 +1530,10 @@ impl Ventana {
         let y = ui.cursor().top() - 3.0;
         ui.painter()
             .hline(ui.max_rect().x_range(), y, Stroke::new(1.0, t.borde));
-        self.marca = None;
+        (self.marca, self.marca_eje) = (None, None);
         match self.tabla {
+            PERFIL => self.perfil_de_eje(ui),
+            SECCIONES => self.secciones_de_eje(ui),
             0 => self.tabla_puntos(ui),
             1 => {
                 let [a, b] = self.seccion;
@@ -1436,7 +1545,11 @@ impl Ventana {
                     (v.plataforma || v.mapa, ["Terreno natural", "Superficie final"])
                 };
                 let m = self.p.seccion(self.seccion, v.comparacion);
-                self.marca = seccion::mostrar(ui, t, &m, largo, diseno, nombres);
+                let puntas = seccion::Puntas {
+                    nombres: ["A", "A′"],
+                    desde: 0.0,
+                };
+                self.marca = seccion::mostrar(ui, t, &m, largo, diseno, nombres, &puntas);
             }
             _ => self.tabla_volumenes(ui),
         }
@@ -1612,6 +1725,15 @@ impl Ventana {
                     Eleccion::Linea(i) if self.trazo.is_none() => Some(i),
                     _ => None,
                 },
+                eje: match self.eleccion {
+                    Eleccion::Eje(k) if self.trazo.is_none() && k < self.p.ejes.len() => Some(k),
+                    _ => None,
+                },
+                en_eje: (
+                    self.eje,
+                    self.marca_eje,
+                    self.seccion_de_eje.filter(|_| self.tabla == SECCIONES),
+                ),
                 trazo: self.trazo.as_mut(),
                 propuestas: self.propuesta.as_ref().map_or(&self.trazos, |(_, v)| v),
                 filtrados: self.filtrados.as_deref(),
@@ -1638,6 +1760,8 @@ impl Ventana {
                 self.editar_vertices(i, &ev);
             } else if let Eleccion::Plataforma(k) = self.eleccion {
                 self.editar_esquinas(k, &ev);
+            } else if let Eleccion::Eje(k) = self.eleccion {
+                self.editar_eje(k, &ev);
             }
             if ev.seccion_lista {
                 self.trazando = false;
@@ -1655,6 +1779,9 @@ impl Ventana {
                     self.ir_a_fila = Some(i);
                 }
                 Some(Clic::Linea(i)) => self.eleccion = Eleccion::Linea(i),
+                Some(Clic::Eje(k)) => self.eleccion = Eleccion::Eje(k),
+                // Trabajando con un camino, tocar al lado no lo suelta.
+                Some(_) if self.etapa == CAMINOS && !self.p.ejes.is_empty() => {}
                 Some(Clic::Plataforma(k)) => self.eleccion = Eleccion::Plataforma(k),
                 Some(Clic::Vacio) => self.eleccion = Eleccion::Superficie,
                 None => {}
@@ -1680,6 +1807,75 @@ impl Ventana {
                 }
             });
         });
+    }
+
+    /// Perfil del eje elegido, donde también se corrige la rasante.
+    fn perfil_de_eje(&mut self, ui: &mut Ui) {
+        let t = self.t();
+        let k = self.eje;
+        let (Some(e), Some(trazado)) = (self.p.ejes.get(k), self.p.trazados.get(k)) else {
+            ui.add_space(10.0);
+            ui.label(RichText::new("   Dibujá un eje en la planta para ver el perfil del terreno.").color(t.texto_2));
+            // Sin esto el panel se achica hasta el texto.
+            ui.allocate_space(ui.available_size());
+            return;
+        };
+        let con_final = !self.p.plataformas.is_empty() && self.ver.plataforma;
+        let ev = perfil::mostrar(ui, t, trazado, e, con_final, &mut self.vista_perfil);
+        self.marca_eje = ev.marca;
+        if let Some(r) = ev.rasante {
+            let mut v = self.p.ejes.clone();
+            v[k].rasante = anahi_proyecto::ejes::ajustar_rasante(&r);
+            self.cambiar_ejes(v);
+            self.eleccion = Eleccion::Eje(k);
+        }
+    }
+
+    fn secciones_de_eje(&mut self, ui: &mut Ui) {
+        let t = self.t();
+        let (Some(e), Some(trazado)) = (self.p.ejes.get(self.eje), self.p.trazados.get(self.eje)) else {
+            ui.add_space(10.0);
+            ui.label(RichText::new("   Dibujá un eje en la planta para cortar secciones.").color(t.texto_2));
+            // Sin esto el panel se achica hasta el texto.
+            ui.allocate_space(ui.available_size());
+            return;
+        };
+        let con_final = !self.p.plataformas.is_empty();
+        let n = trazado.secciones.len();
+        let k = self.seccion_de_eje.unwrap_or(0).min(n - 1);
+        let elegida = secciones::mostrar(ui, t, trazado, e.secciones, con_final, k);
+        self.seccion_de_eje = Some(elegida.unwrap_or(k));
+    }
+
+    /// Lo mismo que [`Self::editar_vertices`], para un eje.
+    fn editar_eje(&mut self, k: usize, ev: &planta::Eventos) {
+        let mut v = self.p.ejes.clone();
+        let Some(e) = v.get_mut(k) else { return };
+        if let Some((a, ([x, y], _))) = ev.vertice {
+            let en = |c: f64| (c * 1000.0).round() / 1000.0;
+            let nuevo = slm::VerticeDeEje {
+                norte: en(self.p.origen[1] + y),
+                este: en(self.p.origen[0] + x),
+                radio: 0.0,
+                clotoides: [0.0; 2],
+            };
+            if a.nuevo {
+                e.vertices.insert(a.vertice, nuevo);
+            } else {
+                let q = &mut e.vertices[a.vertice];
+                (q.norte, q.este) = (nuevo.norte, nuevo.este);
+            }
+        } else if let Some(i) = ev.borrar.filter(|_| e.vertices.len() > 2) {
+            e.vertices.remove(i);
+            // Los extremos no llevan curva.
+            let n = e.vertices.len() - 1;
+            for i in [0, n] {
+                (e.vertices[i].radio, e.vertices[i].clotoides) = (0.0, [0.0; 2]);
+            }
+        } else {
+            return;
+        }
+        self.cambiar_ejes(v);
     }
 
     /// Lo mismo que [`Self::editar_vertices`], para una plataforma.
@@ -1766,6 +1962,12 @@ impl Ventana {
                             self.empezar(Que::Plataforma);
                         }
                     }
+                    if self.etapa == CAMINOS {
+                        let activo = self.trazo.as_ref().is_some_and(|z| z.que == Que::Eje);
+                        if icono(ui, t, "eje", "Dibujar un eje", activo, 28.0).clicked() {
+                            self.empezar(Que::Eje);
+                        }
+                    }
                     if self.etapa == 0 {
                         for (clave, nombre, clase) in [
                             ("breakline", "Dibujar una breakline", Clase::Breakline),
@@ -1795,7 +1997,7 @@ impl Ventana {
             let g = ui.painter();
             let gal = g.layout_no_wrap(texto, media(12.0), t.texto);
             let c = Rect::from_min_size(
-                r.min + vec2([262.0, 202.0, 170.0][self.etapa.min(2)], 17.0),
+                r.min + vec2([262.0, 202.0, 202.0, 170.0][self.etapa.min(3)], 17.0),
                 gal.size() + vec2(20.0, 12.0),
             );
             g.rect(c, 6.0, t.panel, Stroke::new(1.0, t.acento), egui::StrokeKind::Inside);
@@ -2205,7 +2407,7 @@ fn editar_plataforma(ui: &mut Ui, t: &Tema, p: &Proyecto, k: usize, rechazo: Opt
 }
 
 /// Tabla de filas iguales. Devuelve la fila tocada.
-fn tabla(
+pub fn tabla(
     ui: &mut Ui,
     t: &Tema,
     columnas: &[&str],
@@ -2214,6 +2416,7 @@ fn tabla(
     ir_a: Option<usize>,
     celda: impl Fn(usize) -> Vec<String>,
 ) -> Option<usize> {
+    let ancho = ui.available_width();
     let mut tb = TableBuilder::new(ui)
         .striped(true)
         .sense(Sense::click())
@@ -2224,8 +2427,12 @@ fn tabla(
         tb = tb.scroll_to_row(i, Some(Align::Center));
     }
     // Ancho de lectura: columnas estiradas a toda la pantalla separan cada dato de su nombre.
+    // Si no entran, se angostan antes de quedar afuera.
+    let aire = 8.0;
+    let cada = (ancho - 130.0) / columnas.len().saturating_sub(1).max(1) as f32 - aire;
     for i in 0..columnas.len() {
-        tb = tb.column(Column::initial(if i == 0 { 90.0 } else { 150.0 }).at_least(60.0));
+        let ancho = if i == 0 { 90.0 } else { cada.clamp(70.0, 150.0) };
+        tb = tb.column(Column::initial(ancho).at_least(60.0));
     }
     let mut clic = None;
     tb.column(Column::remainder())
@@ -2268,6 +2475,7 @@ enum Pedido {
     Equilibrar(usize),
     Comparar,
     Terminar,
+    Camino(camino::Pedido),
     QuitarComparado,
     Filtrar,
     Limpiar,

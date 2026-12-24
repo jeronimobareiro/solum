@@ -8,10 +8,24 @@ use crate::planta::mezcla;
 use anahi_proyecto::Muestra;
 
 /// Exageraciones verticales posibles; se usa la mayor que entra y se declara.
-const EXAGERACIONES: [f64; 7] = [20.0, 10.0, 5.0, 2.0, 1.5, 1.0, 0.5];
+pub const EXAGERACIONES: [f64; 7] = [20.0, 10.0, 5.0, 2.0, 1.5, 1.0, 0.5];
+
+/// Cómo se nombran las puntas de la sección y desde dónde se mide.
+pub struct Puntas {
+    pub nombres: [&'static str; 2],
+    pub desde: f64,
+}
 
 /// Dibuja la sección y devuelve la distancia señalada con el ratón.
-pub fn mostrar(ui: &mut Ui, t: &Tema, m: &[Muestra], largo: f64, con_diseno: bool, nombres: [&str; 2]) -> Option<f64> {
+pub fn mostrar(
+    ui: &mut Ui,
+    t: &Tema,
+    m: &[Muestra],
+    largo: f64,
+    con_diseno: bool,
+    nombres: [&str; 2],
+    puntas: &Puntas,
+) -> Option<f64> {
     let (r, resp) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
     let g = ui.painter_at(r);
     if m.len() < 2 {
@@ -65,9 +79,9 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, m: &[Muestra], largo: f64, con_diseno: boo
         z += paso_z;
     }
     let paso_d = redondo(80.0 / ex);
-    let mut d = 0.0;
-    while d <= largo {
-        let x = en(d, 0.0).x;
+    let mut d = (puntas.desde / paso_d).ceil() * paso_d;
+    while d <= puntas.desde + largo {
+        let x = en(d - puntas.desde, 0.0).x;
         g.vline(x, area.y_range(), Stroke::new(1.0, t.rejilla));
         let texto = num(d, if paso_d < 1.0 { 1 } else { 0 });
         g.text(
@@ -80,8 +94,8 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, m: &[Muestra], largo: f64, con_diseno: boo
         d += paso_d;
     }
     for (x, ancla, s) in [
-        (area.left(), Align2::LEFT_CENTER, "A"),
-        (area.right(), Align2::RIGHT_CENTER, "A′"),
+        (area.left(), Align2::LEFT_CENTER, puntas.nombres[0]),
+        (area.right(), Align2::RIGHT_CENTER, puntas.nombres[1]),
     ] {
         g.text(pos2(x, r.top() + 16.0), ancla, s, media(12.0), t.texto);
     }
@@ -98,7 +112,16 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, m: &[Muestra], largo: f64, con_diseno: boo
     } else {
         g.add(Shape::line(natural, PathStroke::new(1.8, t.texto_2)));
     }
-    referencias(&g, t, area, r.top() + 16.0, con_diseno.then_some(nombres), ez / ex);
+    // Al lado del nombre de la primera punta.
+    let corrida = 18.0 + 7.0 * puntas.nombres[0].chars().count() as f32;
+    referencias(
+        &g,
+        t,
+        area,
+        (corrida, r.top() + 16.0),
+        con_diseno.then_some(nombres),
+        ez / ex,
+    );
 
     let raton = resp.hover_pos().filter(|p| area.x_range().contains(p.x))?;
     let d = f64::from(raton.x - area.left()) / ex;
@@ -106,7 +129,7 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, m: &[Muestra], largo: f64, con_diseno: boo
     let x = en(q.d, 0.0).x;
     g.vline(x, area.y_range(), Stroke::new(1.0, t.texto_3));
     g.circle_filled(en(q.d, q.terreno), 3.0, t.texto_2);
-    let mut texto = format!("{} m · Terreno {}", num(q.d, 2), num(q.terreno, 2));
+    let mut texto = format!("{} m · Terreno {}", num(q.d + puntas.desde, 2), num(q.terreno, 2));
     if con_diseno {
         g.circle_filled(en(q.d, q.fin), 3.5, t.acento);
         let dz = q.fin - q.terreno;
@@ -151,8 +174,15 @@ fn relleno(g: &eframe::egui::Painter, t: &Tema, m: &[Muestra], en: &impl Fn(f64,
     g.add(Shape::mesh(malla));
 }
 
-fn referencias(g: &eframe::egui::Painter, t: &Tema, area: Rect, y: f32, nombres: Option<[&str; 2]>, k: f64) {
-    let mut x = area.left() + 28.0;
+fn referencias(
+    g: &eframe::egui::Painter,
+    t: &Tema,
+    area: Rect,
+    (corrida, y): (f32, f32),
+    nombres: Option<[&str; 2]>,
+    k: f64,
+) {
+    let mut x = area.left() + corrida;
     let escribir = |x: f32, s: &str| {
         g.text(pos2(x, y), Align2::LEFT_CENTER, s, letra(11.0), t.texto_2)
             .right()
@@ -186,7 +216,7 @@ fn referencias(g: &eframe::egui::Painter, t: &Tema, area: Rect, y: f32, nombres:
 }
 
 /// Menor de 1, 2 o 5 por una potencia de diez que no baja de `minimo`.
-fn redondo(minimo: f64) -> f64 {
+pub fn redondo(minimo: f64) -> f64 {
     let base = 10_f64.powf(minimo.log10().floor());
     [1.0, 2.0, 5.0]
         .into_iter()

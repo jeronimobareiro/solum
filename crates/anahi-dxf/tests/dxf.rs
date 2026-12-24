@@ -22,6 +22,9 @@ fn ejemplo() -> Obra {
     anillo.push(anillo[0]);
     Obra {
         banquetas: Vec::new(),
+        ejes: Vec::new(),
+        bordes: Vec::new(),
+        progresivas: Vec::new(),
         curvas: vec![
             Curva {
                 maestra: true,

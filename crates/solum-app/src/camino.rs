@@ -1,0 +1,442 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Un eje de camino: sus propiedades y su dibujo en la planta.
+
+use eframe::egui::{self, Align2, Color32, DragValue, Painter, Pos2, Rect, RichText, Shape, Stroke, Ui, vec2};
+
+use anahi_eje::{Clase, Eje};
+use anahi_formato::slm;
+use anahi_proyecto::Proyecto;
+use anahi_proyecto::ejes::Trazado;
+
+use crate::controles::{dato, etiqueta};
+use crate::estilo::{Tema, letra, media, num, semi};
+use crate::ventana::numero;
+
+/// Lo que se pide desde las propiedades de un eje.
+pub enum Pedido {
+    Ejes(Vec<slm::Eje>),
+    Borrar(usize),
+}
+
+/// Campo de progresiva para una distancia sobre el eje: acepta `0+120,5` y `120,5`.
+pub fn progresiva<'a>(t: &'a Trazado, s: &'a mut f64) -> DragValue<'a> {
+    DragValue::new(s)
+        .speed(0.5)
+        .custom_formatter(|s, _| t.escrita(s, 2))
+        .custom_parser(|v| t.progresivas.distancias(anahi_eje::leer(v)?).first().copied())
+}
+
+fn chico(ui: &mut Ui, v: DragValue) -> bool {
+    ui.add_sized(vec2(66.0, 24.0), v).changed()
+}
+
+fn campo(ui: &mut Ui, t: &Tema, nombre: &str, v: &mut f64, unidad: &str, rango: std::ops::RangeInclusive<f64>) -> bool {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().interact_size = vec2(110.0, 26.0);
+        etiqueta(ui, t, nombre);
+        let campo = numero(v, 0.5).range(rango).suffix(unidad);
+        ui.add(campo.custom_formatter(|n, _| num(n, 2))).changed()
+    })
+    .inner
+}
+
+fn titulos(ui: &mut Ui, t: &Tema, v: &[&str]) {
+    for s in v {
+        ui.label(RichText::new(*s).size(11.0).color(t.texto_3));
+    }
+    ui.end_row();
+}
+
+pub fn editar(ui: &mut Ui, t: &Tema, p: &Proyecto, k: usize, rechazo: Option<&str>) -> Option<Pedido> {
+    let mut lista = p.ejes.clone();
+    let (e, trazado) = (lista.get_mut(k)?, p.trazados.get(k)?);
+    let mut pedido = None;
+    let grupo = |ui: &mut Ui, s: &str| {
+        ui.add_space(6.0);
+        ui.label(RichText::new(s).font(media(12.0)).color(t.texto_3));
+    };
+    let nota = |ui: &mut Ui, s: &str| {
+        ui.label(RichText::new(s).color(t.texto_3));
+    };
+    for r in rechazo.into_iter().chain(trazado.avisos.iter().map(String::as_str)) {
+        ui.label(RichText::new(r).color(t.corte));
+    }
+    let mut cambio = ui
+        .horizontal(|ui| {
+            etiqueta(ui, t, "Nombre");
+            let campo = egui::TextEdit::singleline(&mut e.nombre).char_limit(40);
+            ui.add(campo.desired_width(110.0)).changed()
+        })
+        .inner;
+    dato(ui, t, "Largo", &format!("{} m", num(trazado.eje.largo(), 3)));
+
+    grupo(ui, "Curvas en planta");
+    if e.vertices.len() < 3 {
+        nota(ui, "Es una recta. Arrastrá el medio del eje para agregarle un vértice.");
+    } else {
+        cambio |= curvas(ui, t, e);
+    }
+
+    grupo(ui, "Rasante");
+    cambio |= rasante(ui, t, p, k, e, trazado);
+
+    grupo(ui, "Secciones");
+    let s = &mut e.secciones;
+    cambio |= campo(ui, t, "Cada", &mut s.cada, " m", 0.5..=1000.0);
+    cambio |= campo(ui, t, "A la izquierda", &mut s.izquierda, " m", 0.5..=500.0);
+    cambio |= campo(ui, t, "A la derecha", &mut s.derecha, " m", 0.5..=500.0);
+    if !p.plataformas.is_empty() {
+        let v = trazado.total.prismoidal;
+        dato(ui, t, "Corte", &format!("{} m³", num(v[0], 1)));
+        dato(ui, t, "Relleno", &format!("{} m³", num(v[1], 1)));
+        nota(
+            ui,
+            "Entre el terreno y las plataformas, dentro del ancho de las secciones.",
+        );
+    }
+
+    grupo(ui, "Bordes");
+    cambio |= bordes(ui, t, e, trazado);
+
+    ui.add_space(4.0);
+    ui.collapsing("Progresivas", |ui| cambio |= progresivas(ui, t, e, trazado));
+    ui.collapsing("Coordenadas de los vértices", |ui| {
+        nota(
+            ui,
+            "En la planta, arrastrá un vértice para moverlo o el medio de un lado para agregar uno. Clic derecho lo borra.",
+        );
+        for (i, v) in e.vertices.iter_mut().enumerate() {
+            for (nombre, c) in [("N", &mut v.norte), ("E", &mut v.este)] {
+                cambio |= campo(ui, t, &format!("{nombre} {}", i + 1), c, " m", f64::MIN..=f64::MAX);
+            }
+        }
+    });
+    ui.add_space(4.0);
+    if ui.button("Borrar (Supr)").clicked() {
+        pedido = Some(Pedido::Borrar(k));
+    }
+    if cambio {
+        pedido = Some(Pedido::Ejes(lista));
+    }
+    pedido
+}
+
+/// Radio y clotoides de cada vértice que tiene curva.
+fn curvas(ui: &mut Ui, t: &Tema, e: &mut slm::Eje) -> bool {
+    let mut cambio = false;
+    let ultimo = e.vertices.len() - 1;
+    let puros: Vec<anahi_eje::Vertice> = (e.vertices.iter())
+        .map(|v| anahi_eje::Vertice {
+            punto: [v.este, v.norte],
+            radio: v.radio,
+            clotoides: v.clotoides,
+        })
+        .collect();
+    let mut empalmes = Vec::new();
+    egui::Grid::new("curvas")
+        .num_columns(4)
+        .spacing([6.0, 4.0])
+        .show(ui, |ui| {
+            titulos(ui, t, &["V", "Radio", "Clot. entrada", "Clot. salida"]);
+            for i in 1..ultimo {
+                let v = &mut e.vertices[i];
+                ui.label(format!("{}", i + 1));
+                let dos = |n: f64, _: std::ops::RangeInclusive<usize>| num(n, 2);
+                cambio |= chico(ui, numero(&mut v.radio, 1.0).range(0.0..=1.0e5).custom_formatter(dos));
+                for c in &mut v.clotoides {
+                    cambio |= chico(ui, numero(c, 0.5).range(0.0..=5000.0).custom_formatter(dos));
+                }
+                ui.end_row();
+                if i >= 2 && puros[i - 1].radio > 0.0 && v.clotoides[0] == 0.0 && puros[i - 1].clotoides[1] == 0.0 {
+                    empalmes.extend(Eje::radio_de_empalme(&puros, i).map(|r| (i, r)));
+                }
+            }
+        });
+    for (i, r) in empalmes.into_iter().filter(|(i, r)| (puros[*i].radio - r).abs() > 1e-6) {
+        let texto = format!("Unir la curva {} con la {}: radio {}", i, i + 1, num(r, 2));
+        if ui
+            .button(texto)
+            .on_hover_text("Forma una curva compuesta: una empieza justo donde termina la otra, sin recta en el medio.")
+            .clicked()
+        {
+            e.vertices[i].radio = r;
+            cambio = true;
+        }
+    }
+    cambio
+}
+
+fn rasante(ui: &mut Ui, t: &Tema, p: &Proyecto, k: usize, e: &mut slm::Eje, trazado: &Trazado) -> bool {
+    let mut cambio = false;
+    if e.rasante.is_empty() {
+        let ayuda = "Sigue al terreno con pocos quiebres. Después la ajustás arrastrando sus vértices en el perfil.";
+        if ui.button("Proponer una rasante").on_hover_text(ayuda).clicked()
+            && let Some(v) = p.rasante_propuesta(k)
+        {
+            e.rasante = v;
+            cambio = true;
+        }
+        return cambio;
+    }
+    let ultimo = e.rasante.len() - 1;
+    let mut quitar = None;
+    egui::Grid::new("rasante")
+        .num_columns(4)
+        .spacing([6.0, 4.0])
+        .show(ui, |ui| {
+            titulos(ui, t, &["Progresiva", "Cota", "Largo curva", ""]);
+            for (i, v) in e.rasante.iter_mut().enumerate() {
+                cambio |= chico(ui, progresiva(trazado, &mut v.distancia));
+                let dos = |n: f64, _: std::ops::RangeInclusive<usize>| num(n, 2);
+                cambio |= chico(ui, numero(&mut v.cota, 0.01).custom_formatter(dos));
+                if i == 0 || i == ultimo {
+                    ui.label("");
+                } else {
+                    cambio |= chico(ui, numero(&mut v.largo, 1.0).range(0.0..=5000.0).custom_formatter(dos));
+                }
+                if ultimo > 1 && ui.button("×").on_hover_text("Quitar este vértice").clicked() {
+                    quitar = Some(i);
+                }
+                ui.end_row();
+            }
+        });
+    if let Some(i) = quitar {
+        e.rasante.remove(i);
+        // Los extremos no llevan curva.
+        let n = e.rasante.len() - 1;
+        (e.rasante[0].largo, e.rasante[n].largo) = (0.0, 0.0);
+        cambio = true;
+    }
+    for c in trazado.rasante.iter().flat_map(|r| r.curvas()) {
+        let [a, b] = c.pendientes.map(|g| num(g * 100.0, 2));
+        let tipo = if c.convexa() { "cresta" } else { "hondonada" };
+        let texto = format!("V{}: {a} % a {b} %, {tipo}, K {}", c.quiebre + 1, num(c.k(), 1));
+        ui.label(RichText::new(texto).color(t.texto_2));
+    }
+    ui.label(
+        RichText::new("En el perfil: arrastrá un vértice, doble clic agrega uno y clic derecho lo borra.")
+            .color(t.texto_3),
+    );
+    if ui.button("Quitar la rasante").clicked() {
+        e.rasante.clear();
+        cambio = true;
+    }
+    cambio
+}
+
+fn bordes(ui: &mut Ui, t: &Tema, e: &mut slm::Eje, trazado: &Trazado) -> bool {
+    let (mut cambio, mut quitar) = (false, None);
+    for (i, b) in e.bordes.iter_mut().enumerate() {
+        let derecha = b.desvio >= 0.0;
+        let mut ancho = b.desvio.abs();
+        ui.horizontal(|ui| {
+            let lado = if derecha { "Derecha" } else { "Izquierda" };
+            etiqueta(ui, t, lado);
+            let dos = |n: f64, _: std::ops::RangeInclusive<usize>| num(n, 2);
+            let campo = numero(&mut ancho, 0.05)
+                .range(0.01..=500.0)
+                .suffix(" m")
+                .custom_formatter(dos);
+            if ui.add_sized(vec2(76.0, 24.0), campo).changed() {
+                b.desvio = if derecha { ancho } else { -ancho };
+                cambio = true;
+            }
+            if ui.button("Quitar").clicked() {
+                quitar = Some(i);
+            }
+        });
+        ui.push_id(("borde", i), |ui| {
+            let mut fuera = None;
+            for (j, q) in b.ensanches.iter_mut().enumerate() {
+                ui.indent(j, |ui| {
+                    ui.horizontal(|ui| {
+                        cambio |= chico(ui, progresiva(trazado, &mut q.desde));
+                        ui.label("a");
+                        cambio |= chico(ui, progresiva(trazado, &mut q.hasta));
+                        if ui.button("×").on_hover_text("Quitar este ensanche").clicked() {
+                            fuera = Some(j);
+                        }
+                    });
+                    cambio |= campo(ui, t, "Se ensancha", &mut q.ancho, " m", 0.0..=100.0);
+                    cambio |= campo(ui, t, "Transición", &mut q.transicion, " m", 0.0..=1000.0);
+                });
+            }
+            if let Some(j) = fuera {
+                b.ensanches.remove(j);
+                cambio = true;
+            }
+            if ui.button("Agregar un ensanche").clicked() {
+                // En la primera curva, que es donde suele hacer falta.
+                let arco = trazado.eje.tramos().iter().find(|t| t.clase() == Clase::Arco);
+                let l = trazado.eje.largo();
+                let (desde, hasta) = arco.map_or((l * 0.4, l * 0.6), |a| (a.desde, a.hasta()));
+                b.ensanches.push(slm::Ensanche {
+                    desde: desde.round(),
+                    hasta: hasta.round(),
+                    ancho: 0.6,
+                    transicion: 10.0,
+                });
+                cambio = true;
+            }
+        });
+        ui.add_space(4.0);
+    }
+    if let Some(i) = quitar {
+        e.bordes.remove(i);
+        cambio = true;
+    }
+    let ayuda = "Dos líneas que acompañan al eje, como los bordes de una calzada.";
+    if ui.button("Agregar un par de bordes").on_hover_text(ayuda).clicked() {
+        let d = e.bordes.iter().map(|b| b.desvio.abs()).fold(0.0, f64::max);
+        let d = if d == 0.0 { 3.5 } else { d + 1.5 };
+        e.bordes.extend([-d, d].map(|desvio| slm::Borde {
+            desvio,
+            ensanches: Vec::new(),
+        }));
+        cambio = true;
+    }
+    cambio
+}
+
+fn progresivas(ui: &mut Ui, t: &Tema, e: &mut slm::Eje, trazado: &Trazado) -> bool {
+    let mut cambio = campo(ui, t, "Empieza en", &mut e.inicio, " m", -1.0e6..=1.0e7);
+    let mut quitar = None;
+    for (i, q) in e.ecuaciones.iter_mut().enumerate() {
+        ui.label(format!("Cambio de progresiva {}", i + 1));
+        cambio |= campo(ui, t, "Se leía", &mut q.atras, " m", -1.0e6..=1.0e7);
+        cambio |= campo(ui, t, "Sigue desde", &mut q.adelante, " m", -1.0e6..=1.0e7);
+        if ui.button("Quitar").clicked() {
+            quitar = Some(i);
+        }
+    }
+    if let Some(i) = quitar {
+        e.ecuaciones.remove(i);
+        cambio = true;
+    }
+    let ayuda =
+        "Para cuando el kilometraje salta o se repite, por ejemplo al empalmar con un camino que ya está numerado.";
+    if ui
+        .button("Agregar un cambio de progresiva")
+        .on_hover_text(ayuda)
+        .clicked()
+    {
+        let l = trazado.eje.largo();
+        let desde = trazado.progresivas.distancias(trazado.progresivas.en(l));
+        let ultima = (e.ecuaciones.last())
+            .and_then(|q| trazado.progresivas.distancias(q.adelante).last().copied())
+            .unwrap_or(0.0);
+        let s = f64::midpoint(ultima, desde.last().copied().unwrap_or(l)).round();
+        let atras = trazado.progresivas.en(s);
+        e.ecuaciones.push(slm::Ecuacion {
+            atras,
+            adelante: atras + 1000.0,
+        });
+        cambio = true;
+    }
+    cambio
+}
+
+/// Punto en pantalla, y hacia dónde avanza el eje ahí.
+fn en(t: &Trazado, s: f64, xy: &impl Fn([f64; 2]) -> Pos2) -> Option<(Pos2, egui::Vec2)> {
+    let l = t.eje.en(s)?;
+    let (sen, cos) = l.acimut.sin_cos();
+    Some((xy(l.punto), vec2(sen as f32, -cos as f32)))
+}
+
+/// Dibuja el eje con sus bordes y sus progresivas. `marca` es la distancia que se señala en el perfil.
+#[allow(clippy::too_many_arguments)]
+pub fn dibujar(
+    g: &Painter,
+    r: Rect,
+    t: &Tema,
+    trazado: &Trazado,
+    nombre: &str,
+    xy: &impl Fn([f64; 2]) -> Pos2,
+    escala: f64,
+    elegido: bool,
+    marca: Option<f64>,
+    secciones: Option<(slm::Secciones, Option<usize>)>,
+) {
+    let linea = |v: &[[f64; 2]]| v.iter().map(|q| xy(*q)).collect::<Vec<Pos2>>();
+    for b in &trazado.bordes {
+        g.add(Shape::line(linea(b), Stroke::new(1.3, t.texto_2)));
+    }
+    if let Some((ancho, elegida)) = secciones {
+        for (i, s) in trazado.secciones.iter().enumerate() {
+            let Some(l) = trazado.eje.en(s.distancia) else { continue };
+            let extremos = [xy(l.al_costado(-ancho.izquierda)), xy(l.al_costado(ancho.derecha))];
+            if Some(i) == elegida {
+                g.line_segment(extremos, Stroke::new(2.0, t.acento));
+            } else {
+                g.line_segment(extremos, Stroke::new(0.8, t.borde_fuerte));
+            }
+        }
+    }
+    let v = linea(&trazado.linea);
+    let ancho = if elegido { 2.4 } else { 1.8 };
+    // Trazo y punto, como se dibuja un eje.
+    g.extend(Shape::dashed_line_with_offset(
+        &v,
+        Stroke::new(ancho, t.acento),
+        &[14.0, 2.5],
+        &[4.0, 4.0],
+        0.0,
+    ));
+    // Una marca cada tantos metros, y escrita la que entra.
+    let paso = [10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 5000.0]
+        .into_iter()
+        .find(|p| p * escala >= 14.0)
+        .unwrap_or(10_000.0);
+    let escrito = [1.0, 5.0, 10.0, 50.0].into_iter().find(|k| k * paso * escala >= 90.0);
+    for s in trazado.progresivas.redondas(paso) {
+        let Some((c, d)) = en(trazado, s, xy) else { continue };
+        if !r.expand(60.0).contains(c) {
+            continue;
+        }
+        let n = d.rot90();
+        let q = trazado.progresivas.en(s) / (paso * escrito.unwrap_or(100.0));
+        let mayor = (q - q.round()).abs() < 1e-6;
+        let l = if mayor { 6.0 } else { 3.0 };
+        g.line_segment([c - n * l, c + n * l], Stroke::new(1.2, t.acento));
+        if mayor {
+            rotulo(g, t, c - n * 15.0, d, &trazado.escrita(s, 0), t.acento_texto);
+        }
+    }
+    // Donde la curvatura cambia, si se está editando.
+    if elegido {
+        for w in trazado.eje.tramos().windows(2) {
+            if let Some((c, _)) = en(trazado, w[1].desde, xy) {
+                g.circle(c, 2.6, t.panel, Stroke::new(1.3, t.acento));
+            }
+        }
+        for a in trazado.eje.tramos().iter().filter(|a| a.clase() == Clase::Arco) {
+            if a.largo * escala > 60.0
+                && let Some((c, d)) = en(trazado, a.desde + a.largo / 2.0, xy)
+            {
+                let texto = format!("R {}", num(1.0 / a.curvatura[0].abs(), 2));
+                // Las progresivas van del otro lado.
+                rotulo(g, t, c + d.rot90() * 15.0, d, &texto, t.texto_2);
+            }
+        }
+    }
+    if let Some((c, d)) = en(trazado, 0.0, xy) {
+        g.text(c - d * 12.0, Align2::CENTER_CENTER, nombre, semi(12.0), t.acento_texto);
+    }
+    if let Some((c, d)) = marca.and_then(|s| en(trazado, s, xy)) {
+        g.line_segment([c - d.rot90() * 12.0, c + d.rot90() * 12.0], Stroke::new(1.5, t.acento));
+        g.circle(c, 5.0, t.acento, Stroke::new(1.5, t.panel));
+    }
+}
+
+/// Texto que acompaña la dirección del eje, siempre derecho para leer.
+fn rotulo(g: &Painter, t: &Tema, centro: Pos2, d: egui::Vec2, texto: &str, color: Color32) {
+    let d = if d.x < 0.0 { -d } else { d };
+    let gal = g.layout_no_wrap(texto.to_owned(), letra(11.0), color);
+    let m = gal.size() / 2.0;
+    g.line_segment(
+        [centro - d * (m.x + 2.0), centro + d * (m.x + 2.0)],
+        Stroke::new(13.0, t.panel.gamma_multiply(0.85)),
+    );
+    let esquina = centro - d * m.x + d.rot90() * m.y;
+    g.add(egui::epaint::TextShape::new(esquina, gal, color).with_angle(d.angle()));
+}

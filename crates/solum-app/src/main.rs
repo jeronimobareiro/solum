@@ -7,6 +7,7 @@
 mod agua;
 mod archivo;
 mod calculos;
+mod camino;
 mod codigos;
 mod config;
 mod controles;
@@ -18,9 +19,11 @@ mod importar_dxf;
 mod importar_grilla;
 mod importar_medicion;
 mod importar_nube;
+mod perfil;
 mod planta;
 mod retoques;
 mod seccion;
+mod secciones;
 mod tematico;
 mod trazo;
 mod ventana;
@@ -56,7 +59,7 @@ fn opciones() -> Opciones {
             "--tema" => o.oscuro = v == "oscuro",
             "--vista" => o.en_3d = v == "3d",
             "--etapa" => {
-                o.etapa = ["terreno", "explanacion", "volumenes", "memoria"]
+                o.etapa = ["terreno", "explanacion", "caminos", "volumenes", "memoria"]
                     .iter()
                     .position(|e| *e == v)
                     .unwrap_or(0)

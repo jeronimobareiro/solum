@@ -19,6 +19,9 @@ pub const PUNTOS_NOMBRE: &str = "SOLUM-PUNTOS-NOMBRE";
 pub const PUNTOS_COTA: &str = "SOLUM-PUNTOS-COTA";
 pub const BANQUETAS: &str = "SOLUM-BANQUETAS";
 pub const PUNTOS_CODIGO: &str = "SOLUM-PUNTOS-CODIGO";
+pub const EJES: &str = "SOLUM-EJES";
+pub const EJES_BORDES: &str = "SOLUM-EJES-BORDES";
+pub const PROGRESIVAS: &str = "SOLUM-PROGRESIVAS";
 
 // Los de la ventana de Solum en tema claro, que se distinguen también sobre fondo negro.
 const MAESTRA: [u8; 3] = [0xB4, 0x53, 0x2F];
@@ -51,6 +54,9 @@ pub struct Obra {
     pub pie_relleno: Vec<Vec<Coordenada>>,
     /// Bordes de banquetas y franjas, en tramos.
     pub banquetas: Vec<Vec<Coordenada>>,
+    pub ejes: Vec<Vec<Coordenada>>,
+    pub bordes: Vec<Vec<Coordenada>>,
+    pub progresivas: Vec<(Coordenada, String)>,
     pub breaklines: Vec<Vec<Coordenada>>,
     /// Polígonos que se cierran solos.
     pub contornos: Vec<Vec<Coordenada>>,
@@ -107,6 +113,8 @@ impl Obra {
             (&self.pie_corte, PIE_CORTE, [0xC0, 0x39, 0x2B], false),
             (&self.pie_relleno, PIE_RELLENO, [0x26, 0x79, 0x9E], false),
             (&self.banquetas, BANQUETAS, [0xC2, 0x59, 0x34], false),
+            (&self.ejes, EJES, MAESTRA, false),
+            (&self.bordes, EJES_BORDES, GRIS, false),
             (&self.breaklines, BREAKLINES, [0x4C, 0xA0, 0x5C], false),
             (&self.contornos, CONTORNOS, [0xA0, 0x60, 0xC0], true),
             (&self.huecos, HUECOS, [0xC0, 0x50, 0x90], true),
@@ -116,6 +124,10 @@ impl Obra {
                 let puntos = if cerrada { sin_repetir(l) } else { l };
                 d.polilinea(capa, puntos.to_vec(), cerrada);
             }
+        }
+        for (lugar, texto) in self.progresivas.iter().filter(|_| con_textos) {
+            let capa = d.capa(PROGRESIVAS, MAESTRA)?;
+            d.texto(capa, *lugar, self.altura_texto, texto);
         }
         for p in &self.puntos {
             let capa = d.capa(PUNTOS, GRIS)?;

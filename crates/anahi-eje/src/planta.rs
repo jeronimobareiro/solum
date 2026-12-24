@@ -77,6 +77,11 @@ pub enum Error {
     },
 }
 
+/// Con dos decimales y coma.
+pub(crate) fn metros(v: f64) -> String {
+    format!("{v:.2}").replace('.', ",")
+}
+
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -93,14 +98,16 @@ impl fmt::Display for Error {
             Self::Vuelta { vertice } => write!(f, "En el vértice {} el eje vuelve sobre sí mismo.", vertice + 1),
             Self::ClotoidesLargas { vertice, maximo } => write!(
                 f,
-                "En el vértice {} las clotoides no entran: entre las dos pueden medir hasta {maximo:.2} m.",
-                vertice + 1
+                "En el vértice {} las clotoides no entran: entre las dos pueden medir hasta {} m.",
+                vertice + 1,
+                metros(*maximo)
             ),
             Self::NoEntra { vertice, faltan } => write!(
                 f,
-                "Entre los vértices {} y {} faltan {faltan:.2} m para que entren las curvas.",
+                "Entre los vértices {} y {} faltan {} m para que entren las curvas.",
                 vertice + 1,
-                vertice + 2
+                vertice + 2,
+                metros(*faltan)
             ),
         }
     }

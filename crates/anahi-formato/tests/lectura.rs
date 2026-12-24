@@ -274,6 +274,7 @@ fn landxml_con_superficie_ida_y_vuelta() {
         "UTM 21S",
         puntos.iter(),
         &[sup("Terreno"), sup("Final")],
+        &[],
         ["2026-12-23", "19:00:00"],
     );
     let l = landxml::leer(&t).unwrap();

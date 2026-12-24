@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! LandXML 1.2: puntos `CgPoint` y superficies TIN, de ida y de vuelta.
+//! LandXML 1.2: puntos `CgPoint` y superficies TIN, de ida y de vuelta. Los ejes, por ahora, solo de ida.
 //!
 //! Esquema público: <http://www.landxml.org/schema/LandXML-1.2/LandXML-1.2.xsd>. Las coordenadas
 //! van siempre en el orden norte, este, cota.
@@ -207,12 +207,118 @@ pub struct Superficie<'a> {
     pub caras: Vec<[usize; 3]>,
 }
 
+/// Eje para escribir. Los lugares van en norte y este; lo demás, por progresiva sin ecuaciones.
+pub struct Eje<'a> {
+    pub nombre: &'a str,
+    pub inicio: f64,
+    pub largo: f64,
+    pub tramos: Vec<Tramo>,
+    /// Progresiva sin ecuaciones del lugar, la que se leía y desde la que sigue.
+    pub ecuaciones: Vec<[f64; 3]>,
+    /// Progresiva y cota.
+    pub terreno: Vec<[f64; 2]>,
+    /// Progresiva, cota y largo de la curva vertical.
+    pub rasante: Vec<[f64; 3]>,
+}
+
+pub struct Tramo {
+    pub desde: [f64; 2],
+    pub hasta: [f64; 2],
+    pub largo: f64,
+    pub forma: Forma,
+}
+
+pub enum Forma {
+    Recta,
+    Arco {
+        centro: [f64; 2],
+        radio: f64,
+        derecha: bool,
+    },
+    /// Los radios de las puntas, y dónde se cortan sus tangentes. `None` es una recta.
+    Clotoide {
+        radios: [Option<f64>; 2],
+        corte: [f64; 2],
+        derecha: bool,
+    },
+}
+
+fn escribir_eje(s: &mut String, e: &Eje) {
+    // Escribir en un String no falla.
+    let nombre = escape(e.nombre);
+    let _ = writeln!(
+        s,
+        "<Alignment name=\"{nombre}\" length=\"{}\" staStart=\"{}\">\n<CoordGeom>",
+        e.largo, e.inicio
+    );
+    let sentido = |derecha: bool| if derecha { "cw" } else { "ccw" };
+    for t in &e.tramos {
+        let ([n0, e0], [n1, e1], l) = (t.desde, t.hasta, t.largo);
+        let (desde, hasta) = (format!("<Start>{n0} {e0}</Start>"), format!("<End>{n1} {e1}</End>"));
+        let _ = match &t.forma {
+            Forma::Recta => writeln!(s, "<Line length=\"{l}\">{desde}{hasta}</Line>"),
+            Forma::Arco {
+                centro: [n, e],
+                radio,
+                derecha,
+            } => writeln!(
+                s,
+                "<Curve rot=\"{}\" crvType=\"arc\" radius=\"{radio}\" length=\"{l}\">\
+                 {desde}<Center>{n} {e}</Center>{hasta}</Curve>",
+                sentido(*derecha)
+            ),
+            Forma::Clotoide {
+                radios,
+                corte: [n, e],
+                derecha,
+            } => {
+                let [a, b] = radios.map(|r| r.map_or_else(|| "INF".to_owned(), |r| r.to_string()));
+                writeln!(
+                    s,
+                    "<Spiral length=\"{l}\" radiusStart=\"{a}\" radiusEnd=\"{b}\" rot=\"{}\" spiType=\"clothoid\">\
+                     {desde}<PI>{n} {e}</PI>{hasta}</Spiral>",
+                    sentido(*derecha)
+                )
+            }
+        };
+    }
+    s.push_str("</CoordGeom>\n");
+    for [interna, atras, adelante] in &e.ecuaciones {
+        let _ = writeln!(
+            s,
+            "<StaEquation staBack=\"{atras}\" staAhead=\"{adelante}\" staInternal=\"{interna}\"/>"
+        );
+    }
+    if !e.terreno.is_empty() || !e.rasante.is_empty() {
+        let _ = writeln!(s, "<Profile name=\"{nombre}\">");
+        if !e.terreno.is_empty() {
+            s.push_str("<ProfSurf name=\"Terreno natural\"><PntList2D>");
+            let v: Vec<String> = e.terreno.iter().map(|[p, z]| format!("{p} {z}")).collect();
+            let _ = writeln!(s, "{}</PntList2D></ProfSurf>", v.join(" "));
+        }
+        if !e.rasante.is_empty() {
+            s.push_str("<ProfAlign name=\"Rasante\">\n");
+            for [p, z, l] in &e.rasante {
+                let _ = if *l > 0.0 {
+                    writeln!(s, "<ParaCurve length=\"{l}\">{p} {z}</ParaCurve>")
+                } else {
+                    writeln!(s, "<PVI>{p} {z}</PVI>")
+                };
+            }
+            s.push_str("</ProfAlign>\n");
+        }
+        s.push_str("</Profile>\n");
+    }
+    s.push_str("</Alignment>\n");
+}
+
 /// Escribe un LandXML 1.2 en metros. Los números van con todas sus cifras.
 pub fn escribir<'a>(
     proyecto: &str,
     sistema: &str,
     puntos: impl Iterator<Item = &'a PuntoLeido>,
     superficies: &[Superficie],
+    ejes: &[Eje],
     fecha: [&str; 2],
 ) -> String {
     let mut s = format!(
@@ -282,6 +388,11 @@ pub fn escribir<'a>(
     }
     if !superficies.is_empty() {
         s.push_str("</Surfaces>\n");
+    }
+    if !ejes.is_empty() {
+        s.push_str("<Alignments>\n");
+        ejes.iter().for_each(|e| escribir_eje(&mut s, e));
+        s.push_str("</Alignments>\n");
     }
     s.push_str("</LandXML>\n");
     s

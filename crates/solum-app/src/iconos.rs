@@ -53,6 +53,11 @@ const SOLUM: &[(&str, f32, &str)] = &[
         r##"<path d="M4 18l5-8 5 4 6-9"/><circle cx="4" cy="18" r="1.6"/><circle cx="9" cy="10" r="1.6"/><circle cx="14" cy="14" r="1.6"/><circle cx="20" cy="5" r="1.6"/>"##,
     ),
     (
+        "eje",
+        24.0,
+        r##"<path d="M4 21C4 12 20 13 20 3" stroke-dasharray="4 2.2"/><path d="M2.5 14.5l4.5 1.8M10 9.5l3.2 4.2M17 5.5l5 1.4"/>"##,
+    ),
+    (
         "contorno",
         24.0,
         r##"<path d="M5 7l9-3 6 7-3 8-11 1z"/><circle cx="5" cy="7" r="1.6"/><circle cx="14" cy="4" r="1.6"/><circle cx="20" cy="11" r="1.6"/><circle cx="17" cy="19" r="1.6"/><circle cx="6" cy="20" r="1.6"/>"##,
