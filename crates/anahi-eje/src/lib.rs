@@ -7,6 +7,7 @@
 
 mod controles;
 mod corredor;
+mod masas;
 mod peralte;
 mod planta;
 mod progresivas;
@@ -17,6 +18,7 @@ mod visibilidad;
 
 pub use controles::{Control, Limites, Regla, controlar};
 pub use corredor::{Armada, Cara, Nudo, Parte, Tipo, armar};
+pub use masas::{Acarreo, Masas, Resto};
 pub use peralte::{CurvaPeraltada, Giro, Peralte, Transicion, curvas};
 pub use planta::{Clase, Eje, Error, Lugar, Tramo, Vertice};
 pub use progresivas::{Ecuacion, Progresivas, leer, texto};

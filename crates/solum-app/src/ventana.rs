@@ -26,6 +26,7 @@ use crate::controles::{dato, etapa, etiqueta, fila, grupo, grupo_sobre, icono, p
 use crate::estilo::{self, Tema, con_signo, corto, media, num, semi};
 use crate::iconos;
 use crate::importar::{self, Importar, Salida};
+use crate::masas;
 use crate::perfil;
 use crate::planta::{self, Camara, Clic, Encima, Mostrar};
 use crate::retoques::Retoques;
@@ -42,10 +43,11 @@ const ETAPAS: [&str; 5] = ["Terreno", "Explanación", "Caminos", "Volúmenes", "
 const CAMINOS: usize = 2;
 const TRAER_EJES: &str =
     "Los ejes y las rasantes que exporta otro programa. Tienen que estar en el mismo sistema de coordenadas.";
-/// Las dos últimas, solo con un eje.
-const TABLAS: [&str; 5] = ["Puntos", "Sección A–A′", "Volúmenes", "Perfil", "Secciones"];
+/// Las tres últimas, solo con un eje.
+const TABLAS: [&str; 6] = ["Puntos", "Sección A–A′", "Volúmenes", "Perfil", "Secciones", "Masas"];
 const PERFIL: usize = 3;
 const SECCIONES: usize = 4;
+const MASAS: usize = 5;
 /// Tabla con que abre cada etapa.
 const DE_ENTRADA: [usize; 5] = [0, 1, PERFIL, 2, 2];
 
@@ -1558,7 +1560,7 @@ impl Ventana {
                                 }
                             }
                             1 => self.resumen_seccion(),
-                            PERFIL | SECCIONES => {
+                            PERFIL | SECCIONES | MASAS => {
                                 self.p.ejes.get(self.eje).map_or_else(String::new, |e| e.nombre.clone())
                             }
                             _ if self.p.plataformas.is_empty() => String::new(),
@@ -1575,6 +1577,7 @@ impl Ventana {
         match self.tabla {
             PERFIL => self.perfil_de_eje(ui),
             SECCIONES => self.secciones_de_eje(ui),
+            MASAS => self.masas_de_eje(ui),
             0 => self.tabla_puntos(ui),
             1 => {
                 let [a, b] = self.seccion;
@@ -1886,6 +1889,26 @@ impl Ventana {
             v[k].rasante = anahi_proyecto::ejes::ajustar_rasante(&r);
             self.cambiar_ejes(v);
             self.eleccion = Eleccion::Eje(k);
+        }
+    }
+
+    fn masas_de_eje(&mut self, ui: &mut Ui) {
+        let t = self.t();
+        let k = self.eje;
+        let (Some(e), Some(trazado)) = (self.p.ejes.get(k), self.p.trazados.get(k)) else {
+            ui.add_space(10.0);
+            ui.label(RichText::new("   Dibujá un eje en la planta para ver cómo se mueve la tierra.").color(t.texto_2));
+            // Sin esto el panel se achica hasta el texto.
+            ui.allocate_space(ui.available_size());
+            return;
+        };
+        let m = trazado.masas(e, self.p.factores.compactacion);
+        let ev = masas::mostrar(ui, t, trazado, &m, e.acarreo.unwrap_or_default());
+        self.marca_eje = ev.marca;
+        if let Some(a) = ev.acarreo {
+            let mut v = self.p.ejes.clone();
+            v[k].acarreo = Some(a).filter(|a| *a != slm::Acarreo::default());
+            self.cambiar_ejes(v);
         }
     }
 

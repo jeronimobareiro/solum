@@ -2,8 +2,8 @@
 //! Ejes del proyecto: planta, rasante, perfil del terreno, secciones y su volumen.
 
 use anahi_eje::{
-    Areas, Armada, Cara, Clase, Control, Ecuacion, Eje, Giro, Limites, Nudo, Parte, Peralte, Progresivas, Quiebre,
-    Rasante, Regla, Sobreancho, Tipo, Vertice, Volumen, areas, armar, controlar, despeje, texto, volumen,
+    Areas, Armada, Cara, Clase, Control, Ecuacion, Eje, Giro, Limites, Masas, Nudo, Parte, Peralte, Progresivas,
+    Quiebre, Rasante, Regla, Sobreancho, Tipo, Vertice, Volumen, areas, armar, controlar, despeje, texto, volumen,
 };
 use anahi_formato::{landxml, slm};
 use anahi_geom::{Cortador, Corte};
@@ -397,6 +397,11 @@ pub(crate) fn base(e: &slm::Eje, origen: [f64; 2]) -> Result<Base, String> {
             ));
         }
     }
+    if let Some(a) = e.acarreo
+        && !((0.0..=1.0e6).contains(&a.libre) && a.linea.is_none_or(f64::is_finite))
+    {
+        return Err(con("la distancia de acarreo libre va de 0 a 1.000 km.".to_owned()));
+    }
     let mut bordes = Vec::new();
     for b in &e.bordes {
         let quiebres =
@@ -452,6 +457,7 @@ pub(crate) fn eje_nuevo(nombre: String, vertices: Vec<slm::VerticeDeEje>) -> slm
         diseno: None,
         peralte: None,
         sobreancho: None,
+        acarreo: None,
     }
 }
 
@@ -1046,7 +1052,50 @@ impl Trazado {
         rasante.or_else(|| self.cotas(s).map(|q| q[0])).unwrap_or(0.0)
     }
 
-    pub(crate) fn resultados(&self, e: &slm::Eje, origen: [f64; 2]) -> salidas::Camino {
+    /// El diagrama de masas. `compactacion` pasa el relleno al corte que pide.
+    pub fn masas(&self, e: &slm::Eje, compactacion: f64) -> Masas {
+        let con_camino = self.camino.is_some() && self.rasante.is_some();
+        let tramos: Vec<[f64; 3]> = (self.secciones.iter())
+            .map(|s| {
+                let v = if con_camino { s.volumen_camino } else { s.volumen };
+                [s.distancia, v.prismoidal[0], v.prismoidal[1] * compactacion]
+            })
+            .collect();
+        let a = e.acarreo.unwrap_or_default();
+        Masas::nuevas(&tramos, a.linea, a.libre)
+    }
+
+    fn resumen_de_masas(&self, e: &slm::Eje, compactacion: f64) -> salidas::Masas {
+        let m = self.masas(e, compactacion);
+        let [sobra, falta] = m.sobra_y_falta();
+        let tramo = |a: f64, b: f64| [self.escrita(a, 0), self.escrita(b, 0)];
+        salidas::Masas {
+            linea: m.linea,
+            automatica: e.acarreo.is_none_or(|a| a.linea.is_none()),
+            libre: e.acarreo.unwrap_or_default().libre,
+            curva: (m.curva.iter()).map(|q| (self.escrita(q[0], 2), q[1])).collect(),
+            cruzado: m.cruzado,
+            acarreos: (m.acarreos.iter())
+                .map(|a| salidas::Acarreo {
+                    tramo: tramo(a.desde, a.hasta),
+                    adelante: a.adelante,
+                    volumen: a.volumen,
+                    distancia: a.distancia(),
+                    momento: a.momento,
+                    volumen_largo: a.largo,
+                    momento_largo: a.momento_largo,
+                })
+                .collect(),
+            restos: (m.restos.iter())
+                .map(|r| (tramo(r.desde, r.hasta), r.volumen))
+                .collect(),
+            sobra,
+            falta,
+            neto: m.neto(),
+        }
+    }
+
+    pub(crate) fn resultados(&self, e: &slm::Eje, origen: [f64; 2], compactacion: f64) -> salidas::Camino {
         let camino = self.camino.as_ref().filter(|_| self.rasante.is_some());
         let total = camino.map_or(self.total, |c| c.total).prismoidal;
         let radio = |k: f64| (k.abs() > 1e-9).then(|| 1.0 / k);
@@ -1133,6 +1182,7 @@ impl Trazado {
                     }
                 })
                 .collect(),
+            masas: (total[0] + total[1] > 0.0).then(|| self.resumen_de_masas(e, compactacion)),
             corte: total[0],
             relleno: total[1],
             capas: (e.tipo.iter().flat_map(|t| &t.capas))
@@ -1382,6 +1432,7 @@ impl Proyecto {
             tipo: e.tipo.as_ref().map(|_| slm::SeccionTipo::default()),
             peralte: None,
             sobreancho: None,
+            acarreo: None,
             vertices: (e.vertices.iter()).map(sin_medidas).collect(),
             ..e.clone()
         };
@@ -1562,6 +1613,8 @@ pub(crate) fn describir(a: &[slm::Eje], b: &[slm::Eje]) -> String {
         format!("Cambiar los límites de diseño de {n}")
     } else if x.tipo != y.tipo {
         format!("Cambiar la sección tipo de {n}")
+    } else if x.acarreo != y.acarreo {
+        format!("Cambiar el acarreo de {n}")
     } else if x.secciones != y.secciones {
         format!("Cambiar las secciones de {n}")
     } else {
@@ -1749,6 +1802,41 @@ mod pruebas {
                 espesor: 0.2,
             }],
         }
+    }
+
+    #[test]
+    fn el_diagrama_de_masas_termina_en_el_neto() {
+        let mut p = con_eje(&[[-60.0, -20.0], [0.0, 10.0], [60.0, -5.0]]);
+        let mut e = p.ejes.clone();
+        e[0].rasante = p.rasante_propuesta(0).unwrap();
+        e[0].tipo = Some(calle());
+        e[0].acarreo = Some(slm::Acarreo {
+            linea: Some(3.0),
+            libre: 20.0,
+        });
+        p.poner_ejes(e).unwrap();
+        p.factores.compactacion = 1.2;
+        let r = p.resultados();
+        let c = &r.caminos[0];
+        let m = c.masas.as_ref().unwrap();
+        assert!(c.corte > 1.0 && c.relleno > 1.0);
+        assert!((m.neto - (c.corte - 1.2 * c.relleno)).abs() < 1e-6);
+        assert_eq!(m.curva.len(), c.secciones.len());
+        // Todo el corte tiene un destino y todo el relleno un origen.
+        let llevado: f64 = m.acarreos.iter().map(|a| a.volumen).sum();
+        assert!((llevado + m.cruzado + m.sobra - c.corte).abs() < 1e-6);
+        assert!((llevado + m.cruzado + m.falta - 1.2 * c.relleno).abs() < 1e-6);
+        assert!(!m.automatica && m.libre == 20.0);
+        let mut q = Proyecto::desde(slm::leer(&slm::escribir(&p.documento()).unwrap()).unwrap(), "x").unwrap();
+        assert_eq!(q.resultados().caminos[0].masas, c.masas);
+        let mut otro = p.ejes.clone();
+        otro[0].acarreo = None;
+        assert_eq!(describir(&p.ejes, &otro), "Cambiar el acarreo de Eje 1");
+        otro[0].acarreo = Some(slm::Acarreo {
+            linea: None,
+            libre: -1.0,
+        });
+        assert!(p.poner_ejes(otro).is_err());
     }
 
     /// Corte menos relleno, sumando la altura del terreno sobre cada triángulo del camino.

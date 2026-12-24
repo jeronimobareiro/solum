@@ -151,6 +151,19 @@ pub struct Eje {
     pub peralte: Option<Peralte>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sobreancho: Option<Sobreancho>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acarreo: Option<Acarreo>,
+}
+
+/// Cómo se reparte la tierra a lo largo del eje, en el diagrama de masas.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Acarreo {
+    /// Línea de compensación, en m³. Si falta, la que pide menos transporte.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linea: Option<f64>,
+    /// Distancia que no se paga aparte.
+    #[serde(default)]
+    pub libre: f64,
 }
 
 /// Cuánto se ensancha la calzada en las curvas, según la tabla.

@@ -9,7 +9,7 @@ use anahi_memoria::{
 };
 
 use crate::numeros::{corto, num};
-use crate::salidas::{Camino, Movimiento, Resultados};
+use crate::salidas::{Acarreo, Camino, Masas, Movimiento, Resultados};
 use crate::sistema::utm;
 use crate::{Curva, Proyecto};
 
@@ -795,6 +795,7 @@ fn camino(c: &Camino, e: &slm::Eje) -> Vec<Bloque> {
             .to_owned(),
         }));
     }
+    bloques.extend(c.masas.iter().map(|m| Bloque::Tabla(masas(m))));
     if !c.capas.is_empty() {
         bloques.push(Bloque::Tabla(Tabla {
             titulo: "Capas del paquete".to_owned(),
@@ -813,6 +814,76 @@ fn camino(c: &Camino, e: &slm::Eje) -> Vec<Bloque> {
         }));
     }
     bloques
+}
+
+/// Dónde va la tierra: lo que se lleva por el eje, lo que se queda en su tramo, lo que sobra y lo que falta.
+fn masas(m: &Masas) -> Tabla {
+    let fila = |que: &str, [a, b]: &[String; 2], v: f64, d: Option<(f64, f64)>| {
+        let (d, momento) = d.map_or(("".into(), "".into()), |(d, m)| {
+            (Celda::Numero(d, 1), Celda::Numero(m, 0))
+        });
+        vec![
+            que.into(),
+            a.as_str().into(),
+            b.as_str().into(),
+            Celda::Numero(v, 1),
+            d,
+            momento,
+        ]
+    };
+    let nada = [String::new(), String::new()];
+    let mut filas: Vec<_> = (m.acarreos.iter())
+        .map(|a| {
+            let que = if a.adelante {
+                "Llevar hacia adelante"
+            } else {
+                "Llevar hacia atrás"
+            };
+            fila(que, &a.tramo, a.volumen, Some((a.distancia, a.momento)))
+        })
+        .collect();
+    if m.cruzado > 0.0 {
+        filas.push(fila("Del corte al relleno en el mismo lugar", &nada, m.cruzado, None));
+    }
+    filas.extend(m.restos.iter().map(|(tramo, v)| {
+        let que = if *v > 0.0 { "Sobra" } else { "Falta" };
+        fila(que, tramo, v.abs(), None)
+    }));
+    let suma = |f: fn(&Acarreo) -> f64| m.acarreos.iter().map(f).sum::<f64>();
+    let (volumen, momento) = (suma(|a| a.volumen), suma(|a| a.momento));
+    let mut nota = format!(
+        "Medido en el terreno: el relleno ya es el corte que pide. Supone que todo lo cortado sirve para rellenar. {} \
+         en {} m³.",
+        if m.automatica {
+            "La línea de compensación es la que pide menos transporte y está"
+        } else {
+            "La línea de compensación está"
+        },
+        num(m.linea, 1)
+    );
+    if m.libre > 0.0 {
+        nota += &format!(
+            " Con {} m libres, {} m³ viajan más que eso, y suman {} m³·m por encima.",
+            corto(m.libre),
+            num(suma(|a| a.volumen_largo), 1),
+            num(suma(|a| a.momento_largo), 0)
+        );
+    }
+    let medio = if volumen > 0.0 { momento / volumen } else { 0.0 };
+    Tabla {
+        titulo: "Movimiento de la tierra".to_owned(),
+        columnas: columnas([
+            "Qué",
+            "Desde",
+            "Hasta",
+            "Volumen (m³)",
+            "Distancia media (m)",
+            "Transporte (m³·m)",
+        ]),
+        filas,
+        total: (volumen > 0.0).then(|| fila("Total que se lleva por el eje", &nada, volumen, Some((medio, momento)))),
+        nota,
+    }
 }
 
 fn plataformas(r: &Resultados) -> Capitulo {
@@ -1045,7 +1116,17 @@ mod pruebas {
         assert!((c.alineacion.iter().map(|t| t.largo).sum::<f64>() - c.largo).abs() < 1e-9);
         let m = p.memoria(crate::fecha::local());
         let i = m.capitulos.iter().position(|c| c.titulo == "Caminos").unwrap();
-        assert_eq!(m.capitulos[i].bloques.len(), 9);
+        assert_eq!(m.capitulos[i].bloques.len(), 10);
+        // Todo el corte tiene su fila: lo que se lleva, lo que queda al costado y lo que sobra.
+        let tierra = (m.capitulos[i].bloques.iter()).find_map(|b| match b {
+            Bloque::Tabla(t) if t.titulo == "Movimiento de la tierra" => Some(t),
+            _ => None,
+        });
+        let filas = tierra.unwrap().filas.iter().filter(|f| f[0] != "Falta".into());
+        let corte: f64 = filas
+            .map(|f| if let Celda::Numero(v, _) = f[3] { v } else { 0.0 })
+            .sum();
+        assert!((corte - c.corte).abs() < 1e-6, "{corte} {}", c.corte);
         let pdf = escribir(&m, &letras()).unwrap();
         assert!(pdf.starts_with(b"%PDF"));
         if let Ok(donde) = std::env::var("SOLUM_MEMORIA") {

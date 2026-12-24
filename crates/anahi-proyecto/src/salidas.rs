@@ -59,6 +59,8 @@ pub struct Camino {
     pub giro: Vec<(String, [f64; 2])>,
     pub sobreanchos: Vec<SobreanchoDeCurva>,
     pub secciones: Vec<Seccion>,
+    /// Si hay tierra para mover.
+    pub masas: Option<Masas>,
     pub corte: f64,
     pub relleno: f64,
     pub capas: Vec<Capa>,
@@ -132,6 +134,40 @@ pub struct Seccion {
     pub area_relleno: f64,
     pub corte: f64,
     pub relleno: f64,
+}
+
+/// Diagrama de masas. Todo en m³ medidos en el terreno: el relleno ya es el corte que pide.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Masas {
+    pub linea: f64,
+    /// La línea es la que pide menos transporte.
+    pub automatica: bool,
+    /// Distancia que no se paga aparte.
+    pub libre: f64,
+    /// Progresiva y acumulado.
+    pub curva: Vec<(String, f64)>,
+    /// Corte que rellena en el mismo tramo entre secciones.
+    pub cruzado: f64,
+    pub acarreos: Vec<Acarreo>,
+    /// Dónde sobra, o falta si es negativo.
+    pub restos: Vec<([String; 2], f64)>,
+    pub sobra: f64,
+    pub falta: f64,
+    pub neto: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Acarreo {
+    pub tramo: [String; 2],
+    pub adelante: bool,
+    pub volumen: f64,
+    /// Media.
+    pub distancia: f64,
+    /// m³ por metro.
+    pub momento: f64,
+    /// Lo que viaja más que la distancia libre, y su momento por encima de ella.
+    pub volumen_largo: f64,
+    pub momento_largo: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -370,7 +406,7 @@ impl Proyecto {
                 total: self.movimiento(c.total),
             }),
             caminos: (self.ejes.iter().zip(&self.trazados))
-                .map(|(e, t)| t.resultados(e, self.origen))
+                .map(|(e, t)| t.resultados(e, self.origen, self.factores.compactacion))
                 .collect(),
             avisos: self.avisos(None),
         }

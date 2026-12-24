@@ -377,6 +377,10 @@ fn los_ejes_van_en_un_modulo_que_otra_version_puede_ignorar() {
         sobreancho: Some(1.2),
     };
     d.ejes = vec![Eje {
+        acarreo: Some(anahi_formato::slm::Acarreo {
+            linea: Some(-12.5),
+            libre: 300.0,
+        }),
         nombre: "Acceso".to_owned(),
         vertices: vec![
             vertice(7_240_100.123, 435_000.5, 0.0),

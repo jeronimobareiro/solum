@@ -19,6 +19,7 @@ mod importar_dxf;
 mod importar_grilla;
 mod importar_medicion;
 mod importar_nube;
+mod masas;
 mod perfil;
 mod planta;
 mod retoques;
