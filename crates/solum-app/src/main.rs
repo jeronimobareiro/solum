@@ -6,6 +6,7 @@
 
 mod agua;
 mod archivo;
+mod arranque;
 mod calculos;
 mod camino;
 mod codigos;
@@ -36,7 +37,7 @@ mod vista3d;
 use eframe::{egui, egui_wgpu, wgpu};
 
 /// Opciones para capturas y mediciones: `--tema oscuro --vista 3d --etapa volumenes --medir 60`.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Opciones {
     pub oscuro: bool,
     pub en_3d: bool,
@@ -86,9 +87,21 @@ fn opciones() -> Opciones {
     o
 }
 
-fn main() -> eframe::Result {
+fn main() -> std::process::ExitCode {
     let o = opciones();
-    let nativas = eframe::NativeOptions {
+    arranque::avisar_si_se_corta();
+    match arranque::probar(|motores, llego| abrir(o.clone(), motores, llego)) {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(detalle) => {
+            arranque::avisar_que_no_abre(&detalle);
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+/// Abre la ventana con esos motores gráficos. Marca `llego` cuando ya hay ventana con la que trabajar.
+fn abrir(o: Opciones, motores: Option<wgpu::Backends>, llego: std::rc::Rc<std::cell::Cell<bool>>) -> eframe::Result {
+    let mut nativas = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Solum")
             .with_app_id("solum")
@@ -99,6 +112,12 @@ fn main() -> eframe::Result {
         multisampling: vista3d::MUESTRAS as u16,
         ..Default::default()
     };
+    if let Ok(icono) = eframe::icon_data::from_png_bytes(include_bytes!("../recursos/solum-256.png")) {
+        nativas.viewport = nativas.viewport.with_icon(icono);
+    }
+    if let (Some(m), egui_wgpu::WgpuSetup::CreateNew(c)) = (motores, &mut nativas.wgpu_options.wgpu_setup) {
+        c.instance_descriptor.backends = m;
+    }
     eframe::run_native(
         "Solum",
         nativas,
@@ -109,7 +128,9 @@ fn main() -> eframe::Result {
             vista3d::instalar(estado);
             estilo::instalar_letras(&cc.egui_ctx);
             iconos::instalar(&cc.egui_ctx);
-            Ok(Box::new(ventana::Ventana::nueva(&cc.egui_ctx, o)?))
+            let ventana = ventana::Ventana::nueva(&cc.egui_ctx, o)?;
+            llego.set(true);
+            Ok(Box::new(ventana))
         }),
     )
 }

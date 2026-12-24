@@ -161,6 +161,19 @@ fn guardar_reemplaza_y_no_deja_temporales() {
 }
 
 #[test]
+fn no_pisa_un_archivo_de_solo_lectura() {
+    let ruta = std::env::temp_dir().join(format!("solum-lectura-{}.slm", std::process::id()));
+    std::fs::write(&ruta, b"ejemplo").unwrap();
+    let mut permisos = std::fs::metadata(&ruta).unwrap().permissions();
+    permisos.set_readonly(true);
+    std::fs::set_permissions(&ruta, permisos).unwrap();
+    let e = anahi_formato::slm::guardar(&ruta, &documento()).unwrap_err();
+    assert!(e.contains("otro nombre"), "{e}");
+    assert_eq!(std::fs::read(&ruta).unwrap(), b"ejemplo");
+    std::fs::remove_file(&ruta).unwrap();
+}
+
+#[test]
 fn conserva_los_modulos_que_no_conoce() {
     let b = escribir(&documento()).unwrap();
     let con = |requerido: &str| {

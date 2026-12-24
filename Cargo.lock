@@ -59,19 +59,19 @@ checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 
 [[package]]
 name = "anahi-codigos"
-version = "0.26.0"
+version = "0.27.0"
 
 [[package]]
 name = "anahi-cogo"
-version = "0.26.0"
+version = "0.27.0"
 
 [[package]]
 name = "anahi-coord"
-version = "0.26.0"
+version = "0.27.0"
 
 [[package]]
 name = "anahi-crudos"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "anahi-formato",
  "quick-xml 0.43.0",
@@ -79,7 +79,7 @@ dependencies = [
 
 [[package]]
 name = "anahi-dxf"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "anahi-geom",
  "dxf",
@@ -87,11 +87,11 @@ dependencies = [
 
 [[package]]
 name = "anahi-eje"
-version = "0.26.0"
+version = "0.27.0"
 
 [[package]]
 name = "anahi-formato"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "anahi-geom",
  "anahi-redes",
@@ -104,14 +104,14 @@ dependencies = [
 
 [[package]]
 name = "anahi-geom"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "spade",
 ]
 
 [[package]]
 name = "anahi-gis"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "anahi-coord",
  "serde_json",
@@ -120,7 +120,7 @@ dependencies = [
 
 [[package]]
 name = "anahi-grilla"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "sha2 0.11.3",
  "tiff",
@@ -128,11 +128,11 @@ dependencies = [
 
 [[package]]
 name = "anahi-ifc"
-version = "0.26.0"
+version = "0.27.0"
 
 [[package]]
 name = "anahi-memoria"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "harfrust",
  "krilla",
@@ -141,7 +141,7 @@ dependencies = [
 
 [[package]]
 name = "anahi-nube"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "e57",
  "las",
@@ -149,11 +149,11 @@ dependencies = [
 
 [[package]]
 name = "anahi-parcelas"
-version = "0.26.0"
+version = "0.27.0"
 
 [[package]]
 name = "anahi-proyecto"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "anahi-codigos",
  "anahi-cogo",
@@ -176,7 +176,7 @@ dependencies = [
 
 [[package]]
 name = "anahi-redes"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "serde",
 ]
@@ -3241,7 +3241,7 @@ dependencies = [
 
 [[package]]
 name = "solum-app"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "anahi-codigos",
  "anahi-cogo",
@@ -3261,11 +3261,12 @@ dependencies = [
  "egui_extras",
  "rfd",
  "serde_json",
+ "winresource",
 ]
 
 [[package]]
 name = "solum-consola"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "anahi-formato",
  "anahi-memoria",
@@ -4358,6 +4359,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "winresource"
+version = "0.1.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a2bc6d36480b829272a5bdabf08e6dca8004761c1da7e35efef800540c66221b"
+dependencies = [
+ "version_check",
 ]
 
 [[package]]

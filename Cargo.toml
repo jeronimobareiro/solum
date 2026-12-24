@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.26.0"
+version = "0.27.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 rust-version = "1.95"
@@ -20,3 +20,6 @@ panic = "deny"
 opt-level = 1
 [profile.dev.package."*"]
 opt-level = 2
+[profile.release]
+# Sin símbolos: el instalador pesa mucho menos.
+strip = "symbols"

@@ -1090,6 +1090,13 @@ pub fn escribir(d: &Documento) -> Result<Vec<u8>, String> {
 
 /// Reemplaza el archivo de una vez: si algo falla a mitad de camino, el anterior queda intacto.
 pub fn guardar(ruta: &Path, d: &Documento) -> Result<(), String> {
+    // El reemplazo de abajo pisaría igual, según el sistema, un archivo marcado de solo lectura.
+    if std::fs::metadata(ruta).is_ok_and(|m| m.permissions().readonly()) {
+        return Err(format!(
+            "{} es de solo lectura. Guardalo con otro nombre.",
+            ruta.display()
+        ));
+    }
     let datos = escribir(d)?;
     let mut nombre = ruta
         .file_name()

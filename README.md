@@ -9,6 +9,8 @@ cargo run --release -p solum-app
 cargo test
 ```
 
+El instalador de Windows se arma desde Linux con `instalador/windows/armar.sh CARPETA`. En `ejemplos/` hay proyectos y archivos de datos generados, no de una obra real.
+
 - `crates/anahi-formato`: lectura de puntos en CSV, TXT y LandXML, y de ejes en LandXML, y proyectos `.slm` ([formato](docs/formato-slm.md)).
 - `crates/anahi-geom`: geometría de Anahi, el núcleo de Solum.
 - `crates/anahi-codigos`, `anahi-cogo`: líneas por código de campo y cálculos con coordenadas.
