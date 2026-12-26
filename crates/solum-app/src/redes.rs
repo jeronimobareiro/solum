@@ -7,8 +7,8 @@ use anahi_proyecto::Proyecto;
 use anahi_proyecto::redes::{escribir, nombre_de_clase};
 use anahi_redes::{Accesorio, Clase, Criterios, Material, Medida, Red, Tramo};
 
-use crate::controles::{avisos, dato, etiqueta};
-use crate::estilo::{Tema, letra, media, num, semi};
+use crate::controles::{Resumen, avisos, dato, etiqueta, plegable};
+use crate::estilo::{Tema, corto, letra, media, num, semi};
 use crate::lotes::parrafo;
 use crate::ventana::{campo, numero};
 
@@ -168,43 +168,63 @@ pub fn editar(
     avisos(ui, t, rechazo);
     match panel.elegido {
         Elegido::Tubo(i) if i < r.tubos.len() => {
-            titulo(ui, &format!("Tubo {}", nombre_de_tubo(&r, i)));
-            avisos(ui, t, faltas(p, k, i).iter().map(|f| mayuscula(f)));
-            cambio |= tubo(ui, t, &mut r, i, &revision.tramos[i]);
-            ui.horizontal(|ui| {
-                if (ui.button("Proponer cotas"))
-                    .on_hover_text("Solo las de este tubo: la menor excavación que cumple los límites")
-                    .clicked()
-                {
-                    match p.con_terminado(|z| r.proponer(&[i], z)) {
-                        Ok(()) => cambio = true,
-                        Err(e) => pedido = Some(Pedido::Rechazo(e)),
-                    }
-                }
-                if !presion
-                    && (ui.button("Invertir"))
-                        .on_hover_text("Que el agua corra para el otro lado")
+            let titulo = format!("Tubo {}", nombre_de_tubo(&r, i));
+            let faltas = faltas(p, k, i);
+            let u = &r.tubos[i];
+            let resumen = Resumen {
+                texto: format!("{}, {} %", u.medida.nombre(), num(r.pendiente(i) * 100.0, 2)),
+                mal: !faltas.is_empty(),
+            };
+            plegable(ui, t, "Tubo", &titulo, resumen, true, |ui| {
+                avisos(ui, t, faltas.iter().map(|f| mayuscula(f)));
+                cambio |= tubo(ui, t, &mut r, i);
+                ui.horizontal(|ui| {
+                    if (ui.button("Proponer cotas"))
+                        .on_hover_text("Solo las de este tubo: la menor excavación que cumple los límites")
                         .clicked()
-                {
-                    r.invertir(i);
-                    cambio = true;
-                }
+                    {
+                        match p.con_terminado(|z| r.proponer(&[i], z)) {
+                            Ok(()) => cambio = true,
+                            Err(e) => pedido = Some(Pedido::Rechazo(e)),
+                        }
+                    }
+                    if !presion
+                        && (ui.button("Invertir"))
+                            .on_hover_text("Que el agua corra para el otro lado")
+                            .clicked()
+                    {
+                        r.invertir(i);
+                        cambio = true;
+                    }
+                });
             });
+            let q = &revision.tramos[i];
+            let resumen = match (&q.flujo, presion) {
+                (Some(f), _) => format!("{} % lleno, {} m/s", num(f.llenado * 100.0, 0), num(f.velocidad, 2)),
+                (None, true) => format!("Zanja de {} m³", num(q.zanja, 1)),
+                (None, false) => "Falta el caudal".to_owned(),
+            };
+            plegable(ui, t, "Cómo trabaja", "Cómo trabaja", resumen, true, |ui| {
+                como_trabaja(ui, t, q, presion);
+            });
+            ui.add_space(6.0);
             if ui.button("Borrar (Supr)").clicked() {
                 r.borrar_tubo(i);
                 panel.elegido = Elegido::Nada;
                 cambio = true;
             }
+            ui.add_space(8.0);
         }
         Elegido::Camara(c) if c < r.camaras.len() => {
-            titulo(
-                ui,
-                &format!("{} {}", if presion { "Nudo" } else { "Cámara" }, r.camaras[c].nombre),
-            );
-            cambio |= camara(ui, t, p, &mut r, c, revision.profundidades[c]);
-            if presion {
-                cambio |= nudo(ui, t, &mut r, c);
-            }
+            let titulo = format!("{} {}", if presion { "Nudo" } else { "Cámara" }, r.camaras[c].nombre);
+            let resumen = (r.fondo(c)).map_or_else(|| "Sin tubos".to_owned(), |z| format!("Fondo {}", num(z, 2)));
+            plegable(ui, t, "Cámara", &titulo, resumen, true, |ui| {
+                cambio |= camara(ui, t, p, &mut r, c, revision.profundidades[c]);
+                if presion {
+                    cambio |= nudo(ui, t, &mut r, c);
+                }
+            });
+            ui.add_space(6.0);
             if (ui.button("Borrar (Supr)"))
                 .on_hover_text("Si es de paso, los dos tubos quedan en uno")
                 .clicked()
@@ -213,32 +233,37 @@ pub fn editar(
                 panel.elegido = Elegido::Nada;
                 cambio = true;
             }
+            ui.add_space(8.0);
         }
         _ => {}
     }
 
-    if panel.elegido == Elegido::Nada {
+    // Lo elegido se pudo borrar recién: las revisiones son las de antes.
+    let suma = |f: fn(&Tramo) -> f64| revision.tramos.iter().map(f).sum::<f64>();
+    let malos: Vec<usize> = (0..p.redes[k].tubos.len()).filter(|i| con_problema(p, k, *i)).collect();
+    let resumen = Resumen {
+        texto: match malos.len() {
+            0 => format!("{} tubos, {} m", p.redes[k].tubos.len(), num(suma(|t| t.largo), 2)),
+            1 => "1 tubo para corregir".to_owned(),
+            n => format!("{n} tubos para corregir"),
+        },
+        mal: !malos.is_empty(),
+    };
+    let sola = panel.elegido == Elegido::Nada;
+    plegable(ui, t, "Toda la red", "Toda la red", resumen, sola, |ui| {
         cambio |= general(ui, t, &mut r);
-        let suma = |f: fn(&Tramo) -> f64| revision.tramos.iter().map(f).sum::<f64>();
         dato(ui, t, "Largo", &format!("{} m", num(suma(|t| t.largo), 2)));
         dato(ui, t, "Zanja", &format!("{} m³", num(suma(|t| t.zanja), 1)));
         dato(
             ui,
             t,
             if presion { "Nudos" } else { "Cámaras" },
-            &num(r.camaras.len() as f64, 0),
+            &num(p.redes[k].camaras.len() as f64, 0),
         );
-        if presion {
-            ui.collapsing("Accesorios", |ui| {
-                for (nombre, n) in p.resumen_de_red(k).accesorios {
-                    parrafo(ui, format!("{n} × {nombre}"), t.texto_2);
-                }
-            });
-        }
-        let malos: Vec<usize> = (0..p.redes[k].tubos.len()).filter(|i| con_problema(p, k, *i)).collect();
-        grupo(ui, t, "Para corregir");
         if malos.is_empty() {
             parrafo(ui, "Todos los tubos cumplen los límites.", t.texto_2);
+        } else {
+            grupo(ui, t, "Para corregir");
         }
         for i in malos.iter().take(8) {
             let v = faltas(p, k, *i);
@@ -252,40 +277,70 @@ pub fn editar(
         if malos.len() > 8 {
             parrafo(ui, format!("Y {} tubos más, en la tabla.", malos.len() - 8), t.corte);
         }
-    } else if ui.button("Ver toda la red").clicked() {
-        pedido = Some(Pedido::Elegir(Elegido::Nada));
-    }
-
-    grupo(ui, t, "Seguir la red");
-    elegir_medida(ui, t, "tubo nuevo", r.clase, panel.medida(r.clase));
-    if ui.button("Trazar más tubos").clicked() {
-        pedido = Some(Pedido::Trazar(None));
-    }
-    if (ui.button("Proponer todas las cotas"))
-        .on_hover_text("Cambia las cotas de todos los tubos por las de menor excavación que cumplen los límites")
-        .clicked()
-    {
-        match p.proponer_cotas(&mut r) {
-            Ok(()) => cambio = true,
-            Err(e) => pedido = Some(Pedido::Rechazo(e)),
-        }
-    }
-    parrafo(
-        ui,
-        if presion {
-            "En la planta, arrastrá un nudo para moverlo. Clic derecho lo saca."
-        } else {
-            "En la planta, arrastrá una cámara para moverla. Clic derecho la saca."
-        },
-        t.texto_3,
-    );
-    ui.collapsing("Límites", |ui| cambio |= limites(ui, t, r.clase, &mut r.criterios));
-
-    ui.collapsing("Otra red", |ui| {
-        if let Some(q) = nuevas(ui, t, panel) {
-            pedido = Some(q);
+        if (ui.button("Proponer todas las cotas"))
+            .on_hover_text("Cambia las cotas de todos los tubos por las de menor excavación que cumplen los límites")
+            .clicked()
+        {
+            match p.proponer_cotas(&mut r) {
+                Ok(()) => cambio = true,
+                Err(e) => pedido = Some(Pedido::Rechazo(e)),
+            }
         }
     });
+
+    if presion {
+        let accesorios = p.resumen_de_red(k).accesorios;
+        let n: usize = accesorios.iter().map(|(_, n)| *n).sum();
+        plegable(ui, t, "Accesorios", "Accesorios", format!("{n} piezas"), false, |ui| {
+            for (nombre, n) in accesorios {
+                parrafo(ui, format!("{n} × {nombre}"), t.texto_2);
+            }
+        });
+    }
+
+    let resumen = panel.medida(r.clase).nombre();
+    plegable(ui, t, "Seguir la red", "Seguir la red", resumen, true, |ui| {
+        elegir_medida(ui, t, "tubo nuevo", r.clase, panel.medida(r.clase));
+        if ui.button("Trazar más tubos").clicked() {
+            pedido = Some(Pedido::Trazar(None));
+        }
+        parrafo(
+            ui,
+            if presion {
+                "En la planta, arrastrá un nudo para moverlo. Clic derecho lo saca."
+            } else {
+                "En la planta, arrastrá una cámara para moverla. Clic derecho la saca."
+            },
+            t.texto_3,
+        );
+    });
+    let c = &r.criterios;
+    let resumen = if presion {
+        format!("Tapada de {} a {} m", corto(c.tapada_minima), corto(c.tapada_maxima))
+    } else {
+        format!(
+            "Pendiente mínima {} %, tapada mínima {} m",
+            corto(c.pendiente_minima * 100.0),
+            corto(c.tapada_minima)
+        )
+    };
+    plegable(ui, t, "Límites", "Límites", resumen, false, |ui| {
+        cambio |= limites(ui, t, r.clase, &mut r.criterios);
+    });
+    plegable(
+        ui,
+        t,
+        "Otra red",
+        "Otra red",
+        "Trazarla o traerla de un LandXML",
+        false,
+        |ui| {
+            if let Some(q) = nuevas(ui, t, panel) {
+                pedido = Some(q);
+            }
+        },
+    );
+    ui.add_space(8.0);
     let mut v = Vec::clone(&p.redes);
     if ui.button("Borrar esta red").clicked() {
         v.remove(k);
@@ -296,10 +351,6 @@ pub fn editar(
         return Some(Pedido::Poner(v, panel.elegido));
     }
     pedido
-}
-
-fn titulo(ui: &mut Ui, s: &str) {
-    ui.label(RichText::new(s).font(semi(13.0)));
 }
 
 pub fn mayuscula(s: &str) -> String {
@@ -337,7 +388,34 @@ fn general(ui: &mut Ui, t: &Tema, r: &mut Red) -> bool {
     cambio
 }
 
-fn tubo(ui: &mut Ui, t: &Tema, r: &mut Red, i: usize, q: &Tramo) -> bool {
+/// Baja la llegada del tubo hasta esa pendiente; la salida queda.
+pub fn poner_pendiente(r: &mut Red, i: usize, por_ciento: f64) {
+    let largo = r.largo(i);
+    let u = &mut r.tubos[i];
+    u.cotas[1] = ((u.cotas[0] - por_ciento / 100.0 * largo) * 1000.0).round() / 1000.0;
+}
+
+/// Lo que resulta de las cotas y del caudal del tubo.
+fn como_trabaja(ui: &mut Ui, t: &Tema, q: &Tramo, presion: bool) {
+    if let Some([a, b]) = q.tapadas {
+        dato(ui, t, "Tapada", &format!("{} a {} m", num(a, 2), num(b, 2)));
+    }
+    dato(ui, t, "Zanja", &format!("{} m³", num(q.zanja, 1)));
+    if presion {
+        return;
+    }
+    dato(ui, t, "Caudal", &format!("{} l/s", num(q.caudal, 2)));
+    if let Some(f) = q.flujo {
+        dato(ui, t, "Llenado", &format!("{} %", num(f.llenado * 100.0, 0)));
+        dato(ui, t, "Velocidad", &format!("{} m/s", num(f.velocidad, 2)));
+        dato(ui, t, "Capacidad", &format!("{} l/s", num(f.capacidad, 1)));
+    } else if q.caudal <= 0.0 {
+        let nota = "Para ver llenado y velocidad, cargá en las cámaras el caudal que entra.";
+        parrafo(ui, nota, t.texto_3);
+    }
+}
+
+fn tubo(ui: &mut Ui, t: &Tema, r: &mut Red, i: usize) -> bool {
     let mut cambio = false;
     let largo = r.largo(i);
     let [desde, hasta] = [r.tubos[i].desde, r.tubos[i].hasta].map(|c| r.camaras[c].nombre.clone());
@@ -353,10 +431,6 @@ fn tubo(ui: &mut Ui, t: &Tema, r: &mut Red, i: usize, q: &Tramo) -> bool {
         for (n, z) in [(&desde, u.cotas[0]), (&hasta, u.cotas[1])] {
             dato(ui, t, &format!("Fondo en {n}"), &format!("{} m", num(z, 2)));
         }
-        if let Some([a, b]) = q.tapadas {
-            dato(ui, t, "Tapada", &format!("{} a {} m", num(a, 2), num(b, 2)));
-        }
-        dato(ui, t, "Zanja", &format!("{} m³", num(q.zanja, 1)));
         parrafo(
             ui,
             "La altura se cambia en cada nudo: ahí se juntan los tubos por su eje.",
@@ -375,24 +449,12 @@ fn tubo(ui: &mut Ui, t: &Tema, r: &mut Red, i: usize, q: &Tramo) -> bool {
         0.01,
     );
     if campo(ui, t, "Pendiente", &mut pendiente, " %", f64::MIN..=f64::MAX, 0.05) {
-        u.cotas[1] = ((u.cotas[0] - pendiente / 100.0 * largo) * 1000.0).round() / 1000.0;
+        poner_pendiente(r, i, pendiente);
         cambio = true;
     }
+    let u = &mut r.tubos[i];
     cambio |= campo(ui, t, &format!("Llega a {hasta}"), &mut u.cotas[1], " m", cota, 0.01);
     parrafo(ui, "Son las cotas del fondo del tubo, por adentro.", t.texto_3);
-    if let Some([a, b]) = q.tapadas {
-        dato(ui, t, "Tapada", &format!("{} a {} m", num(a, 2), num(b, 2)));
-    }
-    dato(ui, t, "Zanja", &format!("{} m³", num(q.zanja, 1)));
-    dato(ui, t, "Caudal", &format!("{} l/s", num(q.caudal, 2)));
-    if let Some(f) = q.flujo {
-        dato(ui, t, "Llenado", &format!("{} %", num(f.llenado * 100.0, 0)));
-        dato(ui, t, "Velocidad", &format!("{} m/s", num(f.velocidad, 2)));
-        dato(ui, t, "Capacidad", &format!("{} l/s", num(f.capacidad, 1)));
-    } else if q.caudal <= 0.0 {
-        let nota = "Para ver llenado y velocidad, cargá en las cámaras el caudal que entra.";
-        parrafo(ui, nota, t.texto_3);
-    }
     cambio
 }
 

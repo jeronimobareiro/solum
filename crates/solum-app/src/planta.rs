@@ -42,7 +42,7 @@ pub struct Agarre {
 }
 
 impl Camara {
-    fn a_pantalla(&self, r: Rect, p: [f64; 2]) -> Pos2 {
+    pub fn a_pantalla(&self, r: Rect, p: [f64; 2]) -> Pos2 {
         let dx = (p[0] - self.centro[0]) * self.escala;
         let dy = (p[1] - self.centro[1]) * self.escala;
         pos2(r.center().x + dx as f32, r.center().y - dy as f32)

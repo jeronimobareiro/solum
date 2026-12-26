@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Controles propios, todos con los colores del tema.
 
+use eframe::egui::text::{LayoutJob, TextWrapping};
 use eframe::egui::{
-    Align2, Color32, CornerRadius, Rect, Response, Sense, Stroke, StrokeKind, Ui, WidgetInfo, accesskit::Role, pos2,
-    vec2,
+    Align2, Color32, Context, CornerRadius, Id, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, UiBuilder,
+    WidgetInfo, accesskit::Role, pos2, vec2,
 };
 
-use crate::estilo::{Tema, letra, media};
+use crate::estilo::{Tema, letra, media, semi};
 use crate::iconos;
 
 /// Botón de solo ícono; el nombre va en la ayuda emergente y en el nombre accesible.
@@ -193,16 +194,114 @@ pub fn dato(ui: &mut Ui, t: &Tema, nombre: &str, valor: &str) {
 /// a los campos de abajo y el que se está escribiendo perdería lo que falta.
 pub fn avisos<S: Into<String>>(ui: &mut Ui, t: &Tema, v: impl IntoIterator<Item = S>) {
     ui.vertical(|ui| {
-        ui.set_max_width(250.0);
+        ui.set_max_width(ancho_de_texto(ui));
         for a in v {
             ui.label(eframe::egui::RichText::new(a).color(t.corte));
         }
     });
 }
 
-/// Nombre de un campo en su columna de ancho fijo.
+/// Ancho para un texto de varios renglones. Una fila ancha estira el panel, y sin tope el texto se cortaría en el borde.
+pub fn ancho_de_texto(ui: &Ui) -> f32 {
+    ui.available_width().min(ui.clip_rect().width() - 34.0).max(160.0)
+}
+
+/// Lo que queda para el campo a la derecha de su nombre.
+pub const CAMPO: f32 = 150.0;
+
+/// Nombre de un campo. Se estira con el panel para que los campos queden contra el borde derecho.
 pub fn etiqueta(ui: &mut Ui, t: &Tema, nombre: &str) {
-    let (r, _) = ui.allocate_exact_size(vec2(96.0, ui.spacing().interact_size.y), Sense::hover());
+    let libre = ui.available_width().min(ui.clip_rect().width() - 34.0);
+    let ancho = (libre - CAMPO - ui.spacing().item_spacing.x).clamp(96.0, 260.0);
+    let (r, _) = ui.allocate_exact_size(vec2(ancho, ui.spacing().interact_size.y), Sense::hover());
     ui.painter()
         .text(r.left_center(), Align2::LEFT_CENTER, nombre, letra(13.0), t.texto_2);
+}
+
+/// Lo que se lee de un grupo sin abrirlo.
+pub struct Resumen {
+    pub texto: String,
+    /// Hay algo para corregir adentro.
+    pub mal: bool,
+}
+
+impl<S: Into<String>> From<S> for Resumen {
+    fn from(s: S) -> Self {
+        Self {
+            texto: s.into(),
+            mal: false,
+        }
+    }
+}
+
+fn estado(clave: &str) -> Id {
+    Id::unique(("grupo de propiedades", clave))
+}
+
+/// El último grupo que se abrió con el ratón, una sola vez: el dibujo de abajo lo acompaña.
+pub fn recien_abierto(ctx: &Context) -> Option<&'static str> {
+    ctx.data_mut(|d| d.remove_temp(Id::unique("grupo recién abierto")))
+}
+
+/// Abre un grupo desde otro lado.
+pub fn abrir(ctx: &Context, clave: &str) {
+    ctx.data_mut(|d| d.insert_temp(estado(clave), true));
+}
+
+/// Grupo de campos que se pliega, con su resumen a la vista. Recuerda si estaba abierto aunque se elija otra cosa.
+pub fn plegable(
+    ui: &mut Ui,
+    t: &Tema,
+    clave: &'static str,
+    titulo: &str,
+    resumen: impl Into<Resumen>,
+    de_entrada: bool,
+    contenido: impl FnOnce(&mut Ui),
+) {
+    let resumen = resumen.into();
+    let mut abierto = ui.data(|d| d.get_temp(estado(clave))).unwrap_or(de_entrada);
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
+    let todo = Rect::from_x_y_ranges(ui.clip_rect().x_range(), r.y_range());
+    let g = ui.painter().clone();
+    if resp.hovered() {
+        g.rect_filled(todo, 0.0, t.hover);
+    }
+    g.hline(todo.x_range(), r.top(), Stroke::new(1.0, t.borde));
+    let c = pos2(r.left() + 3.0, r.center().y);
+    let flecha = if abierto {
+        [vec2(-4.0, -2.0), vec2(0.0, 2.0), vec2(4.0, -2.0)]
+    } else {
+        [vec2(-2.0, -4.0), vec2(2.0, 0.0), vec2(-2.0, 4.0)]
+    };
+    g.add(Shape::line(flecha.map(|d| c + d).to_vec(), Stroke::new(1.4, t.texto_3)));
+    let color = if resumen.mal { t.corte } else { t.texto_3 };
+    for (texto, letra, color, y) in [
+        (titulo, semi(13.0), t.texto, -8.0),
+        (resumen.texto.as_str(), letra(11.0), color, 9.0),
+    ] {
+        let mut l = LayoutJob::simple_singleline(texto.to_owned(), letra, color);
+        l.wrap = TextWrapping::truncate_at_width((todo.right() - r.left() - 32.0).max(60.0));
+        let gal = g.layout_job(l);
+        g.galley(pos2(r.left() + 16.0, r.center().y + y - gal.size().y / 2.0), gal, color);
+    }
+    resp.widget_info(|| WidgetInfo::selected(Role::Button, true, abierto, titulo));
+    if resp.clicked() {
+        abierto = !abierto;
+        ui.data_mut(|d| {
+            d.insert_temp(estado(clave), abierto);
+            if abierto {
+                d.insert_temp(Id::unique("grupo recién abierto"), clave);
+            }
+        });
+    }
+    if abierto {
+        // Con identidad propia: si otro grupo de arriba se abre o se pliega, el campo que se está escribiendo sigue.
+        ui.scope_builder(UiBuilder::new().scope_id(estado(clave).with("adentro")), |ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            contenido(ui);
+        });
+        ui.add_space(10.0);
+    }
+    ui.spacing_mut().item_spacing.y = 4.0;
 }

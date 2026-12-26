@@ -23,9 +23,11 @@ use crate::calculos::Calculos;
 use crate::camino;
 use crate::codigos::{Biblioteca, Propuesta};
 use crate::controles::{
-    avisos, dato, etapa, etiqueta, fila, grupo, grupo_sobre, icono, pestana, separador, titulo_grupo,
+    CAMPO, Resumen, abrir, avisos, dato, etapa, etiqueta, fila, grupo, grupo_sobre, icono, pestana, plegable,
+    recien_abierto, separador, titulo_grupo,
 };
-use crate::estilo::{self, Tema, con_signo, corto, media, num, semi};
+use crate::estilo::{self, Tema, con_signo, corto, letra, media, num, semi};
+use crate::explanacion;
 use crate::iconos;
 use crate::importar::{self, Importar, Salida};
 use crate::lotes;
@@ -38,6 +40,7 @@ use crate::retoques::Retoques;
 use crate::seccion;
 use crate::secciones;
 use crate::tematico::{self, Color};
+use crate::tipo;
 use crate::trazo::{Que, Trazo};
 use crate::vista3d::{self, Malla, Orbita};
 use anahi_geom::{Banqueta, Caida, Franja, Plataforma};
@@ -60,26 +63,43 @@ const REDES: usize = 4;
 const VOLUMENES: usize = 5;
 const TRAER_EJES: &str =
     "Los ejes y las rasantes que exporta otro programa. Tienen que estar en el mismo sistema de coordenadas.";
-/// Las tres de los caminos, solo con un eje; las que siguen, solo con lotes y con redes.
-const TABLAS: [&str; 9] = [
+/// La de la plataforma, solo si hay alguna; las cuatro de los caminos, con un eje; las que siguen, con lotes y con redes.
+const TABLAS: [&str; 11] = [
     "Puntos",
     "Sección A–A′",
     "Volúmenes",
+    "Plataforma",
     "Perfil",
+    "Sección tipo",
     "Secciones",
     "Masas",
     "Lotes",
     "Tubos",
     "Perfil de la red",
 ];
-const PERFIL: usize = 3;
-const SECCIONES: usize = 4;
-const MASAS: usize = 5;
-const LOTES: usize = 6;
-const TUBOS: usize = 7;
-const PERFIL_RED: usize = 8;
+const PLATAFORMA: usize = 3;
+const PERFIL: usize = 4;
+const TIPO: usize = 5;
+const SECCIONES: usize = 6;
+const MASAS: usize = 7;
+const LOTES: usize = 8;
+const TUBOS: usize = 9;
+const PERFIL_RED: usize = 10;
 /// Tabla con que abre cada etapa.
-const DE_ENTRADA: [usize; 7] = [0, 1, PERFIL, LOTES, PERFIL_RED, 2, 2];
+const DE_ENTRADA: [usize; 7] = [0, PLATAFORMA, PERFIL, LOTES, PERFIL_RED, 2, 2];
+
+/// El dibujo que acompaña a un grupo de Propiedades: al abrirlo, se ve lo que se está por cambiar.
+fn dibujo_de(grupo: &str) -> Option<usize> {
+    Some(match grupo {
+        "Cota y caída" | "Medidas y lugar" | "Taludes" | "Alrededor" => PLATAFORMA,
+        "Curvas en planta" | "Rasante" | "Controles de diseño" => PERFIL,
+        "Sección tipo" | "Taludes y muros" | "Peralte" | "Sobreancho" => TIPO,
+        "Secciones y bordes" => SECCIONES,
+        "Linderos" | "Lotear" => LOTES,
+        "Tubo" | "Cámara" | "Límites" => PERFIL_RED,
+        _ => return None,
+    })
+}
 
 /// Lo elegido en el árbol o en la planta; decide qué muestra Propiedades.
 #[derive(Clone, Copy, PartialEq)]
@@ -169,6 +189,8 @@ pub struct Ventana {
     seccion_de_eje: Option<usize>,
     vista_perfil: perfil::Vista,
     marca_eje: Option<f64>,
+    /// Vértice del eje que muestra su curva en la planta.
+    curva: Option<usize>,
     camara: Camara,
     orbita: Orbita,
     ver: Mostrar,
@@ -222,6 +244,7 @@ impl Ventana {
             seccion_de_eje: None,
             vista_perfil: None,
             marca_eje: None,
+            curva: None,
             en_3d: o.en_3d,
             trazando: false,
             trazo: None,
@@ -1022,19 +1045,16 @@ impl eframe::App for Ventana {
             .default_size(290.0)
             .size_range(250.0..=440.0)
             .frame(marco(t, Margin::ZERO))
-            .show(ui, |ui| {
-                Panel::bottom("propiedades")
-                    .default_size(370.0)
-                    .min_size(160.0)
-                    .resizable(true)
-                    .frame(marco(t, Margin::ZERO))
-                    .show(ui, |ui| self.propiedades(ui));
-                CentralPanel::default()
-                    .frame(marco(t, Margin::ZERO))
-                    .show(ui, |ui| self.arbol(ui));
-            });
+            .show(ui, |ui| self.arbol(ui));
+        // Antes que lo de abajo, para que tome todo el alto de la ventana.
+        Panel::right("propiedades")
+            .default_size(380.0)
+            .size_range(330.0..=560.0)
+            .resizable(true)
+            .frame(marco(t, Margin::ZERO))
+            .show(ui, |ui| self.propiedades(ui));
         // El perfil pide más alto que una tabla, y cada uno recuerda el suyo.
-        let (nombre, alto) = if (PERFIL..LOTES).contains(&self.tabla) || self.tabla == PERFIL_RED {
+        let (nombre, alto) = if (PLATAFORMA..=LOTES).contains(&self.tabla) || self.tabla == PERFIL_RED {
             ("perfil", 330.0)
         } else {
             ("tablas", 210.0)
@@ -1781,6 +1801,9 @@ impl Ventana {
                     }
                 });
         });
+        if let Some(i) = recien_abierto(ui.ctx()).and_then(dibujo_de) {
+            self.tabla = i;
+        }
         if calcular {
             self.en_3d = false;
             self.eleccion = Eleccion::Calculos;
@@ -1889,16 +1912,22 @@ impl Ventana {
                 bottom: 0,
             })
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
+                // Si no entran en un renglón siguen abajo: estirar el panel cortaría el dibujo.
+                let r = ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 20.0;
                     let con_eje = self.etapa == CAMINOS || !self.p.ejes.is_empty();
                     let con_lotes = !self.p.lotes.vacio();
                     let con_redes = self.etapa == REDES || !self.p.redes.is_empty();
+                    let con_plataforma = !self.p.plataformas.is_empty();
                     if (self.tabla == LOTES && !con_lotes) || (self.tabla > LOTES && !con_redes) {
                         self.tabla = 0;
                     }
+                    if self.tabla == PLATAFORMA && !con_plataforma {
+                        self.tabla = 1;
+                    }
                     for (i, n) in TABLAS.iter().enumerate() {
                         let va = match i {
+                            PLATAFORMA => con_plataforma,
                             LOTES => con_lotes,
                             TUBOS.. => con_redes,
                             PERFIL.. => con_eje,
@@ -1906,42 +1935,57 @@ impl Ventana {
                         };
                         if va && pestana(ui, t, n, self.tabla == i).clicked() {
                             self.tabla = i;
+                            // Su grupo se abre también, así los dos muestran lo mismo.
+                            match i {
+                                PERFIL => abrir(ui.ctx(), "Rasante"),
+                                TIPO => abrir(ui.ctx(), "Sección tipo"),
+                                _ => {}
+                            }
                         }
                     }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let n = match self.tabla {
-                            0 => {
-                                let n = |v: usize| num(v as f64, 0);
-                                let total = self.p.puntos.len();
-                                match &self.filtrados {
-                                    Some(f) => format!("{} de {} puntos", n(f.len()), n(total)),
-                                    None => format!("{} puntos", n(total)),
-                                }
+                    let n = match self.tabla {
+                        0 => {
+                            let n = |v: usize| num(v as f64, 0);
+                            let total = self.p.puntos.len();
+                            match &self.filtrados {
+                                Some(f) => format!("{} de {} puntos", n(f.len()), n(total)),
+                                None => format!("{} puntos", n(total)),
                             }
-                            1 => self.resumen_seccion(),
-                            PERFIL | SECCIONES | MASAS => {
-                                self.p.ejes.get(self.eje).map_or_else(String::new, |e| e.nombre.clone())
-                            }
-                            LOTES => format!("{} m² en total", num(self.p.lotes.red.total(), 2)),
-                            TUBOS | PERFIL_RED => {
-                                (self.p.redes.get(self.red())).map_or_else(String::new, |r| r.nombre.clone())
-                            }
-                            _ if self.p.plataformas.is_empty() => String::new(),
-                            _ => "Volumen exacto entre superficies".to_owned(),
-                        };
-                        ui.label(RichText::new(n).color(t.texto_2));
-                    });
+                        }
+                        1 => self.resumen_seccion(),
+                        PLATAFORMA => (self.p.plataformas.get(self.plataforma()))
+                            .map_or_else(String::new, |o| format!("{}, por el medio y a lo largo", o.nombre)),
+                        PERFIL..LOTES => self.p.ejes.get(self.eje).map_or_else(String::new, |e| e.nombre.clone()),
+                        LOTES => format!("{} m² en total", num(self.p.lotes.red.total(), 2)),
+                        TUBOS | PERFIL_RED => {
+                            (self.p.redes.get(self.red())).map_or_else(String::new, |r| r.nombre.clone())
+                        }
+                        _ if self.p.plataformas.is_empty() => String::new(),
+                        _ => "Volumen exacto entre superficies".to_owned(),
+                    };
+                    (n, ui.cursor().left())
                 });
+                let (n, fin) = r.inner;
+                let gal = ui.painter().layout_no_wrap(n, letra(13.0), t.texto_2);
+                let lugar = pos2(
+                    ui.max_rect().right() - gal.size().x,
+                    r.response.rect.top() + 15.0 - gal.size().y / 2.0,
+                );
+                if r.response.rect.height() < 40.0 && lugar.x > fin {
+                    ui.painter().galley(lugar, gal, t.texto_2);
+                }
             });
         let y = ui.cursor().top() - 3.0;
         ui.painter()
             .hline(ui.max_rect().x_range(), y, Stroke::new(1.0, t.borde));
         (self.marca, self.marca_eje) = (None, None);
         match self.tabla {
+            PLATAFORMA => self.corte_de_plataforma(ui),
             PERFIL => self.perfil_de_eje(ui),
+            TIPO => self.seccion_tipo(ui),
             SECCIONES => self.secciones_de_eje(ui),
             MASAS => self.masas_de_eje(ui),
-            LOTES => self.tabla_lotes(ui),
+            LOTES => self.lotes(ui),
             TUBOS => self.tabla_tubos(ui),
             PERFIL_RED => self.perfil_de_red(ui),
             0 => self.tabla_puntos(ui),
@@ -1960,7 +2004,8 @@ impl Ventana {
                     nombres: ["A", "A′"],
                     desde: 0.0,
                 };
-                self.marca = seccion::mostrar(ui, t, &m, largo, diseno, nombres, &puntas, (&self.p, &tubos));
+                let d = seccion::mostrar(ui, t, &m, largo, diseno, nombres, &puntas, (&self.p, &tubos));
+                self.marca = d.and_then(|d| d.marca);
             }
             _ => self.tabla_volumenes(ui),
         }
@@ -2117,6 +2162,68 @@ impl Ventana {
         }
     }
 
+    /// El dibujo del lote a la izquierda y la tabla de todos a la derecha.
+    fn lotes(&mut self, ui: &mut Ui) {
+        let t = self.t();
+        let (dibujo, lista) = ui.available_rect_before_wrap().split_left_right_at_fraction(0.5);
+        let k = match self.eleccion {
+            Eleccion::Lote(k) if k < self.p.lotes.nombres.len() => k,
+            _ => 0,
+        };
+        let antes = self.lotes.lado;
+        let pedido = ui
+            .scope_builder(egui::UiBuilder::new().max_rect(dibujo), |ui| {
+                lotes::plano(ui, t, &self.p, k, &mut self.lotes)
+            })
+            .inner;
+        if self.lotes.lado != antes {
+            (self.eleccion, self.rechazo) = (Eleccion::Lote(k), None);
+        }
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(lista)
+                .layout(Layout::top_down(Align::Min)),
+            |ui| self.tabla_lotes(ui),
+        );
+        if let Some(lotes::Pedido::Poner(l, k)) = pedido {
+            self.cambiar_lotes(l, k);
+        }
+    }
+
+    /// La plataforma del corte: la elegida, o la primera.
+    fn plataforma(&self) -> usize {
+        match self.eleccion {
+            Eleccion::Plataforma(k) => k,
+            _ => 0,
+        }
+    }
+
+    fn corte_de_plataforma(&mut self, ui: &mut Ui) {
+        let k = self.plataforma();
+        if let Some(v) = explanacion::mostrar(ui, self.t(), &self.p, k) {
+            self.cambiar_plataformas(v);
+            self.eleccion = Eleccion::Plataforma(k);
+        }
+    }
+
+    fn seccion_tipo(&mut self, ui: &mut Ui) {
+        let (t, k) = (self.t(), self.eje);
+        let Some(s) = self.p.ejes.get(k).and_then(|e| e.tipo.as_ref()) else {
+            ui.add_space(10.0);
+            let texto = "   Agregá la sección tipo en Propiedades para verla acá con sus medidas.";
+            ui.label(RichText::new(texto).color(t.texto_2));
+            // Sin esto el panel se achica hasta el texto.
+            ui.allocate_space(ui.available_size());
+            return;
+        };
+        if let Some(s) = tipo::mostrar(ui, t, s) {
+            let mut v = self.p.ejes.clone();
+            v[k].tipo = Some(s);
+            self.cambiar_ejes(v);
+            self.eleccion = Eleccion::Eje(k);
+        }
+    }
+
     fn tabla_lotes(&mut self, ui: &mut Ui) {
         let t = self.t();
         let l = &self.p.lotes;
@@ -2228,8 +2335,15 @@ impl Ventana {
             self.perfil_de_red = Some((clave, perfil));
         }
         let Some((_, perfil)) = &self.perfil_de_red else { return };
-        if let Some(e) = perfil_red::mostrar(ui, t, &self.p, k, perfil, self.redes.elegido) {
-            self.elegir_red(k, e);
+        match perfil_red::mostrar(ui, t, &self.p, k, perfil, self.redes.elegido) {
+            Some(perfil_red::Evento::Elegir(e)) => self.elegir_red(k, e),
+            Some(perfil_red::Evento::Cambiar(r)) => {
+                let mut v = Vec::clone(&self.p.redes);
+                v[k] = *r;
+                self.eleccion = Eleccion::Red(k);
+                self.cambiar_redes(v, self.redes.elegido);
+            }
+            None => {}
         }
     }
 
@@ -2360,6 +2474,7 @@ impl Ventana {
                 self.editar_esquinas(k, &ev);
             } else if let Eleccion::Eje(k) = self.eleccion {
                 self.editar_eje(k, &ev);
+                self.curva_en_la_planta(ui, k, r, ev.clic.is_some());
             } else if let Eleccion::Lote(k) = self.eleccion {
                 self.editar_lote(k, &ev);
             } else if let Eleccion::Red(k) = self.eleccion {
@@ -2419,6 +2534,33 @@ impl Ventana {
                 }
             });
         });
+    }
+
+    /// Tocar un vértice del eje muestra su curva al lado; tocar otra cosa la saca.
+    fn curva_en_la_planta(&mut self, ui: &mut Ui, k: usize, r: Rect, clic: bool) {
+        let (Some(e), None) = (self.p.ejes.get(k), &self.trazo) else {
+            self.curva = None;
+            return;
+        };
+        let lugar = |v: &slm::VerticeDeEje| {
+            let q = [v.este - self.p.origen[0], v.norte - self.p.origen[1]];
+            self.camara.a_pantalla(r, q)
+        };
+        // Los extremos no llevan curva.
+        let interiores = 1..e.vertices.len().saturating_sub(1);
+        if clic {
+            let raton = ui.input(|i| i.pointer.interact_pos());
+            let cerca = |i: &usize| raton.is_some_and(|m| lugar(&e.vertices[*i]).distance(m) < 10.0);
+            self.curva = interiores.clone().find(cerca);
+        }
+        self.curva = self.curva.filter(|i| interiores.contains(i));
+        let Some(i) = self.curva.filter(|_| self.camara.agarre.is_none()) else {
+            return;
+        };
+        let vertice = lugar(&e.vertices[i]);
+        if let Some(v) = camino::tarjeta(ui, self.t(), &self.p, k, i, vertice) {
+            self.cambiar_ejes(v);
+        }
     }
 
     /// Perfil del eje elegido, donde también se corrige la rasante.
@@ -2753,7 +2895,7 @@ pub fn campo(
     paso: f64,
 ) -> bool {
     ui.horizontal(|ui| {
-        ui.spacing_mut().interact_size = vec2(110.0, 26.0);
+        ui.spacing_mut().interact_size = vec2(CAMPO - 14.0, 26.0);
         etiqueta(ui, t, nombre);
         ui.add(
             numero(v, paso)
@@ -3067,118 +3209,153 @@ fn editar_plataforma(ui: &mut Ui, t: &Tema, p: &Proyecto, k: usize, rechazo: Opt
     let mut lista = p.plataformas.clone();
     let o = &mut lista[k];
     let mut pedido = None;
-    let grupo = |ui: &mut Ui, s: &str| {
-        ui.add_space(4.0);
-        ui.label(RichText::new(s).font(media(12.0)).color(t.texto_3));
-    };
     avisos(ui, t, rechazo);
-    let mut cambio = ui
-        .horizontal(|ui| {
-            etiqueta(ui, t, "Nombre");
-            ui.add(
-                egui::TextEdit::singleline(&mut o.nombre)
-                    .char_limit(40)
-                    .desired_width(110.0),
-            )
-            .changed()
-        })
-        .inner;
-    let f = &mut o.forma;
-    let cotas = p.cota_min - 50.0..=p.cota_max + 50.0;
-    let mut sueltas = f.por_vertice();
-    if !sueltas {
-        cambio |= campo(ui, t, "Cota", &mut f.cota, " m", cotas.clone(), 0.05);
-    }
-    let ayuda = "Para una rampa, un borde que sube o una superficie que no es un solo plano.";
-    if ui
-        .checkbox(&mut sueltas, "Una cota por vértice")
-        .on_hover_text(ayuda)
-        .changed()
-    {
-        if sueltas {
-            // Arranca como está: con la caída que tenga.
-            f.desniveles = f
-                .vertices
-                .iter()
-                .map(|v| ((f.cota_en(*v) - f.cota) * 1e3).round() / 1e3)
-                .collect();
-            f.caida = None;
-        } else {
-            let [a, b] = f.cotas_de_vertices();
-            f.cota = (f64::midpoint(a, b) * 1e3).round() / 1e3;
-            f.desniveles.clear();
+    let mut cambio = false;
+    let caida = match o.forma.caida {
+        _ if o.forma.por_vertice() => "Una cota por vértice".to_owned(),
+        Some(c) => format!("{}, cae {} %", num(o.forma.cota, 2), num(c.pendiente * 100.0, 2)),
+        None => format!("{}, horizontal", num(o.forma.cota, 2)),
+    };
+    plegable(ui, t, "Cota y caída", "Cota y caída", caida, true, |ui| {
+        cambio |= ui
+            .horizontal(|ui| {
+                etiqueta(ui, t, "Nombre");
+                ui.add(
+                    egui::TextEdit::singleline(&mut o.nombre)
+                        .char_limit(40)
+                        .desired_width(130.0),
+                )
+                .changed()
+            })
+            .inner;
+        let f = &mut o.forma;
+        let cotas = p.cota_min - 50.0..=p.cota_max + 50.0;
+        let mut sueltas = f.por_vertice();
+        if !sueltas {
+            cambio |= campo(ui, t, "Cota", &mut f.cota, " m", cotas.clone(), 0.05);
         }
-        cambio = true;
-    }
-    if sueltas {
-        for (i, d) in f.desniveles.iter_mut().enumerate() {
-            let mut z = f.cota + *d;
-            if campo(ui, t, &format!("Vértice {}", i + 1), &mut z, " m", cotas.clone(), 0.05) {
-                *d = z - f.cota;
-                cambio = true;
+        let ayuda = "Para una rampa, un borde que sube o una superficie que no es un solo plano.";
+        if ui
+            .checkbox(&mut sueltas, "Una cota por vértice")
+            .on_hover_text(ayuda)
+            .changed()
+        {
+            if sueltas {
+                // Arranca como está: con la caída que tenga.
+                f.desniveles = f
+                    .vertices
+                    .iter()
+                    .map(|v| ((f.cota_en(*v) - f.cota) * 1e3).round() / 1e3)
+                    .collect();
+                f.caida = None;
+            } else {
+                let [a, b] = f.cotas_de_vertices();
+                f.cota = (f64::midpoint(a, b) * 1e3).round() / 1e3;
+                f.desniveles.clear();
+            }
+            cambio = true;
+        }
+        if sueltas {
+            for (i, d) in f.desniveles.iter_mut().enumerate() {
+                let mut z = f.cota + *d;
+                if campo(ui, t, &format!("Vértice {}", i + 1), &mut z, " m", cotas.clone(), 0.05) {
+                    *d = z - f.cota;
+                    cambio = true;
+                }
+            }
+            if !f.franjas.is_empty() && f.con_rincones() {
+                let nota =
+                    "En los rincones, las franjas pueden quedar con un escalón: ahí cada lado llega con otra altura.";
+                ui.label(RichText::new(nota).color(t.corte));
             }
         }
-        if !f.franjas.is_empty() && f.con_rincones() {
-            let nota =
-                "En los rincones, las franjas pueden quedar con un escalón: ahí cada lado llega con otra altura.";
-            ui.label(RichText::new(nota).color(t.corte));
-        }
-    }
-    let mut inclinada = f.caida.is_some();
-    if !sueltas && ui.checkbox(&mut inclinada, "Con caída").changed() {
-        f.caida = inclinada.then_some(Caida {
-            pendiente: 0.02,
-            acimut: 180.0,
-        });
-        cambio = true;
-    }
-    if let Some(c) = &mut f.caida {
-        let mut por_ciento = c.pendiente * 100.0;
-        if campo(ui, t, "Pendiente", &mut por_ciento, " %", 0.0..=50.0, 0.1) {
-            c.pendiente = por_ciento / 100.0;
+        let mut inclinada = f.caida.is_some();
+        if !sueltas && ui.checkbox(&mut inclinada, "Con caída").changed() {
+            f.caida = inclinada.then_some(Caida {
+                pendiente: 0.02,
+                acimut: 180.0,
+            });
             cambio = true;
         }
-        cambio |= campo(ui, t, "Baja hacia", &mut c.acimut, "° del norte", 0.0..=360.0, 1.0);
-        let nota = "La cota es la del centro. Las franjas y los taludes acompañan la inclinación.";
-        ui.label(RichText::new(nota).color(t.texto_3));
-    }
-    let ayuda = "Mueve esta plataforma hasta que el corte de toda la obra alcance justo para el relleno.";
-    if ui.button("Cota de equilibrio").on_hover_text(ayuda).clicked() {
-        pedido = Some(Pedido::Equilibrar(k));
-    }
-    let en_este = |x: f64| p.origen[0] + x;
-    let en_norte = |y: f64| p.origen[1] + y;
-    if let Some((mut c, mut largo, mut ancho, giro)) = rectangulo(&f.vertices) {
-        let mut grados = giro.to_degrees();
-        let mut nuevo = campo(ui, t, "Largo", &mut largo, " m", 1.0..=5000.0, 0.1);
-        nuevo |= campo(ui, t, "Ancho", &mut ancho, " m", 1.0..=5000.0, 0.1);
-        nuevo |= campo(ui, t, "Giro", &mut grados, "°", -180.0..=180.0, 0.5);
-        let (mut n, mut e) = (en_norte(c[1]), en_este(c[0]));
-        nuevo |= campo(ui, t, "Norte", &mut n, " m", f64::MIN..=f64::MAX, 0.1);
-        nuevo |= campo(ui, t, "Este", &mut e, " m", f64::MIN..=f64::MAX, 0.1);
-        if nuevo {
-            c = [e - p.origen[0], n - p.origen[1]];
-            f.vertices = vertices_de(c, largo, ancho, grados.to_radians());
-            cambio = true;
+        if let Some(c) = &mut f.caida {
+            let mut por_ciento = c.pendiente * 100.0;
+            if campo(ui, t, "Pendiente", &mut por_ciento, " %", 0.0..=50.0, 0.1) {
+                c.pendiente = por_ciento / 100.0;
+                cambio = true;
+            }
+            cambio |= campo(ui, t, "Baja hacia", &mut c.acimut, "° del norte", 0.0..=360.0, 1.0);
+            let nota = "La cota es la del centro. Las franjas y los taludes acompañan la inclinación.";
+            ui.label(RichText::new(nota).color(t.texto_3));
         }
+        let ayuda = "Mueve esta plataforma hasta que el corte de toda la obra alcance justo para el relleno.";
+        if ui.button("Cota de equilibrio").on_hover_text(ayuda).clicked() {
+            pedido = Some(Pedido::Equilibrar(k));
+        }
+    });
+    let f = &mut o.forma;
+    let resumen = rectangulo(&f.vertices).map_or_else(
+        || format!("{} m²", num(f.area(), 1)),
+        |(_, largo, ancho, _)| format!("{} × {} m", corto(largo), corto(ancho)),
+    );
+    plegable(ui, t, "Medidas y lugar", "Medidas y lugar", resumen, true, |ui| {
+        let en_este = |x: f64| p.origen[0] + x;
+        let en_norte = |y: f64| p.origen[1] + y;
+        if let Some((mut c, mut largo, mut ancho, giro)) = rectangulo(&f.vertices) {
+            let mut grados = giro.to_degrees();
+            let mut nuevo = campo(ui, t, "Largo", &mut largo, " m", 1.0..=5000.0, 0.1);
+            nuevo |= campo(ui, t, "Ancho", &mut ancho, " m", 1.0..=5000.0, 0.1);
+            nuevo |= campo(ui, t, "Giro", &mut grados, "°", -180.0..=180.0, 0.5);
+            let (mut n, mut e) = (en_norte(c[1]), en_este(c[0]));
+            nuevo |= campo(ui, t, "Norte", &mut n, " m", f64::MIN..=f64::MAX, 0.1);
+            nuevo |= campo(ui, t, "Este", &mut e, " m", f64::MIN..=f64::MAX, 0.1);
+            if nuevo {
+                c = [e - p.origen[0], n - p.origen[1]];
+                f.vertices = vertices_de(c, largo, ancho, grados.to_radians());
+                cambio = true;
+            }
+        } else {
+            dato(ui, t, "Área", &format!("{} m²", num(f.area(), 1)));
+        }
+    });
+    let con = if f.banqueta_corte.is_some() || f.banqueta_relleno.is_some() {
+        ", con banquetas"
     } else {
-        dato(ui, t, "Área", &format!("{} m²", num(f.area(), 1)));
-    }
-    grupo(ui, "Taludes (H:V)");
-    cambio |= campo(ui, t, "Corte", &mut f.talud_corte, " : 1", 0.05..=10.0, 0.05);
-    cambio |= campo(ui, t, "Relleno", &mut f.talud_relleno, " : 1", 0.05..=10.0, 0.05);
-    cambio |= banqueta(ui, t, "Banquetas en corte", &mut f.banqueta_corte);
-    cambio |= banqueta(ui, t, "Banquetas en relleno", &mut f.banqueta_relleno);
-    grupo(ui, "Alrededor, antes de los taludes");
-    cambio |= franjas(ui, t, f);
-    grupo(ui, "Rampa");
-    if let Some((lado, ancho, pendiente)) = rampa(ui, t, f) {
-        pedido = Some(Pedido::Rampa(k, lado, ancho, pendiente));
-    }
-    grupo(ui, "Volumen");
-    volumenes(ui, t, p, Some(k));
-    ui.add_space(4.0);
-    ui.collapsing("Vértices", |ui| {
+        ""
+    };
+    let resumen = format!(
+        "Corte {} : 1, relleno {} : 1{con}",
+        corto(f.talud_corte),
+        corto(f.talud_relleno)
+    );
+    plegable(ui, t, "Taludes", "Taludes", resumen, false, |ui| {
+        cambio |= campo(ui, t, "Corte", &mut f.talud_corte, " : 1", 0.05..=10.0, 0.05);
+        cambio |= campo(ui, t, "Relleno", &mut f.talud_relleno, " : 1", 0.05..=10.0, 0.05);
+        cambio |= banqueta(ui, t, "Banquetas en corte", &mut f.banqueta_corte);
+        cambio |= banqueta(ui, t, "Banquetas en relleno", &mut f.banqueta_relleno);
+    });
+    let resumen = match f.franjas.len() {
+        0 => "Sin franjas".to_owned(),
+        1 => "1 franja antes de los taludes".to_owned(),
+        n => format!("{n} franjas antes de los taludes"),
+    };
+    plegable(ui, t, "Alrededor", "Alrededor", resumen, false, |ui| {
+        cambio |= franjas(ui, t, f);
+    });
+    plegable(ui, t, "Rampa", "Rampa", "Agregar una hasta el terreno", false, |ui| {
+        if let Some((lado, ancho, pendiente)) = rampa(ui, t, f) {
+            pedido = Some(Pedido::Rampa(k, lado, ancho, pendiente));
+        }
+    });
+    let v = p.explanacion.volumenes.get(k).copied().unwrap_or_default();
+    let resumen = Resumen {
+        texto: format!("Corte {} m³, relleno {} m³", num(v.corte, 1), num(v.relleno, 1)),
+        mal: !p.avisos(Some(k)).is_empty(),
+    };
+    plegable(ui, t, "Volumen", "Volumen", resumen, true, |ui| {
+        volumenes(ui, t, p, Some(k))
+    });
+    let resumen = format!("{} vértices", f.vertices.len());
+    plegable(ui, t, "Vértices", "Vértices", resumen, false, |ui| {
         let nota = "Arrastrá un vértice para moverlo o el medio de un lado para agregar uno. Clic derecho lo borra.";
         ui.label(RichText::new(nota).color(t.texto_3));
         for (i, q) in f.vertices.iter_mut().enumerate() {
@@ -3199,7 +3376,7 @@ fn editar_plataforma(ui: &mut Ui, t: &Tema, p: &Proyecto, k: usize, rechazo: Opt
             }
         }
     });
-    ui.add_space(4.0);
+    ui.add_space(8.0);
     if ui.button("Borrar (Supr)").clicked() {
         pedido = Some(Pedido::BorrarPlataforma(k));
     }
@@ -3455,7 +3632,7 @@ fn editar_linea(ui: &mut Ui, t: &Tema, p: &Proyecto, i: usize) -> Option<Pedido>
         let id = ui.scope_id().with(("cota", i, k));
         let mut cota = ui.data(|d| d.get_temp(id)).unwrap_or(v.cota);
         let r = ui.horizontal(|ui| {
-            ui.spacing_mut().interact_size = vec2(110.0, 24.0);
+            ui.spacing_mut().interact_size = vec2(CAMPO - 14.0, 24.0);
             etiqueta(ui, t, &format!("{}", k + 1));
             ui.add(numero(&mut cota, 0.01).suffix(" m").custom_formatter(|n, _| num(n, 3)))
         });

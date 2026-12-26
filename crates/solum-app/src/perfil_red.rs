@@ -5,8 +5,10 @@ use eframe::egui::{Align2, Color32, Rect, Sense, Shape, Stroke, StrokeKind, Ui, 
 
 use anahi_proyecto::Proyecto;
 use anahi_proyecto::redes::Perfil;
+use anahi_redes::Red;
 
 use crate::estilo::{Tema, letra, media, num, semi};
+use crate::medidas::{ALTO, Medida, debajo_de, encima_de, repartir};
 use crate::perfil::cotas_al_costado;
 use crate::redes::{self, Elegido};
 use crate::seccion::EXAGERACIONES;
@@ -15,8 +17,13 @@ const BANDA: f32 = 17.0;
 const NOMBRES: f32 = 100.0;
 const BANDAS: usize = 6;
 
-/// Devuelve lo que se tocó.
-pub fn mostrar(ui: &mut Ui, t: &Tema, p: &Proyecto, k: usize, perfil: &Perfil, elegido: Elegido) -> Option<Elegido> {
+pub enum Evento {
+    Elegir(Elegido),
+    /// La red con las cotas nuevas de su tubo elegido.
+    Cambiar(Box<Red>),
+}
+
+pub fn mostrar(ui: &mut Ui, t: &Tema, p: &Proyecto, k: usize, perfil: &Perfil, elegido: Elegido) -> Option<Evento> {
     let (r, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click());
     let g = ui.painter_at(r);
     let (red, revision) = (&p.redes[k], &p.control_de_redes.revisiones[k]);
@@ -234,6 +241,28 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, p: &Proyecto, k: usize, perfil: &Perfil, e
     let escala = format!("Vertical ×{}", crate::estilo::corto((ez / ex * 10.0).round() / 10.0));
     g.text(lugar, Align2::LEFT_CENTER, escala, letra(11.0), t.texto_2);
 
+    if let Elegido::Tubo(i) = elegido
+        && !red.clase.a_presion()
+        && let Some(n) = perfil.tubos.iter().position(|q| *q == i)
+    {
+        let puntas = [perfil.camaras[n], perfil.camaras[n + 1]].map(x);
+        let u = &red.tubos[i];
+        let alturas =
+            [u.cotas[0], f64::midpoint(u.cotas[0], u.cotas[1]), u.cotas[1]].map(|z| [y(z), y(z + u.medida.interior)]);
+        if let Some(r) = numeros(ui, t, area, red, i, puntas, alturas) {
+            return Some(Evento::Cambiar(Box::new(r)));
+        }
+    } else if !red.clase.a_presion() {
+        let nota = "Tocá un tubo para cambiar sus cotas";
+        g.text(
+            pos2(r.right() - 26.0, lugar.y),
+            Align2::RIGHT_CENTER,
+            nota,
+            letra(11.0),
+            t.texto_3,
+        );
+    }
+
     let raton = resp.hover_pos().filter(|m| area.x_range().contains(m.x))?;
     let s = f64::from(raton.x - area.left()) / ex;
     let n = perfil.camaras.partition_point(|c| *c <= s).clamp(1, perfil.tubos.len()) - 1;
@@ -259,6 +288,51 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, p: &Proyecto, k: usize, perfil: &Perfil, e
             .iter()
             .zip(&perfil.camaras)
             .find(|(_, s)| (x(**s) - raton.x).abs() < 9.0);
-        cerca.map_or(Elegido::Tubo(i), |(c, _)| Elegido::Camara(*c))
+        Evento::Elegir(cerca.map_or(Elegido::Tubo(i), |(c, _)| Elegido::Camara(*c)))
     })
+}
+
+/// De dónde sale, cuánto baja y a dónde llega el tubo elegido. `alturas` son su fondo y su lomo en cada campo.
+fn numeros(
+    ui: &mut Ui,
+    t: &Tema,
+    area: Rect,
+    red: &Red,
+    i: usize,
+    [a, b]: [f32; 2],
+    alturas: [[f32; 2]; 3],
+) -> Option<Red> {
+    const ANCHO: f32 = 88.0;
+    let mut r = red.clone();
+    let [desde, hasta] = [r.tubos[i].desde, r.tubos[i].hasta].map(|c| r.camaras[c].nombre.clone());
+    let lugares = repartir(
+        &[a + ANCHO / 2.0 + 10.0, f32::midpoint(a, b), b - ANCHO / 2.0 - 10.0],
+        ANCHO,
+        [area.left() + 2.0, area.right() - 2.0],
+    );
+    // Los tres del mismo lado del tubo: abajo, o arriba si alguno no entra.
+    let abajo = alturas.iter().all(|[fondo, _]| fondo + 10.0 + ALTO < area.bottom());
+    let caja = |n: usize| {
+        let [fondo, lomo] = alturas[n];
+        if abajo {
+            debajo_de(pos2(lugares[n], fondo + 10.0), ANCHO)
+        } else {
+            encima_de(pos2(lugares[n], lomo - 10.0), ANCHO)
+        }
+    };
+    let cota = f64::MIN..=f64::MAX;
+    let mut cambio = false;
+    let nombre = format!("Sale de {desde}");
+    let campo = Medida::metros(&nombre, cota.clone(), 0.01);
+    cambio |= campo.poner(ui, t, ("sale", i), caja(0), &mut r.tubos[i].cotas[0]);
+    let mut pendiente = r.pendiente(i) * 100.0;
+    let campo = Medida::por_ciento("Pendiente", cota.clone(), 2);
+    if campo.poner(ui, t, ("pendiente del tubo", i), caja(1), &mut pendiente) {
+        redes::poner_pendiente(&mut r, i, pendiente);
+        cambio = true;
+    }
+    let nombre = format!("Llega a {hasta}");
+    let campo = Medida::metros(&nombre, cota, 0.01);
+    cambio |= campo.poner(ui, t, ("llega", i), caja(2), &mut r.tubos[i].cotas[1]);
+    cambio.then_some(r)
 }
