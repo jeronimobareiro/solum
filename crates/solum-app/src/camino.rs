@@ -9,8 +9,8 @@ use anahi_proyecto::Proyecto;
 use anahi_proyecto::ejes::Trazado;
 use anahi_proyecto::norma::{self, Categoria, Relieve};
 
-use crate::controles::{avisos, dato, etiqueta};
-use crate::estilo::{Tema, letra, media, num, semi};
+use crate::controles::{CAMPO, Resumen, ancho_de_texto, avisos, dato, etiqueta, plegable};
+use crate::estilo::{Tema, corto, letra, media, num, semi};
 use crate::planta::mezcla;
 use crate::ventana::numero;
 
@@ -29,20 +29,19 @@ pub fn progresiva<'a>(t: &'a Trazado, s: &'a mut f64) -> DragValue<'a> {
 }
 
 fn chico(ui: &mut Ui, v: DragValue) -> bool {
-    ui.add_sized(vec2(66.0, 24.0), v).changed()
+    ui.add_sized(vec2(78.0, 24.0), v).changed()
 }
 
-/// Texto de varios renglones. Una fila ancha estira el panel, y sin tope el texto se cortaría en el borde.
 fn parrafo(ui: &mut Ui, texto: impl Into<String>, color: Color32) {
     ui.scope(|ui| {
-        ui.set_max_width(250.0);
+        ui.set_max_width(ancho_de_texto(ui));
         ui.label(RichText::new(texto).color(color));
     });
 }
 
 fn campo(ui: &mut Ui, t: &Tema, nombre: &str, v: &mut f64, unidad: &str, rango: std::ops::RangeInclusive<f64>) -> bool {
     ui.horizontal(|ui| {
-        ui.spacing_mut().interact_size = vec2(110.0, 26.0);
+        ui.spacing_mut().interact_size = vec2(CAMPO - 14.0, 26.0);
         etiqueta(ui, t, nombre);
         let campo = numero(v, 0.5).range(rango).suffix(unidad);
         ui.add(campo.custom_formatter(|n, _| num(n, 2))).changed()
@@ -57,14 +56,79 @@ fn titulos(ui: &mut Ui, t: &Tema, v: &[&str]) {
     ui.end_row();
 }
 
+fn resumen_de_curvas(e: &slm::Eje) -> String {
+    match e.vertices.len() {
+        0..=2 => "Es una recta".to_owned(),
+        n => {
+            let con = e.vertices.iter().filter(|v| v.radio > 0.0).count();
+            format!("{} vértices, {con} con curva", n - 2)
+        }
+    }
+}
+
+fn resumen_de_rasante(e: &slm::Eje) -> String {
+    let g: Vec<f64> = (e.rasante.windows(2))
+        .map(|w| (w[1].cota - w[0].cota) / (w[1].distancia - w[0].distancia).max(1e-6) * 100.0)
+        .collect();
+    let n = e.rasante.len();
+    match g[..] {
+        [] => "Sin definir".to_owned(),
+        [a] => format!("{n} vértices, {} %", num(a, 2)),
+        [a, b] => format!("{n} vértices, {} % y {} %", num(a, 2), num(b, 2)),
+        _ => {
+            let (a, b) = (g.iter()).fold((f64::MAX, f64::MIN), |(a, b), g| (a.min(*g), b.max(*g)));
+            format!("{n} vértices, entre {} % y {} %", num(a, 2), num(b, 2))
+        }
+    }
+}
+
+fn resumen_de_tipo(s: &slm::SeccionTipo) -> String {
+    let [i, d] = [&s.izquierda, &s.derecha].map(|v| v.iter().map(|p| p.ancho).sum::<f64>());
+    let ancho = if (i - d).abs() < 1e-9 {
+        format!("{} m por lado", num(d, 2))
+    } else {
+        format!("{} m a la izquierda y {} m a la derecha", num(i, 2), num(d, 2))
+    };
+    match s.capas.len() {
+        0 => ancho,
+        1 => format!("{ancho}, 1 capa"),
+        n => format!("{ancho}, {n} capas"),
+    }
+}
+
+fn resumen_de_taludes(s: &slm::SeccionTipo) -> String {
+    let muros = if s.muro_corte.is_some() || s.muro_relleno.is_some() {
+        ", con muros"
+    } else {
+        ""
+    };
+    format!(
+        "Corte {} : 1, relleno {} : 1{muros}",
+        corto(s.talud_corte),
+        corto(s.talud_relleno)
+    )
+}
+
+fn resumen_de_limites(e: &slm::Eje, trazado: &Trazado) -> Resumen {
+    if e.diseno.is_none() {
+        return "Sin definir".into();
+    }
+    let n = trazado.faltas().count();
+    Resumen {
+        texto: match n {
+            0 if trazado.controles.is_empty() => "Sin nada que controlar".to_owned(),
+            0 => "Cumple todos los límites".to_owned(),
+            1 => "1 límite no cumple".to_owned(),
+            n => format!("{n} límites no cumplen"),
+        },
+        mal: n > 0,
+    }
+}
+
 pub fn editar(ui: &mut Ui, t: &Tema, p: &Proyecto, k: usize, rechazo: Option<&str>) -> Option<Pedido> {
     let mut lista = p.ejes.clone();
     let (e, trazado) = (lista.get_mut(k)?, p.trazados.get(k)?);
     let mut pedido = None;
-    let grupo = |ui: &mut Ui, s: &str| {
-        ui.add_space(6.0);
-        ui.label(RichText::new(s).font(media(12.0)).color(t.texto_3));
-    };
     let nota = |ui: &mut Ui, s: &str| {
         parrafo(ui, s, t.texto_3);
     };
@@ -73,63 +137,120 @@ pub fn editar(ui: &mut Ui, t: &Tema, p: &Proyecto, k: usize, rechazo: Option<&st
         t,
         rechazo.into_iter().chain(trazado.avisos.iter().map(String::as_str)),
     );
-    let mut cambio = ui
-        .horizontal(|ui| {
+    let mut cambio = false;
+
+    let resumen = resumen_de_curvas(e);
+    plegable(ui, t, "Curvas en planta", "Curvas en planta", resumen, false, |ui| {
+        ui.horizontal(|ui| {
             etiqueta(ui, t, "Nombre");
             let campo = egui::TextEdit::singleline(&mut e.nombre).char_limit(40);
-            ui.add(campo.desired_width(110.0)).changed()
-        })
-        .inner;
-    dato(ui, t, "Largo", &format!("{} m", num(trazado.eje.largo(), 3)));
+            cambio |= ui.add(campo.desired_width(130.0)).changed();
+        });
+        dato(ui, t, "Largo", &format!("{} m", num(trazado.eje.largo(), 3)));
+        if e.vertices.len() < 3 {
+            nota(ui, "Es una recta. Arrastrá el medio del eje para agregarle un vértice.");
+        } else {
+            cambio |= curvas(ui, t, e);
+        }
+    });
 
-    grupo(ui, "Curvas en planta");
-    if e.vertices.len() < 3 {
-        nota(ui, "Es una recta. Arrastrá el medio del eje para agregarle un vértice.");
-    } else {
-        cambio |= curvas(ui, t, e);
-    }
+    let resumen = resumen_de_rasante(e);
+    plegable(ui, t, "Rasante", "Rasante", resumen, true, |ui| {
+        cambio |= rasante(ui, t, p, k, e, trazado);
+    });
 
-    grupo(ui, "Rasante");
-    cambio |= rasante(ui, t, p, k, e, trazado);
+    let resumen = (e.tipo.as_ref()).map_or_else(|| "Sin definir".to_owned(), resumen_de_tipo);
+    plegable(ui, t, "Sección tipo", "Sección tipo", resumen, true, |ui| {
+        cambio |= seccion_tipo(ui, t, e, trazado);
+        if e.tipo.is_some() {
+            cambio |= guias(ui, t, p, k, e, trazado);
+            if ui.button("Quitar la sección tipo").clicked() {
+                e.tipo = None;
+                cambio = true;
+            }
+        }
+    });
 
-    grupo(ui, "Controles de diseño");
-    cambio |= limites(ui, t, e, trazado);
-
-    grupo(ui, "Sección tipo");
-    cambio |= seccion_tipo(ui, t, e, trazado, !p.plataformas.is_empty());
-    if e.tipo.is_some() {
-        cambio |= guias(ui, t, p, k, e, trazado);
+    if let Some(s) = &mut e.tipo {
+        let resumen = resumen_de_taludes(s);
+        plegable(ui, t, "Taludes y muros", "Taludes y muros", resumen, false, |ui| {
+            cambio |= taludes(ui, t, s, trazado, !p.plataformas.is_empty());
+        });
     }
 
     if e.vertices.len() > 2 {
-        grupo(ui, "Peralte");
-        cambio |= peralte(ui, t, e, trazado);
-
-        grupo(ui, "Sobreancho");
-        cambio |= sobreancho(ui, t, e, trazado);
+        let mayor = |v: &mut dyn Iterator<Item = f64>| v.fold(0.0, f64::max);
+        let resumen = match (&e.peralte, &trazado.peralte) {
+            (None, _) => "Sin definir".to_owned(),
+            (_, None) => "Ninguna curva lo necesita".to_owned(),
+            (_, Some(q)) => format!(
+                "Hasta {} %",
+                num(mayor(&mut q.curvas.iter().map(|c| c.peralte * 100.0)), 1)
+            ),
+        };
+        plegable(ui, t, "Peralte", "Peralte", resumen, false, |ui| {
+            cambio |= peralte(ui, t, e, trazado);
+        });
+        let resumen = match (&e.sobreancho, &trazado.sobreancho) {
+            (None, _) => "Sin definir".to_owned(),
+            (_, None) => "Ninguna curva lo necesita".to_owned(),
+            (_, Some(q)) => format!("Hasta {} m", num(mayor(&mut q.curvas.iter().map(|c| c.ancho)), 2)),
+        };
+        plegable(ui, t, "Sobreancho", "Sobreancho", resumen, false, |ui| {
+            cambio |= sobreancho(ui, t, e, trazado);
+        });
     }
 
-    grupo(ui, "Secciones");
-    let s = &mut e.secciones;
-    cambio |= campo(ui, t, "Cada", &mut s.cada, " m", 0.5..=1000.0);
-    cambio |= campo(ui, t, "A la izquierda", &mut s.izquierda, " m", 0.5..=500.0);
-    cambio |= campo(ui, t, "A la derecha", &mut s.derecha, " m", 0.5..=500.0);
-    if !p.plataformas.is_empty() && trazado.camino.is_none() {
-        let v = trazado.total.prismoidal;
-        dato(ui, t, "Corte", &format!("{} m³", num(v[0], 1)));
-        dato(ui, t, "Relleno", &format!("{} m³", num(v[1], 1)));
-        nota(
-            ui,
-            "Entre el terreno y las plataformas, dentro del ancho de las secciones.",
-        );
+    let resumen = resumen_de_limites(e, trazado);
+    plegable(
+        ui,
+        t,
+        "Controles de diseño",
+        "Controles de diseño",
+        resumen,
+        false,
+        |ui| {
+            cambio |= limites(ui, t, e, trazado);
+        },
+    );
+
+    let mut resumen = format!("Cada {} m", corto(e.secciones.cada));
+    if !e.bordes.is_empty() {
+        resumen += &format!(", {} bordes", e.bordes.len());
     }
+    plegable(
+        ui,
+        t,
+        "Secciones y bordes",
+        "Secciones y bordes",
+        resumen,
+        false,
+        |ui| {
+            let s = &mut e.secciones;
+            cambio |= campo(ui, t, "Cada", &mut s.cada, " m", 0.5..=1000.0);
+            cambio |= campo(ui, t, "A la izquierda", &mut s.izquierda, " m", 0.5..=500.0);
+            cambio |= campo(ui, t, "A la derecha", &mut s.derecha, " m", 0.5..=500.0);
+            if !p.plataformas.is_empty() && trazado.camino.is_none() {
+                let v = trazado.total.prismoidal;
+                dato(ui, t, "Corte", &format!("{} m³", num(v[0], 1)));
+                dato(ui, t, "Relleno", &format!("{} m³", num(v[1], 1)));
+                nota(
+                    ui,
+                    "Entre el terreno y las plataformas, dentro del ancho de las secciones.",
+                );
+            }
+            ui.add_space(6.0);
+            ui.label(RichText::new("Bordes").font(media(12.0)).color(t.texto_3));
+            cambio |= bordes(ui, t, e, trazado);
+        },
+    );
 
-    grupo(ui, "Bordes");
-    cambio |= bordes(ui, t, e, trazado);
-
-    ui.add_space(4.0);
-    ui.collapsing("Progresivas", |ui| cambio |= progresivas(ui, t, e, trazado));
-    ui.collapsing("Coordenadas de los vértices", |ui| {
+    let resumen = format!("Desde {}", trazado.escrita(0.0, 2));
+    plegable(ui, t, "Progresivas", "Progresivas", resumen, false, |ui| {
+        cambio |= progresivas(ui, t, e, trazado);
+    });
+    let resumen = format!("{} vértices", e.vertices.len());
+    plegable(ui, t, "Coordenadas", "Coordenadas", resumen, false, |ui| {
         nota(
             ui,
             "En la planta, arrastrá un vértice para moverlo o el medio de un lado para agregar uno. Clic derecho lo borra.",
@@ -140,7 +261,7 @@ pub fn editar(ui: &mut Ui, t: &Tema, p: &Proyecto, k: usize, rechazo: Option<&st
             }
         }
     });
-    ui.add_space(4.0);
+    ui.add_space(8.0);
     if ui.button("Borrar (Supr)").clicked() {
         pedido = Some(Pedido::Borrar(k));
     }
@@ -148,6 +269,60 @@ pub fn editar(ui: &mut Ui, t: &Tema, p: &Proyecto, k: usize, rechazo: Option<&st
         pedido = Some(Pedido::Ejes(lista));
     }
     pedido
+}
+
+/// Los campos de la curva de un vértice, al lado de ese vértice en la planta.
+pub fn tarjeta(ui: &mut Ui, t: &Tema, p: &Proyecto, k: usize, i: usize, vertice: Pos2) -> Option<Vec<slm::Eje>> {
+    let mut lista = p.ejes.clone();
+    let v = lista.get_mut(k)?.vertices.get_mut(i)?;
+    let zona = ui.max_rect().shrink(10.0);
+    let r = Rect::from_min_size(vertice + vec2(26.0, -30.0), vec2(212.0, 140.0));
+    // Si no entra a la derecha, del otro lado: nunca encima de su vértice.
+    let r = if r.right() > zona.right() {
+        r.translate(vec2(-r.width() - 52.0, 0.0))
+    } else {
+        r
+    };
+    if !zona.contains(vertice) {
+        return None;
+    }
+    let r = crate::medidas::adentro(r, zona);
+    // Tapa a la planta: tocar la tarjeta no elige lo que hay abajo.
+    ui.interact(
+        r,
+        egui::Id::unique("tarjeta de la curva"),
+        egui::Sense::click_and_drag(),
+    );
+    ui.painter()
+        .rect(r, 7.0, t.panel, Stroke::new(1.0, t.acento), egui::StrokeKind::Inside);
+    let base = egui::UiBuilder::new()
+        .scope_id(egui::Id::unique(("campos de la curva", k, i)))
+        .max_rect(r.shrink2(vec2(12.0, 8.0)));
+    let cambio = ui.scope_builder(base, |ui| {
+        ui.label(RichText::new(format!("Vértice {}", i + 1)).font(semi(13.0)));
+        let [entrada, salida] = &mut v.clotoides;
+        let mut cambio = false;
+        for (nombre, v, paso, tope) in [
+            ("Radio", &mut v.radio, 1.0, 1.0e5),
+            ("Clot. entrada", entrada, 0.5, 5000.0),
+            ("Clot. salida", salida, 0.5, 5000.0),
+        ] {
+            ui.horizontal(|ui| {
+                let (q, _) = ui.allocate_exact_size(vec2(92.0, 24.0), egui::Sense::hover());
+                let lugar = q.left_center();
+                ui.painter()
+                    .text(lugar, Align2::LEFT_CENTER, nombre, letra(13.0), t.texto_2);
+                let campo = numero(v, paso)
+                    .range(0.0..=tope)
+                    .suffix(" m")
+                    .update_while_editing(false);
+                let campo = campo.custom_formatter(|n, _| num(n, 2));
+                cambio |= ui.add_sized(vec2(88.0, 24.0), campo).changed();
+            });
+        }
+        cambio
+    });
+    cambio.inner.then_some(lista)
 }
 
 /// Radio y clotoides de cada vértice que tiene curva.
@@ -340,16 +515,17 @@ fn limite(
         let mut va = v.is_some();
         ui.set_min_height(26.0);
         let izquierda = ui.cursor().left();
+        let hasta = (ancho_de_texto(ui) - 110.0).clamp(158.0, 220.0);
         let mut cambio = ui.checkbox(&mut va, RichText::new(nombre).color(t.texto_2)).changed();
         if cambio {
             *v = va.then_some(de_entrada);
         }
-        ui.add_space((izquierda + 158.0 - ui.cursor().left()).max(0.0));
+        ui.add_space((izquierda + hasta - ui.cursor().left()).max(0.0));
         if let Some(v) = v {
             let mut visible = *v * escala;
             let campo = numero(&mut visible, 0.5).range(0.0..=1.0e5).suffix(unidad);
             if ui
-                .add_sized(vec2(84.0, 24.0), campo.custom_formatter(|n, _| num(n, 2)))
+                .add_sized(vec2(96.0, 24.0), campo.custom_formatter(|n, _| num(n, 2)))
                 .changed()
             {
                 *v = visible / escala;
@@ -711,7 +887,7 @@ fn limites(ui: &mut Ui, t: &Tema, e: &mut slm::Eje, trazado: &Trazado) -> bool {
     cambio
 }
 
-fn seccion_tipo(ui: &mut Ui, t: &Tema, e: &mut slm::Eje, trazado: &Trazado, con_plataformas: bool) -> bool {
+fn seccion_tipo(ui: &mut Ui, t: &Tema, e: &mut slm::Eje, trazado: &Trazado) -> bool {
     let mut cambio = false;
     let Some(s) = &mut e.tipo else {
         let ayuda =
@@ -736,19 +912,9 @@ fn seccion_tipo(ui: &mut Ui, t: &Tema, e: &mut slm::Eje, trazado: &Trazado, con_
             e.rasante = anahi_proyecto::ejes::pasar_por(&e.rasante, &c.desniveles);
             return true;
         }
-        if trazado.rasante.is_some() {
-            let v = c.total.prismoidal;
-            dato(ui, t, "Corte", &format!("{} m³", num(v[0], 1)));
-            dato(ui, t, "Relleno", &format!("{} m³", num(v[1], 1)));
-            for (c, v) in s.capas.iter().zip(&c.capas) {
-                dato(ui, t, &c.nombre, &format!("{} m³", num(*v, 1)));
-            }
-            let nota = "Contra el terreno natural. Donde cruza una plataforma manda el camino, y el total de la obra está en Volúmenes. Donde van las capas se excava hasta debajo de ellas.";
-            parrafo(ui, nota, t.texto_3);
-        }
     }
     let mut iguales = s.izquierda == s.derecha;
-    let id = ui.scope_id().with("iguales");
+    let id = crate::tipo::separados();
     // Con los dos lados iguales pero separados, no se vuelven a juntar solos.
     let separados = ui.data(|d| d.get_temp(id)).unwrap_or(false);
     iguales &= !separados;
@@ -768,53 +934,13 @@ fn seccion_tipo(ui: &mut Ui, t: &Tema, e: &mut slm::Eje, trazado: &Trazado, con_
         cambio |= partes(ui, t, "Izquierda, del eje hacia afuera", &mut s.izquierda);
         cambio |= partes(ui, t, "Derecha, del eje hacia afuera", &mut s.derecha);
     }
-    cambio |= campo(ui, t, "Talud de corte", &mut s.talud_corte, " : 1", 0.05..=20.0);
-    cambio |= campo(ui, t, "De relleno", &mut s.talud_relleno, " : 1", 0.05..=20.0);
-    if con_plataformas || s.al_natural {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Llegan a").color(t.texto_2));
-            let opciones = [(false, "Plataformas y terreno"), (true, "Terreno natural")];
-            egui::ComboBox::from_id_salt("apoyo-de-taludes")
-                .selected_text(opciones[usize::from(s.al_natural)].1)
-                .show_ui(ui, |ui| {
-                    for (v, texto) in opciones {
-                        cambio |= ui.selectable_value(&mut s.al_natural, v, texto).changed();
-                    }
-                });
-        });
-    }
-    ui.collapsing("Taludes altos y bajos", |ui| {
-        let (bajo, banqueta) = (&mut s.corte_bajo, &mut s.banqueta_corte);
-        cambio |= reglas_de_talud(ui, t, "corte", s.talud_corte, bajo, banqueta);
-        let (bajo, banqueta) = (&mut s.relleno_bajo, &mut s.banqueta_relleno);
-        cambio |= reglas_de_talud(ui, t, "relleno", s.talud_relleno, bajo, banqueta);
-    });
-    ui.collapsing("Muros", |ui| {
-        let nota = "Donde el talud no entra en el ancho disponible, Solum pone un muro con la altura justa.";
-        parrafo(ui, nota, t.texto_3);
-        cambio |= muro(ui, t, "corte", &mut s.muro_corte);
-        cambio |= muro(ui, t, "relleno", &mut s.muro_relleno);
-        for m in trazado.muros() {
-            let texto = format!(
-                "{}, en {}: de {} a {}, {} m de largo, hasta {} m de alto y {} m² de cara.",
-                if m.derecha { "Derecha" } else { "Izquierda" },
-                if m.corte { "corte" } else { "relleno" },
-                trazado.escrita(m.desde, 0),
-                trazado.escrita(m.hasta, 0),
-                num(m.largo, 1),
-                num(m.alto, 2),
-                num(m.superficie, 1)
-            );
-            parrafo(ui, texto, t.texto_2);
-        }
-    });
     ui.label(RichText::new("Capas del paquete, de arriba hacia abajo").color(t.texto_2));
     let mut quitar = None;
     for (i, c) in s.capas.iter_mut().enumerate() {
         ui.horizontal(|ui| {
             cambio |= ui
                 .add_sized(
-                    vec2(96.0, 24.0),
+                    vec2(150.0, 24.0),
                     egui::TextEdit::singleline(&mut c.nombre).char_limit(40),
                 )
                 .changed();
@@ -846,9 +972,61 @@ fn seccion_tipo(ui: &mut Ui, t: &Tema, e: &mut slm::Eje, trazado: &Trazado, con_
         });
         cambio = true;
     }
-    if ui.button("Quitar la sección tipo").clicked() {
-        e.tipo = None;
-        cambio = true;
+    if let Some(c) = trazado.camino.as_ref().filter(|_| trazado.rasante.is_some()) {
+        ui.add_space(6.0);
+        ui.label(RichText::new("Volumen").font(media(12.0)).color(t.texto_3));
+        let v = c.total.prismoidal;
+        dato(ui, t, "Corte", &format!("{} m³", num(v[0], 1)));
+        dato(ui, t, "Relleno", &format!("{} m³", num(v[1], 1)));
+        for (c, v) in s.capas.iter().zip(&c.capas) {
+            dato(ui, t, &c.nombre, &format!("{} m³", num(*v, 1)));
+        }
+        let nota = "Contra el terreno natural. Donde cruza una plataforma manda el camino, y el total de la obra está en Volúmenes. Donde van las capas se excava hasta debajo de ellas.";
+        parrafo(ui, nota, t.texto_3);
+    }
+    cambio
+}
+
+fn taludes(ui: &mut Ui, t: &Tema, s: &mut slm::SeccionTipo, trazado: &Trazado, con_plataformas: bool) -> bool {
+    let mut cambio = campo(ui, t, "Talud de corte", &mut s.talud_corte, " : 1", 0.05..=20.0);
+    cambio |= campo(ui, t, "De relleno", &mut s.talud_relleno, " : 1", 0.05..=20.0);
+    if con_plataformas || s.al_natural {
+        ui.horizontal(|ui| {
+            etiqueta(ui, t, "Llegan a");
+            let opciones = [(false, "Plataformas y terreno"), (true, "Terreno natural")];
+            egui::ComboBox::from_id_salt("apoyo-de-taludes")
+                .selected_text(opciones[usize::from(s.al_natural)].1)
+                .show_ui(ui, |ui| {
+                    for (v, texto) in opciones {
+                        cambio |= ui.selectable_value(&mut s.al_natural, v, texto).changed();
+                    }
+                });
+        });
+    }
+    ui.add_space(6.0);
+    ui.label(RichText::new("Según la altura").font(media(12.0)).color(t.texto_3));
+    let (bajo, banqueta) = (&mut s.corte_bajo, &mut s.banqueta_corte);
+    cambio |= reglas_de_talud(ui, t, "corte", s.talud_corte, bajo, banqueta);
+    let (bajo, banqueta) = (&mut s.relleno_bajo, &mut s.banqueta_relleno);
+    cambio |= reglas_de_talud(ui, t, "relleno", s.talud_relleno, bajo, banqueta);
+    ui.add_space(6.0);
+    ui.label(RichText::new("Muros").font(media(12.0)).color(t.texto_3));
+    let nota = "Donde el talud no entra en el ancho disponible, Solum pone un muro con la altura justa.";
+    parrafo(ui, nota, t.texto_3);
+    cambio |= muro(ui, t, "corte", &mut s.muro_corte);
+    cambio |= muro(ui, t, "relleno", &mut s.muro_relleno);
+    for m in trazado.muros() {
+        let texto = format!(
+            "{}, en {}: de {} a {}, {} m de largo, hasta {} m de alto y {} m² de cara.",
+            if m.derecha { "Derecha" } else { "Izquierda" },
+            if m.corte { "corte" } else { "relleno" },
+            trazado.escrita(m.desde, 0),
+            trazado.escrita(m.hasta, 0),
+            num(m.largo, 1),
+            num(m.alto, 2),
+            num(m.superficie, 1)
+        );
+        parrafo(ui, texto, t.texto_2);
     }
     cambio
 }
@@ -860,13 +1038,13 @@ fn partes(ui: &mut Ui, t: &Tema, titulo: &str, v: &mut Vec<slm::Parte>) -> bool 
         for (i, p) in v.iter_mut().enumerate() {
             ui.horizontal(|ui| {
                 let nombre = egui::TextEdit::singleline(&mut p.nombre).char_limit(40);
-                cambio |= ui.add_sized(vec2(76.0, 24.0), nombre).changed();
+                cambio |= ui.add_sized(vec2(118.0, 24.0), nombre).changed();
                 let dos = |n: f64, _: std::ops::RangeInclusive<usize>| num(n, 2);
                 let ancho = numero(&mut p.ancho, 0.05)
                     .range(0.0..=200.0)
                     .suffix(" m")
                     .custom_formatter(dos);
-                cambio |= ui.add_sized(vec2(62.0, 24.0), ancho).on_hover_text("Ancho").changed();
+                cambio |= ui.add_sized(vec2(72.0, 24.0), ancho).on_hover_text("Ancho").changed();
                 let mut por_ciento = p.pendiente * 100.0;
                 let uno = |n: f64, _: std::ops::RangeInclusive<usize>| num(n, 1);
                 let campo = numero(&mut por_ciento, 0.1)
@@ -874,7 +1052,7 @@ fn partes(ui: &mut Ui, t: &Tema, titulo: &str, v: &mut Vec<slm::Parte>) -> bool 
                     .suffix(" %")
                     .custom_formatter(uno);
                 let ayuda = "Pendiente hacia afuera. Negativa baja.";
-                if ui.add_sized(vec2(62.0, 24.0), campo).on_hover_text(ayuda).changed() {
+                if ui.add_sized(vec2(72.0, 24.0), campo).on_hover_text(ayuda).changed() {
                     p.pendiente = por_ciento / 100.0;
                     cambio = true;
                 }

@@ -4,7 +4,7 @@
 use std::f64::consts::FRAC_PI_2;
 use std::sync::Arc;
 
-use eframe::egui::{self, Align2, Color32, Galley, Painter, Pos2, Rect, RichText, Shape, Stroke, Ui, vec2};
+use eframe::egui::{self, Align2, Color32, Galley, Painter, Pos2, Rect, RichText, Shape, Stroke, Ui, pos2, vec2};
 
 use anahi_cogo::Poligonal;
 use anahi_formato::slm::Clase;
@@ -12,8 +12,9 @@ use anahi_parcelas::{self as parcelas, Reparto};
 use anahi_proyecto::lotes::Lotes;
 use anahi_proyecto::{Proyecto, titulo};
 
-use crate::controles::{avisos, dato, etiqueta};
-use crate::estilo::{Tema, letra, media, num, semi};
+use crate::controles::{CAMPO, ancho_de_texto, avisos, dato, etiqueta, plegable};
+use crate::estilo::{Tema, corto, letra, media, num, semi};
+use crate::medidas::{ALTO, Medida, libre};
 use crate::trazo::Que;
 use crate::ventana::numero;
 
@@ -107,14 +108,14 @@ impl Default for Panel {
 
 pub fn parrafo(ui: &mut Ui, texto: impl Into<String>, color: Color32) {
     ui.scope(|ui| {
-        ui.set_max_width(250.0);
+        ui.set_max_width(ancho_de_texto(ui));
         ui.label(RichText::new(texto).color(color));
     });
 }
 
 fn campo(ui: &mut Ui, t: &Tema, nombre: &str, v: &mut f64, unidad: &str, rango: std::ops::RangeInclusive<f64>) {
     ui.horizontal(|ui| {
-        ui.spacing_mut().interact_size = vec2(110.0, 26.0);
+        ui.spacing_mut().interact_size = vec2(CAMPO - 14.0, 26.0);
         etiqueta(ui, t, nombre);
         let campo = numero(v, 0.5).range(rango).suffix(unidad);
         ui.add(campo.custom_formatter(|n, _| num(n, 2)));
@@ -166,7 +167,7 @@ fn cargar(ui: &mut Ui, t: &Tema, p: &Proyecto, panel: &mut Panel, rechazo: Optio
     ui.add(
         egui::TextEdit::multiline(&mut q.texto)
             .desired_rows(6)
-            .desired_width(245.0)
+            .desired_width(ancho_de_texto(ui) - 10.0)
             .hint_text(ejemplo),
     );
     let (l, errores) = q.poligonal();
@@ -298,71 +299,87 @@ pub fn editar(
         ui.label(RichText::new(s).font(media(12.0)).color(t.texto_3));
     };
     avisos(ui, t, rechazo);
-    let mut nombre = p.lotes.nombres[k].clone();
-    ui.horizontal(|ui| {
-        etiqueta(ui, t, "Nombre");
-        let campo = egui::TextEdit::singleline(&mut nombre).char_limit(40);
-        if ui.add(campo.desired_width(110.0)).changed() {
-            hacer(&|l| {
-                l.nombres[k].clone_from(&nombre);
-                Ok(k)
-            });
-        }
-    });
-    dato(ui, t, "Superficie", &format!("{} m²", num(area, 2)));
-    dato(ui, t, "Perímetro", &format!("{} m", num(red.perimetro(k), 2)));
-    ui.add_space(2.0);
-    let (mut dividir, mut otro) = (false, false);
-    ui.horizontal(|ui| {
-        dividir = (ui.button("Dividir con una línea"))
-            .on_hover_text("Tocá dos lugares: el lote se corta por la recta que los une")
-            .clicked();
-        if ui.button("Borrar (Supr)").clicked() {
-            hacer(&|l| {
-                l.borrar(k);
-                Ok(0)
-            });
-        }
-    });
-
-    grupo(ui, "Linderos");
-    egui::Grid::new("linderos")
-        .num_columns(3)
-        .spacing([10.0, 2.0])
-        .show(ui, |ui| {
-            for (i, l) in linderos.iter().enumerate() {
-                let elegido = panel.lado == Some(i);
-                let texto = format!("{}  {}", i + 1, l.rumbo);
-                if ui.selectable_label(elegido, RichText::new(texto).size(12.0)).clicked() {
-                    panel.lado = (!elegido).then_some(i);
-                }
-                ui.label(RichText::new(num(l.distancia, 2)).size(12.0));
-                let vecino = l.linda_con.as_deref().unwrap_or("Afuera");
-                ui.label(RichText::new(vecino).size(12.0).color(t.texto_3));
-                ui.end_row();
+    let (mut dividir, mut otro, mut traer) = (false, false, None);
+    let resumen = format!("{} m²", num(area, 2));
+    plegable(ui, t, "Datos del lote", "Datos del lote", resumen, true, |ui| {
+        let mut nombre = p.lotes.nombres[k].clone();
+        ui.horizontal(|ui| {
+            etiqueta(ui, t, "Nombre");
+            let campo = egui::TextEdit::singleline(&mut nombre).char_limit(40);
+            if ui.add(campo.desired_width(130.0)).changed() {
+                hacer(&|l| {
+                    l.nombres[k].clone_from(&nombre);
+                    Ok(k)
+                });
             }
         });
+        dato(ui, t, "Superficie", &format!("{} m²", num(area, 2)));
+        dato(ui, t, "Perímetro", &format!("{} m", num(red.perimetro(k), 2)));
+        ui.horizontal(|ui| {
+            dividir = (ui.button("Dividir con una línea"))
+                .on_hover_text("Tocá dos lugares: el lote se corta por la recta que los une")
+                .clicked();
+            if ui.button("Borrar (Supr)").clicked() {
+                hacer(&|l| {
+                    l.borrar(k);
+                    Ok(0)
+                });
+            }
+        });
+    });
 
-    if let Some(i) = panel.lado {
-        if let Some(j) = lados[i].vecino {
-            grupo(ui, &format!("Lindero {} con {}", i + 1, p.lotes.nombres[j]));
-            let suma = area + red.area(j);
-            campo(ui, t, "Superficie", &mut panel.superficie, " m²", 0.01..=1.0e9);
-            ui.horizontal(|ui| {
-                if (ui.button("Correr el lindero"))
-                    .on_hover_text("Lo mueve paralelo a sí mismo hasta que este lote mida eso")
-                    .clicked()
-                {
-                    let pedida = panel.superficie;
-                    hacer(&|l| l.red.llevar_a(k, lados[i].vertices, pedida).map(|()| k));
-                }
-                if ui.button("Unir los dos").clicked() {
-                    hacer(&|l| l.unir(k, j));
+    let resumen = match panel.lado {
+        Some(i) => format!("{} lados, elegido el {}", lados.len(), i + 1),
+        None => format!("{} lados", lados.len()),
+    };
+    plegable(ui, t, "Linderos", "Linderos", resumen, true, |ui| {
+        egui::Grid::new("linderos")
+            .num_columns(3)
+            .spacing([14.0, 2.0])
+            .show(ui, |ui| {
+                for (i, l) in linderos.iter().enumerate() {
+                    let elegido = panel.lado == Some(i);
+                    let texto = format!("{}  {}", i + 1, l.rumbo);
+                    if ui.selectable_label(elegido, RichText::new(texto).size(12.0)).clicked() {
+                        panel.lado = (!elegido).then_some(i);
+                    }
+                    ui.label(RichText::new(num(l.distancia, 2)).size(12.0));
+                    let vecino = l.linda_con.as_deref().unwrap_or("Afuera");
+                    ui.label(RichText::new(vecino).size(12.0).color(t.texto_3));
+                    ui.end_row();
                 }
             });
-            parrafo(ui, format!("Los dos juntos miden {} m².", num(suma, 2)), t.texto_3);
-        }
-        grupo(ui, &format!("Lotear con frente al lado {}", i + 1));
+        // El lado puede haber cambiado recién, en la lista de arriba.
+        let Some((i, j)) = panel.lado.and_then(|i| Some((i, lados.get(i)?.vecino?))) else {
+            return;
+        };
+        grupo(ui, &format!("Lindero {} con {}", i + 1, p.lotes.nombres[j]));
+        let suma = area + red.area(j);
+        campo(ui, t, "Superficie", &mut panel.superficie, " m²", 0.01..=1.0e9);
+        ui.horizontal(|ui| {
+            if (ui.button("Correr el lindero"))
+                .on_hover_text("Lo mueve paralelo a sí mismo hasta que este lote mida eso")
+                .clicked()
+            {
+                let pedida = panel.superficie;
+                hacer(&|l| l.red.llevar_a(k, lados[i].vertices, pedida).map(|()| k));
+            }
+            if ui.button("Unir los dos").clicked() {
+                hacer(&|l| l.unir(k, j));
+            }
+        });
+        parrafo(ui, format!("Los dos juntos miden {} m².", num(suma, 2)), t.texto_3);
+    });
+
+    let q = &panel.pedido;
+    let resumen = format!("Frente {} m, área {} m²", corto(q.frente), corto(q.area));
+    plegable(ui, t, "Lotear", "Lotear", resumen, true, |ui| {
+        let Some(i) = panel.lado else {
+            let nota = "Elegí un lado, acá o en la planta, para lotear con ese frente, correrlo o unir los dos lotes que separa.";
+            parrafo(ui, nota, t.texto_3);
+            return;
+        };
+        parrafo(ui, format!("Con frente al lado {}.", i + 1), t.texto_2);
         let q = &mut panel.pedido;
         campo(ui, t, "Frente mínimo", &mut q.frente, " m", 1.0..=1.0e5);
         campo(ui, t, "Área mínima", &mut q.area, " m²", 0.0..=1.0e9);
@@ -384,16 +401,15 @@ pub fn editar(
             let q = *q;
             hacer(&|l| l.lotear(k, i, &q).map(|_| k));
         }
-    } else {
-        let nota =
-            "Elegí un lado, acá o en la planta, para lotear con ese frente, correrlo o unir los dos lotes que separa.";
-        parrafo(ui, nota, t.texto_3);
-    }
+    });
 
-    grupo(ui, "Más terrenos");
-    otro |= ui.button("Dibujar otro terreno").clicked();
-    boton_de_titulo(ui, p, panel);
-    let traer = boton_de_traer(ui);
+    let resumen = "Dibujarlos, cargarlos o traerlos";
+    plegable(ui, t, "Más terrenos", "Más terrenos", resumen, false, |ui| {
+        otro = ui.button("Dibujar otro terreno").clicked();
+        boton_de_titulo(ui, p, panel);
+        traer = boton_de_traer(ui);
+    });
+    ui.add_space(6.0);
     let nota = "En la planta, arrastrá un vértice para moverlo con todos los lotes que lo usan, o el medio de un lado para quebrarlo. Clic derecho saca un vértice.";
     parrafo(ui, nota, t.texto_3);
     if dividir {
@@ -402,6 +418,149 @@ pub fn editar(
         pedido = Some(Pedido::Dibujar(Que::Lote));
     }
     pedido.or(traer)
+}
+
+/// El lote de cerca, con lo que se pide para lotearlo escrito encima y cómo quedaría. Tocar un lado lo elige.
+pub fn plano(ui: &mut Ui, t: &Tema, p: &Proyecto, k: usize, panel: &mut Panel) -> Option<Pedido> {
+    let (r, resp) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click());
+    let g = ui.painter_at(r);
+    let red = &p.lotes.red;
+    let (v, lados) = (red.poligono(k), red.lados(k));
+    if v.is_empty() || r.width() < 260.0 || r.height() < 130.0 {
+        return None;
+    }
+    let (a, b) = anahi_proyecto::extremos(&v);
+    let (medio, lado) = (
+        [0, 1].map(|i| f64::midpoint(a[i], b[i])),
+        [0, 1].map(|i| (b[i] - a[i]).max(0.1)),
+    );
+    let zona = Rect::from_min_max(r.min + vec2(8.0, 40.0), r.max - vec2(8.0, 8.0));
+    let escala = (f64::from(zona.width() - 210.0) / lado[0]).min(f64::from(zona.height() - 70.0) / lado[1]);
+    let xy = |q: [f64; 2]| {
+        let d = [0, 1].map(|i| ((q[i] - medio[i]) * escala) as f32);
+        zona.center() + vec2(d[0], -d[1])
+    };
+    let elegido = panel.lado.filter(|i| *i < lados.len());
+    let prueba = elegido.map(|i| {
+        let mut l = Lotes::clone(&p.lotes);
+        l.lotear(k, i, &panel.pedido).map(|n| (l, n))
+    });
+    dibujar(&g, t, p, &xy, Some((k, elegido)), &rotulos(&g, r, t, p, &xy, None));
+    if let Some(Ok((l, _))) = &prueba {
+        // Solo las divisiones nuevas: las que pasan por adentro del lote.
+        for [a, b] in l.red.bordes().into_iter().map(|b| b.map(|i| l.red.vertices[i])) {
+            let medio = [0, 1].map(|i| f64::midpoint(a[i], b[i]));
+            if lados.iter().any(|q| a_lado(xy(medio), xy(q.desde), xy(q.hasta)) < 0.5) || red.en(medio) != Some(k) {
+                continue;
+            }
+            g.extend(Shape::dashed_line(
+                &[xy(a), xy(b)],
+                Stroke::new(1.6, t.acento),
+                5.0,
+                3.0,
+            ));
+        }
+    }
+    if resp.clicked()
+        && let Some(m) = resp.interact_pointer_pos()
+    {
+        let cerca = |l: &parcelas::Lado| a_lado(m, xy(l.desde), xy(l.hasta)) < 10.0;
+        panel.lado = lados.iter().position(cerca);
+    }
+    let renglon = pos2(r.left() + 14.0, r.top() + 20.0);
+    let decir = |s: &str, color| g.text(renglon, Align2::LEFT_CENTER, s, letra(12.0), color).right() + 12.0;
+    let (Some(i), Some(prueba)) = (elegido, prueba) else {
+        decir("Tocá el lado que da a la calle para lotear.", t.texto_2);
+        return None;
+    };
+    let mut pedido = None;
+    match prueba {
+        Ok((l, n)) => {
+            let texto = if n == 1 {
+                "Sale 1 lote".to_owned()
+            } else {
+                format!("Salen {n} lotes")
+            };
+            let x = decir(&texto, t.texto);
+            let caja = Rect::from_min_size(pos2(x, r.top() + 7.0), vec2(74.0, 26.0));
+            let base = egui::UiBuilder::new()
+                .scope_id(egui::Id::unique("lotear en el dibujo"))
+                .max_rect(caja);
+            if ui
+                .scope_builder(base, |ui| ui.put(caja, egui::Button::new("Lotear")))
+                .inner
+                .clicked()
+            {
+                pedido = Some(Pedido::Poner(l, k));
+            }
+        }
+        Err(e) => {
+            decir(&e, t.corte);
+        }
+    }
+
+    let calle = &lados[i];
+    let centro_real = parcelas::centro(&v);
+    let [desde, hasta, centro] = [calle.desde, calle.hasta, centro_real].map(xy);
+    let largo = (hasta - desde).normalized();
+    let mitad = desde.lerp(hasta, 0.5);
+    // Para adentro del lote.
+    let adentro = vec2(-largo.y, largo.x);
+    let adentro = if adentro.dot(centro - mitad) < 0.0 {
+        -adentro
+    } else {
+        adentro
+    };
+    let hondo = (panel.pedido.fondo.unwrap_or(lado[1]) * escala) as f32;
+    let hondo = hondo.min(2.0 * (centro - mitad).dot(adentro).abs());
+    let ancho = 88.0;
+    // Separados del lado según para dónde mira: un campo es más ancho que alto.
+    let afuera = |d: egui::Vec2| d * (d.x.abs() * ancho / 2.0 + d.y.abs() * ALTO / 2.0 + 8.0);
+    let mut ocupado = Vec::new();
+    let mut poner = |ui: &mut Ui, c: Pos2, id: &'static str, campo: Medida, v: &mut f64| {
+        if let Some(r) = libre(Rect::from_center_size(c, vec2(ancho, ALTO)), &ocupado, zona) {
+            ocupado.push(r);
+            campo.poner(ui, t, ("lote", id), r, v);
+        }
+    };
+    let campo = Medida::metros("Frente mínimo", 1.0..=1.0e5, 0.5);
+    poner(ui, mitad + afuera(-adentro), "frente", campo, &mut panel.pedido.frente);
+    if panel.pedido.fondo.is_some() {
+        let campo = Medida::metros("Fondo", 1.0..=1.0e5, 0.5);
+        // Del costado que no tiene un vecino, si hay uno.
+        let libre_al_lado = |c: [f64; 2], hacia: f64| {
+            let d = [0, 1].map(|i| (calle.hasta[i] - calle.desde[i]) / calle.largo().max(1e-6));
+            let al_medio = [0, 1].map(|i| centro_real[i] - f64::midpoint(calle.desde[i], calle.hasta[i]));
+            red.en([0, 1].map(|i| c[i] + al_medio[i] + hacia * d[i])).is_none()
+        };
+        let (punta, hacia) = if !libre_al_lado(calle.hasta, 1.0) && libre_al_lado(calle.desde, -1.0) {
+            (desde, -largo)
+        } else {
+            (hasta, largo)
+        };
+        let lugar = punta + adentro * (hondo / 2.0) + afuera(hacia);
+        poner(ui, lugar, "fondo", campo, &mut panel.fondo);
+        panel.pedido.fondo = Some(panel.fondo);
+    }
+    let campo = Medida {
+        unidad: " m²",
+        ..Medida::metros("Área mínima", 0.0..=1.0e9, 5.0)
+    };
+    poner(
+        ui,
+        mitad + adentro * (hondo * 0.75),
+        "área",
+        campo,
+        &mut panel.pedido.area,
+    );
+    pedido
+}
+
+/// Distancia de un punto a un segmento, en píxeles.
+fn a_lado(m: Pos2, a: Pos2, b: Pos2) -> f32 {
+    let d = b - a;
+    let f = ((m - a).dot(d) / d.length_sq().max(1e-6)).clamp(0.0, 1.0);
+    m.distance(a + d * f)
 }
 
 /// Linderos y sus rótulos. El lote elegido va con fondo, y su lado elegido, más grueso.

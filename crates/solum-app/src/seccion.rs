@@ -18,7 +18,27 @@ pub struct Puntas {
     pub desde: f64,
 }
 
-/// Dibuja la sección y devuelve la distancia señalada con el ratón. `tubos` son los que la cruzan.
+/// Lo que hace falta para poner algo encima de la sección ya dibujada.
+pub struct Dibujo {
+    /// Distancia señalada con el ratón.
+    pub marca: Option<f64>,
+    area: Rect,
+    ex: f64,
+    ez: f64,
+    medio: f64,
+}
+
+impl Dibujo {
+    /// Lugar en la pantalla de una distancia, medida desde la punta izquierda, y una cota.
+    pub fn en(&self, d: f64, z: f64) -> Pos2 {
+        pos2(
+            self.area.left() + (d * self.ex) as f32,
+            self.area.center().y - ((z - self.medio) * self.ez) as f32,
+        )
+    }
+}
+
+/// Dibuja la sección, si pasa por el terreno. `tubos` son los que la cruzan.
 #[allow(clippy::too_many_arguments)]
 pub fn mostrar(
     ui: &mut Ui,
@@ -29,7 +49,7 @@ pub fn mostrar(
     nombres: [&str; 2],
     puntas: &Puntas,
     (p, tubos): (&Proyecto, &[Cruce]),
-) -> Option<f64> {
+) -> Option<Dibujo> {
     let (r, resp) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
     let g = ui.painter_at(r);
     if m.len() < 2 {
@@ -59,12 +79,14 @@ pub fn mostrar(
         .unwrap_or(0.5);
     let ez = (ex * k).min(alto * 0.9 / (z1 - z0).max(0.1));
     let medio = f64::midpoint(z0, z1);
-    let en = |d: f64, z: f64| {
-        pos2(
-            area.left() + (d * ex) as f32,
-            area.center().y - ((z - medio) * ez) as f32,
-        )
+    let mut dibujo = Dibujo {
+        marca: None,
+        area,
+        ex,
+        ez,
+        medio,
     };
+    let en = |d: f64, z: f64| dibujo.en(d, z);
 
     // Cotas a la izquierda y distancias abajo, en números redondos.
     let paso_z = redondo(28.0 / ez);
@@ -132,9 +154,14 @@ pub fn mostrar(
         ez / ex,
     );
 
-    let raton = resp.hover_pos().filter(|p| area.x_range().contains(p.x))?;
-    let d = f64::from(raton.x - area.left()) / ex;
-    let q = m.iter().min_by(|a, b| (a.d - d).abs().total_cmp(&(b.d - d).abs()))?;
+    let senalada = resp
+        .hover_pos()
+        .filter(|p| area.x_range().contains(p.x))
+        .and_then(|raton| {
+            let d = f64::from(raton.x - area.left()) / ex;
+            m.iter().min_by(|a, b| (a.d - d).abs().total_cmp(&(b.d - d).abs()))
+        });
+    let Some(q) = senalada else { return Some(dibujo) };
     let x = en(q.d, 0.0).x;
     g.vline(x, area.y_range(), Stroke::new(1.0, t.texto_3));
     g.circle_filled(en(q.d, q.terreno), 3.0, t.texto_2);
@@ -160,7 +187,8 @@ pub fn mostrar(
         eframe::egui::StrokeKind::Inside,
     );
     g.galley(caja.min + vec2(7.0, 4.0), gal, t.texto);
-    Some(q.d)
+    dibujo.marca = Some(q.d);
+    Some(dibujo)
 }
 
 /// Franja entre las dos líneas. Cada tramo toma el color de su diferencia media.

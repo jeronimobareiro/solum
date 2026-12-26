@@ -10,6 +10,7 @@ use anahi_geom::Corte;
 use anahi_proyecto::ejes::Trazado;
 
 use crate::estilo::{Tema, con_signo, letra, media, num};
+use crate::medidas::{AIRE, ALTO, Medida, encima_de};
 use crate::planta::{mezcla, placa};
 use crate::seccion::{EXAGERACIONES, redondo};
 
@@ -228,6 +229,11 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, trazado: &Trazado, e: &Eje, con_final: boo
         }
     }
 
+    if ev.rasante.is_none() {
+        let lugar = |i: usize| en(e.rasante[i].distancia, e.rasante[i].cota);
+        ev.rasante = numeros(ui, t, area, e, [s0, s1], &lugar);
+    }
+
     let Some(m) = resp.hover_pos().filter(|m| area.x_range().contains(m.x)) else {
         return ev;
     };
@@ -257,6 +263,57 @@ pub fn mostrar(ui: &mut Ui, t: &Tema, trazado: &Trazado, e: &Eje, con_final: boo
     placa(&g, t, pos2(centro, area.top() + 12.0), &texto, t.texto);
     ev.marca = Some(s);
     ev
+}
+
+/// La cota de cada vértice de la rasante y el largo de su curva, para escribirlos ahí mismo.
+///
+/// Los que se pisarían no se muestran: aparecen al acercar el perfil.
+fn numeros(
+    ui: &mut Ui,
+    t: &Tema,
+    area: Rect,
+    e: &Eje,
+    [s0, s1]: [f64; 2],
+    lugar: &impl Fn(usize) -> Pos2,
+) -> Option<Vec<VerticeDeRasante>> {
+    const COTA: f32 = 74.0;
+    const LARGO: f32 = 70.0;
+    let mut v = e.rasante.clone();
+    let ultimo = v.len().checked_sub(1)?;
+    let mut ocupado: Vec<Rect> = Vec::new();
+    let mut cambio = false;
+    for (i, q) in v
+        .iter_mut()
+        .enumerate()
+        .filter(|(_, q)| q.distancia >= s0 && q.distancia <= s1)
+    {
+        let con_curva = i > 0 && i < ultimo;
+        let ancho = if con_curva { COTA + AIRE + LARGO } else { COTA };
+        let c = lugar(i);
+        // Arriba del vértice, o abajo si no entra: nunca encima, que de ahí se lo agarra.
+        let mut r = encima_de(c - vec2(0.0, 12.0), ancho);
+        if r.top() < area.top() {
+            r = r.translate(vec2(0.0, ALTO + 22.0));
+        }
+        let corrido = r
+            .left()
+            .clamp(area.left() + 2.0, (area.right() - ancho).max(area.left() + 2.0));
+        r = r.translate(vec2(corrido - r.left(), 0.0));
+        if r.bottom() > area.bottom() || ocupado.iter().any(|o| o.expand(3.0).intersects(r)) {
+            continue;
+        }
+        ocupado.push(r);
+        let caja = Rect::from_min_size(r.min, vec2(COTA, ALTO));
+        let nombre = format!("Cota V{}", i + 1);
+        cambio |=
+            Medida::metros(&nombre, -1000.0..=9000.0, 0.01).poner(ui, t, ("cota de rasante", i), caja, &mut q.cota);
+        if con_curva {
+            let caja = Rect::from_min_max(r.min + vec2(COTA + AIRE, 0.0), r.max);
+            let campo = Medida::metros("Largo curva", 0.0..=5000.0, 1.0);
+            cambio |= campo.poner(ui, t, ("curva de rasante", i), caja, &mut q.largo);
+        }
+    }
+    cambio.then_some(v)
 }
 
 /// La rasante con un punto cada pocos metros en las curvas.
@@ -327,7 +384,9 @@ fn altos_y_bajos(g: &Painter, t: &Tema, trazado: &Trazado, en: &impl Fn(f64, f64
         g.add(Shape::convex_polygon(v, t.acento, Stroke::NONE));
         let que = if c.convexa() { "Alto" } else { "Bajo" };
         let texto = format!("{que} {} · {}", trazado.escrita(s, 2), num(z, 2));
-        placa(g, t, q + vec2(0.0, 20.0 * d), &texto, t.acento_texto);
+        // Contra el borde se corre hacia adentro: a medias no se lee.
+        let y = (q.y + 20.0 * d).clamp(g.clip_rect().top() + 11.0, g.clip_rect().bottom() - 11.0);
+        placa(g, t, pos2(q.x, y), &texto, t.acento_texto);
     }
 }
 
