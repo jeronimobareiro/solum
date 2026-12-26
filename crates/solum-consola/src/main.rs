@@ -17,7 +17,7 @@ solum: los cálculos de Solum sin abrir la ventana
   solum obra.slm --json             todos los resultados, con todas sus cifras
   solum obra.slm --landxml sal.xml  puntos, terreno y superficie final
   solum obra.slm --ifc modelo.ifc   terreno, corte y relleno, caminos, lotes y redes, para BIM
-  solum obra.slm --dxf plano.dxf    curvas, triángulos, plataformas y taludes por capas
+  solum obra.slm --dxf plano.dxf    plano por capas; triángulos y puntos van apagados
   solum obra.slm --memoria mem.pdf  memoria de cálculo
   solum obra.slm --laminas lam.pdf  láminas a escala, para imprimir
   solum obra.slm --puntos sal.csv   puntos en uso

@@ -29,11 +29,29 @@ enum Entidad {
     },
 }
 
+#[derive(Clone, Debug)]
+struct Ficha {
+    nombre: String,
+    color: [u8; 3],
+    apagada: bool,
+}
+
 /// Dibujo en memoria: capas y lo que hay en cada una.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Dibujo {
-    capas: Vec<(String, [u8; 3])>,
+    capas: Vec<Ficha>,
     entidades: Vec<(Capa, Entidad)>,
+    cruz: f64,
+}
+
+impl Default for Dibujo {
+    fn default() -> Self {
+        Self {
+            capas: Vec::new(),
+            entidades: Vec::new(),
+            cruz: 0.5,
+        }
+    }
 }
 
 impl Dibujo {
@@ -50,11 +68,29 @@ impl Dibujo {
             ));
         }
         // El DXF no distingue mayúsculas en los nombres de capa.
-        let igual = |(n, _): &(String, _)| n.to_uppercase() == nombre.to_uppercase();
+        let igual = |c: &Ficha| c.nombre.to_uppercase() == nombre.to_uppercase();
         Ok(Capa(self.capas.iter().position(igual).unwrap_or_else(|| {
-            self.capas.push((nombre.to_owned(), color));
+            self.capas.push(Ficha {
+                nombre: nombre.to_owned(),
+                color,
+                apagada: false,
+            });
             self.capas.len() - 1
         })))
+    }
+
+    /// La capa va completa pero no se ve hasta que alguien la encienda. Si no existe, no hace nada.
+    pub fn apagar(&mut self, nombre: &str) {
+        for c in self.capas.iter_mut().filter(|c| c.nombre == nombre) {
+            c.apagada = true;
+        }
+    }
+
+    /// Lado de la cruz con que se ve cada punto, en metros. Lo que no sea positivo no cambia nada.
+    pub fn cruz(&mut self, lado: f64) {
+        if lado.is_finite() && lado > 0.0 {
+            self.cruz = lado;
+        }
     }
 
     /// Polilínea 3D. Una cerrada no repite el primer punto al final.
@@ -99,7 +135,7 @@ impl Dibujo {
         cuerpo.par(0, "SECTION");
         cuerpo.par(2, "ENTITIES");
         for (capa, e) in &self.entidades {
-            cuerpo.entidad(&self.capas[capa.0].0, espacio, e);
+            cuerpo.entidad(&self.capas[capa.0].nombre, espacio, e);
         }
         cuerpo.par(0, "ENDSEC");
         cuerpo.objetos();
@@ -107,7 +143,7 @@ impl Dibujo {
 
         // El encabezado va primero pero necesita saber cuántos identificadores se usaron.
         let mut salida = Escritor::default();
-        salida.encabezado(limites, cuerpo.ultimo + 1);
+        salida.encabezado(limites, self.cruz, cuerpo.ultimo + 1);
         salida.texto.push_str(&cuerpo.texto);
         // Aquí ya no queda ningún carácter fuera de Latin-1: `escapar` los convirtió.
         Ok(salida.texto.chars().map(|c| u8::try_from(c).unwrap_or(b'?')).collect())
@@ -117,7 +153,7 @@ impl Dibujo {
     fn controlar(&self) -> Result<[Coordenada; 2], String> {
         let mut limites: Option<[Coordenada; 2]> = None;
         for (capa, e) in &self.entidades {
-            let Some((nombre, _)) = self.capas.get(capa.0) else {
+            let Some(Ficha { nombre, .. }) = self.capas.get(capa.0) else {
                 return Err("Hay una entidad en una capa de otro dibujo.".to_owned());
             };
             let puntos = match e {
@@ -216,7 +252,7 @@ impl Escritor {
         propio
     }
 
-    fn encabezado(&mut self, [a, b]: [Coordenada; 2], siguiente: u64) {
+    fn encabezado(&mut self, [a, b]: [Coordenada; 2], cruz: f64, siguiente: u64) {
         self.par(0, "SECTION");
         self.par(2, "HEADER");
         self.par(9, "$ACADVER");
@@ -231,6 +267,9 @@ impl Escritor {
         // Los puntos se ven como una cruz; por defecto serían un píxel.
         self.par(9, "$PDMODE");
         self.par(70, 3);
+        // Sin medida propia, cada cruz ocupa el 5 % de la pantalla y un terreno queda tapado.
+        self.par(9, "$PDSIZE");
+        self.real(40, cruz);
         self.par(9, "$EXTMIN");
         self.lugar(10, a);
         self.par(9, "$EXTMAX");
@@ -262,7 +301,7 @@ impl Escritor {
     }
 
     /// Tablas y bloques obligatorios. Devuelve el dueño de todo lo que está en el espacio modelo.
-    fn tablas(&mut self, capas: &[(String, [u8; 3])], limites: [Coordenada; 2]) -> u64 {
+    fn tablas(&mut self, capas: &[Ficha], limites: [Coordenada; 2]) -> u64 {
         self.par(0, "SECTION");
         self.par(2, "TABLES");
 
@@ -282,13 +321,19 @@ impl Escritor {
         self.par(0, "ENDTAB");
 
         // La capa 0 existe siempre, la haya pedido alguien o no.
-        let propia = capas.iter().any(|(n, _)| n == "0");
-        let cero = (!propia).then(|| ("0".to_owned(), [255; 3]));
+        let propia = capas.iter().any(|c| c.nombre == "0");
+        let cero = (!propia).then(|| Ficha {
+            nombre: "0".to_owned(),
+            color: [255; 3],
+            apagada: false,
+        });
         let t = self.tabla("LAYER", capas.len() + usize::from(!propia));
-        for (nombre, color) in cero.iter().chain(capas) {
+        for Ficha { nombre, color, apagada } in cero.iter().chain(capas) {
             self.registro("LAYER", "AcDbLayerTableRecord", t, &escapar(nombre));
             self.par(70, 0);
-            self.par(62, color_numerado(*color));
+            // Una capa apagada lleva su color en negativo.
+            let signo = if *apagada { "-" } else { "" };
+            self.par(62, format_args!("{signo}{}", color_numerado(*color)));
             let [r, g, b] = *color;
             self.par(420, u32::from_be_bytes([0, r, g, b]));
             self.par(6, "Continuous");

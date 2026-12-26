@@ -67,7 +67,7 @@ impl Salidas {
             ],
             Self::Dxf => [
                 "Plano en DXF…",
-                "Curvas, triángulos, plataformas, taludes, ejes, lotes, redes, líneas y puntos, en capas separadas",
+                "Curvas, triángulos, plataformas, taludes, ejes, lotes, redes, líneas y puntos, en capas separadas. Las de triángulos y puntos van apagadas",
                 "dxf",
                 "",
             ],

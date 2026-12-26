@@ -261,6 +261,13 @@ impl Obra {
                 d.texto(capa, lugar, h, texto);
             }
         }
+        d.cruz(self.altura_texto);
+        // Miles de triángulos y puntos tapan lo demás. Solo se apagan si queda algo para ver.
+        if !self.curvas.is_empty() {
+            for capa in [TRIANGULOS, PUNTOS, PUNTOS_NOMBRE, PUNTOS_COTA, PUNTOS_CODIGO] {
+                d.apagar(capa);
+            }
+        }
         Ok(d)
     }
 

@@ -113,6 +113,39 @@ fn otra_biblioteca_lee_lo_mismo() {
     assert_eq!(capa.color.index(), Some(1));
 }
 
+/// Al abrirlo se ven las curvas y lo proyectado; triángulos y puntos van completos pero apagados.
+#[test]
+fn abre_sin_que_los_puntos_tapen_el_plano() {
+    let mut o = ejemplo();
+    let ajeno = |o: &Obra| dxf::Drawing::load(&mut o.dibujo().unwrap().a_dxf().unwrap().as_slice()).unwrap();
+    let apagadas = |d: &dxf::Drawing| -> Vec<String> {
+        let mut v: Vec<_> = (d.layers().filter(|l| !l.is_layer_on))
+            .map(|l| l.name.clone())
+            .collect();
+        v.sort();
+        v
+    };
+    let d = ajeno(&o);
+    assert_eq!(d.header.point_display_size, o.altura_texto);
+    assert_eq!(
+        apagadas(&d),
+        [
+            obra::PUNTOS,
+            obra::PUNTOS_CODIGO,
+            obra::PUNTOS_COTA,
+            obra::PUNTOS_NOMBRE,
+            obra::TRIANGULOS
+        ]
+    );
+    // Solum las vuelve a leer igual.
+    let vuelto = leer::leer(&o.dibujo().unwrap().a_dxf().unwrap()).unwrap();
+    assert_eq!((vuelto.puntos.len(), vuelto.caras.len()), (1, 1));
+
+    // Sin curvas, los puntos son lo que hay para ver.
+    o.curvas.clear();
+    assert!(apagadas(&ajeno(&o)).is_empty());
+}
+
 /// Los números de una tabla terminan donde se pidió, para otra biblioteca también.
 #[test]
 fn las_tablas_se_encolumnan() {
