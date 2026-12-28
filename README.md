@@ -17,7 +17,7 @@ El instalador de Windows se arma desde Linux con `instalador/windows/armar.sh CA
 - `crates/anahi-dxf`, `anahi-nube`, `anahi-grilla`, `anahi-crudos`: dibujos DXF, nubes LAS, LAZ y E57, grillas GeoTIFF y ASCII, modelos de geoide, y mediciones de estación total.
 - `crates/anahi-parcelas`: lotes que comparten sus linderos.
 - `crates/anahi-redes`: redes cloacales y pluviales por gravedad, y de agua potable e incendio a presión.
-- `crates/anahi-gis`: capas SHP y GeoJSON, de ida y de vuelta.
+- `crates/anahi-gis`: capas SHP, GeoJSON y KML, de ida y de vuelta.
 - `crates/anahi-ifc`: modelos IFC4 para programas BIM.
 - `crates/anahi-coord`: coordenadas UTM y factor de cuadrícula.
 - `crates/anahi-memoria`: la memoria de cálculo y las láminas en PDF.

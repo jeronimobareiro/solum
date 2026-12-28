@@ -1225,7 +1225,7 @@ impl Ventana {
                 elegir = ui
                     .add(boton)
                     .on_hover_text(
-                        "CSV, TXT, LandXML, DXF, SHP, GeoJSON, nubes LAS, LAZ y E57, y mediciones GSI, SDR y JobXML",
+                        "CSV, TXT, LandXML, DXF, SHP, GeoJSON, KML, KMZ, nubes LAS, LAZ y E57, y mediciones GSI, SDR y JobXML",
                     )
                     .clicked();
             });

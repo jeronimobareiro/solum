@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Capas de un DXF, un SHP o un GeoJSON, y para qué se usa cada una.
+//! Capas de un DXF, un SHP, un GeoJSON o un KML, y para qué se usa cada una.
 
 use anahi_dxf::leer::{Lectura, Resumen, Unidad, leer};
 use anahi_dxf::terreno::Uso;

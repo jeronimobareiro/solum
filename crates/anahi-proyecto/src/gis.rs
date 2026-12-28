@@ -10,7 +10,7 @@ use anahi_dxf::leer as dibujo;
 use anahi_dxf::terreno::Uso;
 use anahi_formato::slm::{Clase, Tipo};
 use anahi_formato::{decodificar, landxml, landxml_parcelas};
-use anahi_gis::{Capa, Geometria, Lugar, Poligono, Rasgo, Sistema, Valor, geojson, shp};
+use anahi_gis::{Capa, Geometria, Lugar, Poligono, Rasgo, Sistema, Valor, geojson, kml, shp};
 
 use crate::importacion::{Traido, de_dxf, proponer_usos};
 use crate::lotes::Lotes;
@@ -72,14 +72,23 @@ pub fn original(ruta: &Path) -> Result<Vec<u8>, String> {
     }
 }
 
-/// Las capas de un archivo SHP, ZIP o GeoJSON. Ninguna, si es de otra clase.
-pub fn abrir(ruta: &Path) -> Result<Option<Vec<Capa>>, String> {
+/// Lo que trae un archivo de un programa GIS.
+#[derive(Clone, Debug)]
+pub struct Abierto {
+    pub capas: Vec<Capa>,
+    /// Lo que no se leyó.
+    pub avisos: Vec<String>,
+}
+
+/// Las capas de un archivo SHP, ZIP, GeoJSON, KML o KMZ. Ninguna, si es de otra clase.
+pub fn abrir(ruta: &Path) -> Result<Option<Abierto>, String> {
     let extension = ruta
         .extension()
         .map_or_else(String::new, |e| e.to_string_lossy().to_lowercase());
     let nombre = ruta
         .file_stem()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let mut avisos = Vec::new();
     let capas = match extension.as_str() {
         "shp" => {
             vec![shp::leer(&nombre, &juntar(ruta)?)?]
@@ -92,14 +101,31 @@ pub fn abrir(ruta: &Path) -> Result<Option<Vec<Capa>>, String> {
             }
             geojson::leer(&nombre, &texto)?
         }
+        // Hay programas que le ponen una extensión y escriben el otro.
+        "kml" | "kmz" => {
+            let mut datos = leer(ruta)?;
+            if kml::es_kmz(&datos) {
+                let (primero, otros) = kml::sacar(&datos)?;
+                datos = primero;
+                if otros > 0 {
+                    avisos.push(format!(
+                        "El KMZ trae más de un KML y se lee solo el primero. Quedan afuera: {otros}."
+                    ));
+                }
+            }
+            let l = kml::leer(&nombre, &decodificar(&datos))?;
+            avisos.extend(l.avisos);
+            l.capas
+        }
         _ => return Ok(None),
     };
     let mut capas: Vec<Capa> = capas.into_iter().filter(|c| !c.rasgos.is_empty()).collect();
     if capas.is_empty() {
-        return Err("El archivo no trae ningún dibujo.".to_owned());
+        avisos.insert(0, "El archivo no trae ningún dibujo.".to_owned());
+        return Err(avisos.join("\n"));
     }
     capas.sort_by(|a, b| a.nombre.cmp(&b.nombre));
-    Ok(Some(capas))
+    Ok(Some(Abierto { capas, avisos }))
 }
 
 /// Capas para sacar de ellas un terreno.
@@ -115,8 +141,8 @@ pub struct Terreno {
 }
 
 impl Terreno {
-    pub fn nuevo(mut capas: Vec<Capa>) -> Result<Self, String> {
-        let mut avisos = Vec::new();
+    pub fn nuevo(abierto: Abierto) -> Result<Self, String> {
+        let Abierto { mut capas, mut avisos } = abierto;
         let mut zona = None;
         for c in &mut capas {
             if zona.is_none() {
@@ -319,6 +345,61 @@ fn de_nivel(c: &Capa, cotas: &[Option<usize>], capas: &[Capa]) -> bool {
             Geometria::Lineas(v) => v.iter().all(|l| l.iter().all(|p| p[2] == l[0][2])),
             _ => true,
         })
+}
+
+fn texto_de(c: &Capa, r: &Rasgo, campo: &str) -> String {
+    c.campo(&[campo])
+        .and_then(|i| r.valores.get(i))
+        .map_or_else(String::new, Valor::texto)
+}
+
+/// Cómo se llama un dibujo en la lista de Google Earth.
+fn nombre_en_mapa(c: &Capa, r: &Rasgo, i: usize) -> String {
+    let t = |campo| texto_de(c, r, campo);
+    match c.nombre.as_str() {
+        "Curvas de nivel" => {
+            let cota = c.campo(&["cota"]).and_then(|i| r.valores[i].numero());
+            format!("Cota {}", cota.map_or_else(String::new, |v| num(v, 2)))
+        }
+        "Tubos" => format!("{} a {}", t("desde"), t("hasta")),
+        "Pies de talud" => format!("Pie de {}", t("clase")),
+        capa => {
+            let nombre = t("nombre");
+            if nombre.is_empty() {
+                format!("{capa} {i}")
+            } else {
+                nombre
+            }
+        }
+    }
+}
+
+/// Los colores de Solum, más claros: abajo hay una imagen oscura.
+fn estilo_en_mapa(c: &Capa, r: &Rasgo) -> kml::Estilo {
+    let t = |campo| texto_de(c, r, campo);
+    let (color, ancho, relleno) = match c.nombre.as_str() {
+        "Curvas de nivel" if t("maestra") == "sí" => ([0xFF, 0xB0, 0x3B], 2.5, 0),
+        "Curvas de nivel" => ([0xFF, 0xD9, 0x9A], 1.2, 0),
+        "Plataformas" => ([0xE8, 0x7A, 0x52], 3.0, 0x66),
+        "Pies de talud" if t("clase") == "corte" => ([0xFF, 0x5A, 0x4A], 2.5, 0),
+        "Pies de talud" => ([0x4F, 0xB3, 0xE8], 2.5, 0),
+        "Lotes" => ([0xC9, 0xB1, 0xF5], 2.0, 0x33),
+        "Tubos" | "Cámaras" => {
+            let red = if c.nombre == "Tubos" { t("clase") } else { String::new() };
+            let color = match red.as_str() {
+                "Cloacal" => [0xB7, 0x9C, 0xF0],
+                "Pluvial" => [0x4F, 0xC3, 0xF7],
+                "Agua potable" => [0x5F, 0xE0, 0x8F],
+                "Incendio" => [0xFF, 0x7A, 0xC0],
+                _ => [0xFF, 0xFF, 0xFF],
+            };
+            (color, 3.0, 0)
+        }
+        "Ejes" => ([0xFF, 0xFF, 0xFF], 4.0, 0),
+        "Contornos" => ([0xFF, 0xF1, 0x76], 2.0, 0),
+        _ => ([0xF2, 0xF2, 0xF2], 1.5, 0),
+    };
+    kml::Estilo { color, ancho, relleno }
 }
 
 /// Lo que se trajo de otro programa.
@@ -532,27 +613,54 @@ impl Proyecto {
     }
 
     pub fn geojson(&self) -> Result<Vec<u8>, String> {
+        geojson::escribir(&self.capas_en_grados("GeoJSON")?)
+    }
+
+    fn capas_en_grados(&self, formato: &str) -> Result<Vec<Capa>, String> {
         if sistema::utm(&self.sistema).is_none() {
-            return Err(
-                "Un GeoJSON va en latitud y longitud: elegí primero el sistema de coordenadas del proyecto.".to_owned(),
-            );
+            return Err(format!(
+                "Un {formato} va en latitud y longitud: elegí primero el sistema de coordenadas del proyecto."
+            ));
         }
         let mut capas = self.capas_gis();
         for c in &mut capas {
             c.a_geograficas()?;
         }
-        geojson::escribir(&capas)
+        Ok(capas)
     }
 
-    /// Los lotes del proyecto con las parcelas de un SHP, un ZIP, un GeoJSON o un LandXML.
+    /// Para ver la obra sobre la imagen satelital.
+    pub fn kml(&self) -> Result<Vec<u8>, String> {
+        let capas = self.capas_en_grados("KML")?;
+        let carpetas: Vec<kml::Carpeta> = (capas.iter())
+            .map(|c| kml::Carpeta {
+                capa: c,
+                // Son miles de marcas, y taparían la obra.
+                visible: !["Puntos", "Breaklines"].contains(&c.nombre.as_str()),
+                rotulos: ["Lotes", "Plataformas"].contains(&c.nombre.as_str()),
+                dibujos: (c.rasgos.iter().zip(1..))
+                    .map(|(r, i)| (nombre_en_mapa(c, r, i), estilo_en_mapa(c, r)))
+                    .collect(),
+            })
+            .collect();
+        kml::escribir(&self.nombre, &carpetas)
+    }
+
+    /// Los lotes del proyecto con las parcelas de un SHP, un ZIP, un GeoJSON, un KML o un LandXML.
     pub fn traer_parcelas(&self, ruta: &Path) -> Result<Parcelas, String> {
         let mut avisos = Vec::new();
         let (nombres, bordes): (Vec<String>, Vec<Vec<[f64; 2]>>) = match abrir(ruta)? {
-            Some(capas) => self.parcelas_de(capas, &mut avisos)?,
+            Some(a) => {
+                avisos.extend(a.avisos);
+                self.parcelas_de(a.capas, &mut avisos)?
+            }
             None => {
                 let texto = decodificar(&leer(ruta)?);
                 if !landxml::es_landxml(&texto) {
-                    return Err("Las parcelas se traen de un SHP, un ZIP con SHP, un GeoJSON o un LandXML.".to_owned());
+                    return Err(
+                        "Las parcelas se traen de un SHP, un ZIP con SHP, un GeoJSON, un KML, un KMZ o un LandXML."
+                            .to_owned(),
+                    );
                 }
                 let (v, malas) = landxml_parcelas::leer(&texto)?;
                 avisos.extend(malas);
@@ -745,6 +853,7 @@ mod pruebas {
         for (nombre, datos, tolera) in [
             ("a.zip", p.shp().unwrap(), 1e-3),
             ("a.geojson", p.geojson().unwrap(), 0.05),
+            ("a.kml", p.kml().unwrap(), 0.05),
         ] {
             let ruta = guardar(nombre, &datos);
             let (q, usos) = armar(&ruta);
@@ -778,6 +887,7 @@ mod pruebas {
         for (nombre, datos) in [
             ("b.zip", p.shp().unwrap()),
             ("b.geojson", p.geojson().unwrap()),
+            ("b.kml", p.kml().unwrap()),
             ("b.xml", p.landxml(["2026-12-24", "10:00:00"]).into_bytes()),
         ] {
             let ruta = guardar(nombre, &datos);
@@ -820,5 +930,45 @@ mod pruebas {
         assert_eq!(usos, [Uso::Curvas]);
         assert_eq!((p.cota_min, p.cota_max), (100.5, 103.5));
         assert!((p.resumen.area - 1500.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn un_poligono_de_google_earth_es_un_lote() {
+        let p = obra();
+        let u = sistema::utm(&p.sistema).unwrap();
+        let grados = |x: f64, y: f64| {
+            let g = u
+                .a_geografica(anahi_coord::Plana {
+                    norte: p.origen[1] + y,
+                    este: p.origen[0] + x,
+                })
+                .unwrap();
+            format!("{:.12},{:.12},0", g.longitud, g.latitud)
+        };
+        let v = [
+            [200.0, 120.0],
+            [230.0, 120.0],
+            [230.0, 160.0],
+            [200.0, 160.0],
+            [200.0, 120.0],
+        ];
+        let v = v.map(|[x, y]| grados(x, y)).join(" ");
+        let texto = format!(
+            "<kml><Document><Folder><name>Obra</name><Placemark><name>Manzana 4</name><Polygon><outerBoundaryIs>\
+             <LinearRing><coordinates>{v}</coordinates></LinearRing></outerBoundaryIs></Polygon></Placemark>\
+             <GroundOverlay/></Folder></Document></kml>"
+        );
+        let ruta = guardar("d.kml", texto.as_bytes());
+        let t = p.traer_parcelas(&ruta).unwrap();
+        assert_eq!((t.cuantas, t.lotes.nombres[2].as_str()), (1, "Manzana 4"));
+        // 30 por 40.
+        assert!((t.lotes.red.area(2) - 1200.0).abs() < 0.01);
+        assert!(t.avisos.len() == 1 && t.avisos[0].contains("imágenes"));
+        std::fs::write(&ruta, "<kml><NetworkLink/></kml>").unwrap();
+        assert!(abrir(&ruta).unwrap_err().contains("enlaces a otros archivos"));
+        std::fs::remove_file(&ruta).unwrap();
+        let mut p = p;
+        sistema::LOCALES.clone_into(&mut p.sistema);
+        assert!(p.kml().unwrap_err().contains("sistema de coordenadas"));
     }
 }

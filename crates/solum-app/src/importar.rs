@@ -97,7 +97,7 @@ pub fn elegir_archivo() -> Option<PathBuf> {
             "Levantamientos y dibujos",
             &[
                 "csv", "txt", "xml", "asc", "pts", "xyz", "dat", "dxf", "las", "laz", "e57", "gsi", "sdr", "jxl",
-                "raw", "tif", "tiff", "shp", "zip", "geojson", "json",
+                "raw", "tif", "tiff", "shp", "zip", "geojson", "json", "kml", "kmz",
             ],
         )
         .add_filter("Todos los archivos", &["*"])
@@ -119,8 +119,8 @@ impl Importar {
                 "El archivo es un DWG, que es un formato cerrado. Guardalo como DXF y volvé a probar.".to_owned(),
             );
         }
-        if let Some(capas) = gis::abrir(ruta)? {
-            let plano = Plano::de_gis(gis::Terreno::nuevo(capas)?)?;
+        if let Some(abierto) = gis::abrir(ruta)? {
+            let plano = Plano::de_gis(gis::Terreno::nuevo(abierto)?)?;
             return Self::armada(ruta, De::Dxf(Box::new(plano)), gis::original(ruta)?, String::new());
         }
         let mut es_grilla = anahi_grilla::es_tiff(firma);

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #![allow(clippy::unwrap_used)]
 use anahi_coord::{Datum, Hemisferio, Utm};
-use anahi_gis::{Capa, Geometria, Poligono, Rasgo, Sistema, Valor, geojson, prj, shp};
+use anahi_gis::{Capa, Geometria, Poligono, Rasgo, Sistema, Valor, geojson, kml, prj, shp};
 use std::io::Cursor;
 
 fn utm() -> Utm {
@@ -169,5 +169,154 @@ fn un_archivo_cortado_no_rompe_nada() {
         r#"{"type":"Polygon","coordinates":[]}"#,
     ] {
         assert!(geojson::leer("x", t).is_err(), "{t}");
+    }
+}
+
+const GOOGLE: &str = r##"<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2" xmlns:gx="http://www.google.com/kml/ext/2.2">
+<Document><name>Obra.kml</name>
+<Schema name="s" id="s"><SimpleField type="string" name="finca"/></Schema>
+<Placemark><name>Suelto</name><Point><coordinates>-57.6,-25.3</coordinates></Point></Placemark>
+<Folder><name>Campo &amp; r&#237;o</name>
+  <Placemark><name>P1</name><description>poste</description>
+    <Point><altitudeMode>absolute</altitudeMode><coordinates> -57.61,-25.31,102.5 </coordinates></Point></Placemark>
+  <Placemark><name><![CDATA[L <1>]]></name><description><![CDATA[<b>x</b>]]></description>
+    <LineString><coordinates>
+      -57.61,-25.31,1
+      -57.62, -25.32, 2
+    </coordinates></LineString></Placemark>
+  <Placemark><name>Lote</name>
+    <ExtendedData><SchemaData schemaUrl="#s"><SimpleData name="finca">123</SimpleData></SchemaData></ExtendedData>
+    <Polygon><outerBoundaryIs><LinearRing><coordinates>
+      0,0,0 9,0,0 9,9,0 0,9,0 0,0,0</coordinates></LinearRing></outerBoundaryIs>
+      <innerBoundaryIs><LinearRing><coordinates>1,1 2,1 2,2 1,1</coordinates></LinearRing></innerBoundaryIs>
+      <innerBoundaryIs><LinearRing><coordinates>3,3 4,3 4,4 3,3</coordinates></LinearRing></innerBoundaryIs>
+    </Polygon></Placemark>
+  <Placemark><name>GPS</name><gx:Track><when>2026-01-01</when><when>2026-01-02</when><when>2026-01-03</when>
+    <gx:coord>-57.1 -25.1 90</gx:coord><gx:coord></gx:coord><gx:coord>-57.2 -25.2 91</gx:coord></gx:Track></Placemark>
+  <Placemark><name>Torre</name><Point><altitudeMode>relativeToGround</altitudeMode>
+    <coordinates>-57,-25,30</coordinates></Point></Placemark>
+  <Placemark><name>Vacío</name><LineString><coordinates>-57,-25</coordinates></LineString></Placemark>
+</Folder>
+<NetworkLink><name>n</name></NetworkLink>
+</Document></kml>"##;
+
+#[test]
+fn kml_de_google_earth() {
+    let l = kml::leer("archivo", GOOGLE).unwrap();
+    let nombres: Vec<_> = l.capas.iter().map(|c| c.nombre.as_str()).collect();
+    assert_eq!(
+        nombres,
+        [
+            "archivo",
+            "Campo & río (puntos)",
+            "Campo & río (líneas)",
+            "Campo & río (polígonos)"
+        ]
+    );
+    let dato = |c: usize, r: usize, campo: &str| {
+        let c = &l.capas[c];
+        c.rasgos[r].valores[c.campo(&[campo]).unwrap()].texto()
+    };
+    assert_eq!(l.capas[0].sistema, Sistema::Geografico(Datum::Wgs84));
+    assert!(!l.capas[0].con_cota);
+    let p = &l.capas[1].rasgos;
+    assert_eq!(p[0].geometria, Geometria::Puntos(vec![[-57.61, -25.31, 102.5]]));
+    assert_eq!(
+        (dato(1, 0, "nombre"), dato(1, 0, "descripcion")),
+        ("P1".into(), "poste".into())
+    );
+    // Treinta metros sobre el suelo no es la cota 30.
+    assert_eq!(p[1].geometria, Geometria::Puntos(vec![[-57.0, -25.0, 0.0]]));
+    let r = &l.capas[2].rasgos;
+    assert_eq!(
+        r[0].geometria,
+        Geometria::Lineas(vec![vec![[-57.61, -25.31, 1.0], [-57.62, -25.32, 2.0]]])
+    );
+    assert_eq!(
+        (dato(2, 0, "nombre"), dato(2, 0, "descripcion")),
+        ("L <1>".into(), String::new())
+    );
+    assert_eq!(
+        r[1].geometria,
+        Geometria::Lineas(vec![vec![[-57.1, -25.1, 90.0], [-57.2, -25.2, 91.0]]])
+    );
+    let Geometria::Poligonos(v) = &l.capas[3].rasgos[0].geometria else {
+        unreachable!()
+    };
+    assert_eq!((v[0].borde.len(), v[0].huecos.len(), v[0].huecos[1].len()), (4, 2, 3));
+    assert_eq!(dato(3, 0, "finca"), "123");
+    // El enlace, la torre y la línea de un solo punto.
+    assert_eq!(l.avisos.len(), 3, "{:?}", l.avisos);
+    assert!(l.avisos[2].contains("línea 25"), "{:?}", l.avisos);
+}
+
+#[test]
+fn kml_vuelve_en_su_lugar() {
+    let mut g = capas();
+    g[2].rasgos[0].valores[0] = Valor::Texto("Lote <1> & \u{1}ñ".to_owned());
+    g.iter_mut().for_each(|c| c.a_geograficas().unwrap());
+    let estilo = kml::Estilo {
+        color: [0xC2, 0x59, 0x34],
+        ancho: 2.0,
+        relleno: 0x66,
+    };
+    let carpetas: Vec<_> = (g.iter())
+        .map(|c| kml::Carpeta {
+            capa: c,
+            visible: true,
+            rotulos: true,
+            dibujos: c.rasgos.iter().map(|r| (r.valores[0].texto(), estilo)).collect(),
+        })
+        .collect();
+    let datos = kml::escribir("Obra", &carpetas).unwrap();
+    let texto = String::from_utf8(datos.clone()).unwrap();
+    // Los colores van en azul, verde y rojo.
+    assert!(texto.contains("<PolyStyle><color>663459c2</color>"));
+    let l = kml::leer("x", &texto).unwrap();
+    assert!(l.avisos.is_empty());
+    assert_eq!(l.capas.len(), 3);
+    for (a, b) in l.capas.iter().zip(&g) {
+        assert_eq!(
+            (&a.nombre, a.rasgos.len(), a.con_cota),
+            (&b.nombre, b.rasgos.len(), true)
+        );
+        for (a, b) in a.rasgos.iter().zip(&b.rasgos) {
+            assert_eq!(a.valores[1].numero(), b.valores[1].numero());
+            let (a, b) = (todos(&a.geometria), todos(&b.geometria));
+            assert_eq!(a.len(), b.len());
+            for q in &b {
+                assert!(a.iter().any(|p| (0..3).all(|k| (p[k] - q[k]).abs() < 1e-9)), "{q:?}");
+            }
+        }
+    }
+    assert_eq!(l.capas[2].rasgos[0].valores[0].texto(), "Lote <1> & ñ");
+    // El mismo archivo dentro de un KMZ, con otro que no se usa.
+    let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (n, d) in [("files/a.png", &b"x"[..]), ("doc.kml", &datos), ("otro.KML", b"<kml/>")] {
+        z.start_file(n, zip::write::SimpleFileOptions::default()).unwrap();
+        std::io::Write::write_all(&mut z, d).unwrap();
+    }
+    let z = z.finish().unwrap().into_inner();
+    assert!(kml::es_kmz(&z) && !kml::es_kmz(&datos));
+    assert_eq!(kml::sacar(&z).unwrap(), (datos, 1));
+    for n in (0..z.len()).step_by(37) {
+        let _ = kml::sacar(&z[..n]);
+    }
+}
+
+#[test]
+fn un_kml_danado_dice_donde() {
+    let error = |de: &str, a: &str| kml::leer("x", &GOOGLE.replace(de, a)).unwrap_err();
+    assert!(error("-57.6,-25.3<", "-57.6,abc<").contains("línea 5"));
+    assert!(error("-57.6,-25.3<", "-257.6,-25.3<").contains("no es un lugar"));
+    assert!(error("-57.6,-25.3<", "-57,6,-25,3<").contains("no se entiende"));
+    assert!(error("</Document></kml>", "").contains("cortado"));
+    assert!(error("</Folder>", "</Carpeta>").contains("dañado"));
+    assert!(kml::leer("x", "<html></html>").is_err() && kml::leer("x", "").is_err());
+    let hondo = "<Folder>".repeat(100_000);
+    assert!(kml::leer("x", &hondo).unwrap_err().contains("demasiadas"));
+    for (n, _) in GOOGLE.char_indices().step_by(11) {
+        let _ = kml::leer("x", &GOOGLE[..n]);
     }
 }

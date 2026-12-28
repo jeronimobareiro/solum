@@ -143,7 +143,7 @@ pub fn empezar(ui: &mut Ui, t: &Tema, p: &Proyecto, panel: &mut Panel, rechazo: 
 
 fn boton_de_traer(ui: &mut Ui) -> Option<Pedido> {
     (ui.button("Traer de otro programa…"))
-        .on_hover_text("Las parcelas de un SHP, un ZIP con SHP, un GeoJSON o un LandXML")
+        .on_hover_text("Las parcelas de un SHP, un ZIP con SHP, un GeoJSON, un KML o KMZ de Google Earth, o un LandXML")
         .clicked()
         .then_some(Pedido::Traer)
 }
