@@ -24,6 +24,7 @@ solum: los cálculos de Solum sin abrir la ventana
   solum obra.slm --volumenes s.csv  volúmenes por plataforma
   solum obra.slm --shp capas.zip    las mismas capas en SHP, para un programa GIS
   solum obra.slm --geojson obra.geojson  lo mismo, en latitud y longitud
+  solum obra.slm --kml obra.kml     la obra sobre la imagen satelital, para Google Earth
   solum obra.slm --lotes lotes.csv  superficie, rumbos y distancias de cada lote
   solum obra.slm --redes redes.csv  tubos y cámaras, con lo que hay para corregir
 
@@ -40,6 +41,7 @@ struct Orden {
     dxf: Option<PathBuf>,
     shp: Option<PathBuf>,
     geojson: Option<PathBuf>,
+    kml: Option<PathBuf>,
     memoria: Option<PathBuf>,
     laminas: Option<PathBuf>,
     puntos: Option<PathBuf>,
@@ -65,6 +67,7 @@ fn leer_orden(args: impl Iterator<Item = std::ffi::OsString>) -> Result<Orden, S
             "--dxf" => o.dxf = Some(ruta()?),
             "--shp" => o.shp = Some(ruta()?),
             "--geojson" => o.geojson = Some(ruta()?),
+            "--kml" => o.kml = Some(ruta()?),
             "--memoria" => o.memoria = Some(ruta()?),
             "--laminas" => o.laminas = Some(ruta()?),
             "--puntos" => o.puntos = Some(ruta()?),
@@ -103,6 +106,7 @@ fn hacer(o: &Orden) -> Result<String, String> {
     escribir(&o.dxf, &|| p.dxf())?;
     escribir(&o.shp, &|| p.shp())?;
     escribir(&o.geojson, &|| p.geojson())?;
+    escribir(&o.kml, &|| p.kml())?;
     escribir(&o.puntos, &|| Ok(p.csv_puntos().into_bytes()))?;
     escribir(&o.volumenes, &|| Ok(p.csv_volumenes().into_bytes()))?;
     escribir(&o.lotes, &|| Ok(p.csv_lotes().into_bytes()))?;

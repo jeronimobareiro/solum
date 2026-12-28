@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Capas de un programa GIS: puntos, líneas y polígonos con sus datos, en SHP y en GeoJSON.
+//! Capas de un programa GIS: puntos, líneas y polígonos con sus datos, en SHP, en GeoJSON y en KML.
 //!
 //! Los lugares van en `[x, y, z]`: este y norte en metros, o longitud y latitud en grados.
 
 pub mod geojson;
+pub mod kml;
 pub mod prj;
 pub mod shp;
 

@@ -51,7 +51,7 @@ pub enum Origen {
     Nube,
     /// Grilla de alturas, recortada y con los nodos elegidos. Lleva una ficha igual que la nube.
     Grilla,
-    /// Capas de un SHP o de un GeoJSON.
+    /// Capas de un SHP, de un GeoJSON o de un KML.
     Gis,
 }
 

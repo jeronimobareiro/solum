@@ -27,6 +27,7 @@ pub enum Salidas {
     Ifc,
     Shp,
     GeoJson,
+    Kml,
     Puntos,
     Volumenes,
     Lotes,
@@ -35,7 +36,7 @@ pub enum Salidas {
 }
 
 impl Salidas {
-    pub const TODAS: [Self; 12] = [
+    pub const TODAS: [Self; 13] = [
         Self::Memoria,
         Self::Laminas,
         Self::Dxf,
@@ -43,6 +44,7 @@ impl Salidas {
         Self::Ifc,
         Self::Shp,
         Self::GeoJson,
+        Self::Kml,
         Self::Puntos,
         Self::Volumenes,
         Self::Lotes,
@@ -93,6 +95,12 @@ impl Salidas {
                 "GeoJSON…",
                 "Las mismas capas en latitud y longitud, para mapas en línea y programas GIS",
                 "geojson",
+                "",
+            ],
+            Self::Kml => [
+                "KML para Google Earth…",
+                "La obra sobre la imagen satelital, una carpeta por capa. Los puntos y las breaklines van apagados",
+                "kml",
                 "",
             ],
             Self::Puntos => ["Puntos en CSV…", "Los puntos en uso, sin redondear", "csv", " puntos"],
@@ -154,6 +162,7 @@ impl Salidas {
             }
             Self::Shp => p.shp()?,
             Self::GeoJson => p.geojson()?,
+            Self::Kml => p.kml()?,
             Self::Puntos => csv(p.csv_puntos()),
             Self::Volumenes => csv(p.csv_volumenes()),
             Self::Lotes if p.lotes.vacio() => return Err("El proyecto no tiene lotes.".to_owned()),
@@ -239,8 +248,8 @@ pub fn elegir_parcelas() -> Option<PathBuf> {
     rfd::FileDialog::new()
         .set_title("Traer lotes")
         .add_filter(
-            "SHP, GeoJSON y LandXML",
-            &["shp", "zip", "geojson", "json", "xml", "landxml"],
+            "SHP, GeoJSON, KML y LandXML",
+            &["shp", "zip", "geojson", "json", "kml", "kmz", "xml", "landxml"],
         )
         .add_filter("Todos los archivos", &["*"])
         .pick_file()

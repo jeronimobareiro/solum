@@ -21,7 +21,7 @@ pub struct Archivos {
 }
 
 /// Tope de lo que se descomprime: un archivo hostil de pocos KB puede declarar terabytes.
-const TOPE: u64 = 1 << 30;
+pub(crate) const TOPE: u64 = 1 << 30;
 
 fn u32_le(d: &[u8], i: usize) -> Option<usize> {
     let v = u32::from_le_bytes(d.get(i..i.checked_add(4)?)?.try_into().ok()?);
